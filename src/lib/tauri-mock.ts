@@ -872,7 +872,7 @@ const MOCK_HANDLERS: Record<string, (...args: any[]) => any> = {
       if(!(window as any).__CULL_CLOUD_READY__) throw new Error('File is in the cloud.');
       if(!args.poster) return '/__playlist/red.mp4';
     }
-    if(args.playbackAudio && new URLSearchParams(location.search).has('todayPlaylist')) return '/__playlist/'+args.id+'.mp4';
+    if((args.playbackAudio || (!args.poster && ['red','blue'].includes(args.id))) && new URLSearchParams(location.search).has('todayPlaylist')) return '/__playlist/'+args.id+'.mp4';
     if(new URLSearchParams(location.search).has('todayCloud') && args.id==='b' && !(window as any).__CULL_CLOUD_READY__) throw new Error('File is in the cloud.');
     return '/mock/thumb.jpg';
   },

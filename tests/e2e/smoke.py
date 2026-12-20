@@ -2320,6 +2320,69 @@ def test_today_picks_previews_share_feedback(page: Page) -> None:
 
 
 
+def test_today_fullscreen_navigation(page: Page) -> None:
+    fixtures = Path(__file__).with_name("fixtures")
+    def clip(route):
+        variant = route.request.url.rsplit("/", 1)[1]
+        route.fulfill(path=str(fixtures / ("playlist-" + variant)), content_type="video/mp4")
+    page.route("**/__playlist/*.mp4", clip)
+    try:
+        page.goto(URL+"?todayPlaylist=1")
+        page.evaluate("localStorage.removeItem('cull.today.v1')")
+        page.get_by_role("button", name="Today Media review").click()
+        dialog = page.get_by_role("dialog", name="Today media review")
+        dialog.get_by_role("button", name="Open 1 a.png").press("Space")
+        stage = dialog.locator(".media-stage.expanded")
+        expect(stage.locator("img")).to_be_visible()
+        page.keyboard.press("ArrowLeft")
+        expect(stage).to_contain_text("1 / 3")
+        page.keyboard.press("ArrowRight")
+        video = stage.get_by_label("Review clip")
+        expect(video).to_have_attribute("src", "/__playlist/red.mp4")
+        video.evaluate("v => v.play()")
+        video.focus()
+        page.keyboard.press("ArrowRight")
+        expect(video).to_have_attribute("src", "/__playlist/blue.mp4")
+        page.keyboard.press("ArrowRight")
+        expect(stage).to_contain_text("3 / 3")
+        page.keyboard.press("h")
+        page.keyboard.press("ArrowLeft")
+        expect(stage.locator("img")).to_be_visible()
+        page.keyboard.press("Escape")
+        expect(dialog.get_by_role("button", name="Open 1 a.png")).to_be_focused()
+        dialog.get_by_role("button", name="Videos", exact=True).click()
+        dialog.get_by_role("button", name="Open 1 red.mp4").click()
+        dialog.get_by_role("button", name="View full screen").click()
+        page.keyboard.press("ArrowLeft")
+        expect(stage).to_contain_text("1 / 2")
+        page.keyboard.press("l")
+        expect(video).to_have_attribute("src", "/__playlist/blue.mp4")
+        page.keyboard.press("Escape")
+        expect(dialog.get_by_role("button", name="Open 2 blue.mp4")).to_be_focused()
+        dialog.get_by_role("button", name="Videos", exact=True).click()
+        for n in (3,1):
+            dialog.get_by_role("button", name=f"Keep {n}", exact=True).click()
+        dialog.get_by_role("button", name="Picks 2").click()
+        dialog.get_by_text("1. blue.mp4",exact=True).click()
+        dialog.get_by_role("button", name="View full screen").click()
+        page.keyboard.press("ArrowRight")
+        expect(stage).to_contain_text("2 / 2 · a.png")
+        expect(stage.locator("img")).to_be_visible()
+        page.keyboard.press("Escape")
+        page.goto(URL+"?todayPlaylist=1&todayCloud=1")
+        page.get_by_role("button", name="Today Media review").click()
+        dialog.get_by_role("button", name="Open 1 a.png").press("Space")
+        expect(stage.locator("img")).to_be_visible()
+        page.keyboard.press("ArrowRight")
+        expect(stage).to_contain_text("In iCloud")
+        page.keyboard.press("ArrowRight")
+        expect(video).to_have_attribute("src", "/__playlist/blue.mp4")
+        assert page.evaluate("window.__CULL_CLOUD_REQUESTS__ || 0") == 0
+        page.keyboard.press("Escape")
+    finally:
+        page.unroute("**/__playlist/*.mp4", clip)
+
+
 def test_today_play_all_picks(page: Page) -> None:
     fixtures = Path(__file__).with_name("fixtures")
     requested = []
@@ -2439,6 +2502,7 @@ def main() -> int:
         smoke.step("Today Finder-style mouse and keyboard selection", lambda: test_today_finder_selection(page))
         smoke.step("Today cloud preview recovery", lambda: test_today_cloud_recovery(page))
         smoke.step("Today Picks previews and share feedback", lambda: test_today_picks_previews_share_feedback(page))
+        smoke.step("Today full screen navigation", lambda: test_today_fullscreen_navigation(page))
         smoke.step("Today Play all selected videos", lambda: test_today_play_all_picks(page))
         smoke.step("Review shell disclosures and export scope", lambda: test_review_shell(page))
         smoke.step("S01 view switching", lambda: test_view_switching(page))

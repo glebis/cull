@@ -1,3 +1,11 @@
+export function loupeStep(key: string): -1 | 0 | 1 {
+    switch (key) {
+        case 'ArrowLeft': case 'ArrowUp': case 'h': case 'k': return -1;
+        case 'ArrowRight': case 'ArrowDown': case 'l': case 'j': return 1;
+        default: return 0;
+    }
+}
+
 export function clampFocusIndex(current: number, delta: number, total: number): number {
     if (total === 0) return 0;
     let next = current + delta;

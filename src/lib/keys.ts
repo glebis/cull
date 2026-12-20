@@ -1,3 +1,4 @@
+import { clampFocusIndex, loupeStep } from './keys-utils';
 import { get } from 'svelte/store';
 import {
     images, selectedIds, focusedIndex, thumbnailSize, statusHint, viewMode,
@@ -235,12 +236,7 @@ function resetLoupeZoom() {
 function moveLoupeFocus(delta: number) {
     const total = get(images).length;
     if (total === 0) return;
-    focusedIndex.update(i => {
-        let next = i + delta;
-        if (next < 0) next = 0;
-        if (next >= total) next = total - 1;
-        return next;
-    });
+    focusedIndex.update(i => clampFocusIndex(i, delta, total));
 }
 
 // ---- Main handler ----
@@ -781,27 +777,13 @@ function handleLoupeKeys(e: KeyboardEvent) {
         return;
     }
 
+    const step = loupeStep(e.key);
+    if (step) {
+        e.preventDefault();
+        moveLoupeFocus(step);
+        return;
+    }
     switch (e.key) {
-        case 'h':
-        case 'ArrowLeft':
-            e.preventDefault();
-            moveLoupeFocus(-1);
-            break;
-        case 'l':
-        case 'ArrowRight':
-            e.preventDefault();
-            moveLoupeFocus(1);
-            break;
-        case 'k':
-        case 'ArrowUp':
-            e.preventDefault();
-            moveLoupeFocus(-1);
-            break;
-        case 'j':
-        case 'ArrowDown':
-            e.preventDefault();
-            moveLoupeFocus(1);
-            break;
         case ' ':
             e.preventDefault();
             if (isSelectionModeActive()) {

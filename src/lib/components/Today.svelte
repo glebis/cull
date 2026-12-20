@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { clampFocusIndex, loupeStep } from '../keys-utils';
     import { onDestroy, tick } from 'svelte';
     import { convertFileSrc } from '@tauri-apps/api/core';
     import { listen, type UnlistenFn } from '@tauri-apps/api/event';
@@ -150,7 +151,7 @@
         listeners=[];
     }
     function close(){
-        collapseImage();stopPlaylist();request++;openGeneration++;cloudGeneration++;cloudJob=undefined;clearInterval(timer);menu=undefined;resetMic();player?.pause(); source='';active='';draft=undefined;
+        collapsePreview();stopPlaylist();request++;openGeneration++;cloudGeneration++;cloudJob=undefined;clearInterval(timer);menu=undefined;resetMic();player?.pause(); source='';active='';draft=undefined;
     }
     onDestroy(close);
     async function mic(){
@@ -293,12 +294,12 @@
         if(e.code==='Space'&&e.ctrlKey&&!e.metaKey){
             e.preventDefault();e.stopPropagation();toggleSelection(item.id);return;
         }
-        if(e.code==='Space'&&!command&&!item.video){
+        if((e.code==='Space'||e.key==='f')&&!command){
             e.preventDefault();e.stopPropagation();
             if(e.repeat)return;
-            if(active!==item.id||!showPreview||!source)await inspect(item.id);
+            if(active!==item.id||!showPreview||!source)void inspect(item.id);
             await tick();
-            if(item.id===active&&source)expandImage();
+            if(item.id===active&&showPreview)expandPreview();
             return;
         }
         const lengths=gridElement?getComputedStyle(gridElement).gridTemplateColumns.split(' ').length:1;
@@ -467,18 +468,37 @@
         status='Undid last change to '+name;
     }
     let expanded=$state(false);
-    let imageButton=$state<HTMLButtonElement>();
-    function expandImage(){
-        if(!imageButton || expanded)return;
+    let stage=$state<HTMLDivElement>();
+    let sequence=$derived(fromPicks ? picks.filter(id=>index.has(id)) : items.map(item=>item.id));
+    let position=$derived(sequence.indexOf(active));
+    function expandPreview(){
+        if(!stage || expanded)return;
         expanded=true;
-        imageButton.focus({preventScroll:true});
-        // Use the existing image at window size if native fullscreen is unavailable.
-        if(!document.fullscreenElement)void imageButton.requestFullscreen?.().catch(()=>{});
+        stage.focus({preventScroll:true});
+        if(!document.fullscreenElement)void stage.requestFullscreen?.().catch(()=>{});
     }
-    function collapseImage(){
-        if(imageButton && document.fullscreenElement===imageButton){
-            void document.exitFullscreen().catch(()=>{expanded=false});
-        }else expanded=false;
+    function finishPreview(){
+        expanded=false;
+        if(!fromPicks && dialog?.open && active)void moveGridFocus(active);
+    }
+    function collapsePreview(){
+        if(!expanded)return;
+        if(stage && document.fullscreenElement===stage){
+            void document.exitFullscreen().catch(finishPreview);
+        }else finishPreview();
+    }
+    function previewKey(e:KeyboardEvent){
+        if(!expanded || e.altKey || e.ctrlKey || e.metaKey)return;
+        const step=loupeStep(e.key);
+        if(!step)return;
+        // Handle before native video controls can seek or change volume.
+        e.preventDefault();e.stopPropagation();
+        const next=clampFocusIndex(position,step,sequence.length);
+        if(position<0 || next===position)return;
+        if(!fromPicks && next>=limit)limit+=48;
+        player?.pause();
+        stage?.focus({preventScroll:true});
+        void inspect(sequence[next],false,fromPicks);
     }
     async function refreshSelection(){
         const path=current?.path;
@@ -493,7 +513,11 @@
         }
         if(!dialog?.open)return;
         if(expanded){
-            if(e.key==='Escape'||e.code==='Space'){e.preventDefault();collapseImage()}
+            if(e.key==='Escape'||e.key==='f'||(e.code==='Space'&&!current?.video)){e.preventDefault();collapsePreview()}
+            else if(e.code==='Space'&&player&&e.target===stage){
+                e.preventDefault();
+                if(player.paused)void player.play().catch(()=>{});else player.pause();
+            }
             return;
         }
         if((e.metaKey||e.ctrlKey)&&!e.altKey&&!e.shiftKey&&(e.code==='KeyZ'||e.key.toLowerCase()==='z')){
@@ -556,7 +580,7 @@
 
 </script>
 
-<svelte:window onkeydown={shortcut} onkeyup={e=>{if(e.code==='Space'&&holding){holding=false;if(recording)void mic();else resetMic()}}} />
+<svelte:window onkeydowncapture={previewKey} onkeydown={shortcut} onkeyup={e=>{if(e.code==='Space'&&holding){holding=false;if(recording)void mic();else resetMic()}}} />
 <button class="launch" onclick={show}>Today <span>Media review</span></button>
 <dialog bind:this={dialog} data-today aria-label="Today media review" onclose={close}>
     <header>
@@ -679,13 +703,14 @@
         {#if showPreview && current}
         <section class="inspector cull-surface-enter" aria-label="File preview" aria-busy={previewPending}>
             <h3 class="preview-title" title={base(current.path)}>{base(current.path)}</h3>
+            <div class="media-stage" class:expanded bind:this={stage} tabindex="-1"
+                onfullscreenchange={()=>{if(expanded && !document.fullscreenElement)finishPreview()}}>
             {#if source && current.video}
-                <video controls muted playsinline bind:this={player} src={source} aria-label="Review clip"></video>
+                <video controls controlslist="nofullscreen" muted playsinline bind:this={player} src={source} aria-label="Review clip"></video>
             {:else if source}
-                <button class="image-preview" class:expanded bind:this={imageButton}
+                <button class="image-preview"
                     aria-label={expanded?'Exit full screen':'View full screen'}
-                    onfullscreenchange={()=>{if(!document.fullscreenElement)expanded=false}}
-                    onclick={()=>expanded?collapseImage():expandImage()}>
+                    onclick={()=>expanded?collapsePreview():expandPreview()}>
                     <img src={source} alt={base(current.path)}/>
                     <span aria-hidden="true">{expanded?'×':'⤢'}</span>
                 </button>
@@ -698,6 +723,14 @@
                 <p class="cloud-note" role="status"><strong>In iCloud</strong><span>{job?.message||'Download this file to preview it on this Mac.'}</span></p>
             {:else if previewIssue==='space'}<p role="status">There isn’t enough disk space to make a preview. Free some space, then retry.</p>
             {:else if previewIssue}<p role="status">Couldn’t preview this file. You can try again or open it in Finder.</p>{/if}
+            {#if (current.video && source) || (expanded && !source)}
+                <button class="stage-toggle" aria-label={expanded?'Exit full screen':'View full screen'}
+                    onclick={()=>expanded?collapsePreview():expandPreview()}>{expanded?'×':'⤢'}</button>
+            {/if}
+            {#if expanded}
+                <div class="stage-caption" aria-live="polite">{position+1} / {sequence.length} · {base(current.path)}</div>
+            {/if}
+            </div>
             {#if source && current.cloud}<p class="related-context" role="status">{cloudJob?.id===active?cloudJob.message:'Cached preview · Original in iCloud'}</p>{/if}
             <div class="row file-actions">
                 {#if previewIssue==='changed'}
@@ -884,9 +917,14 @@
     .file-path {font-size:11px;user-select:text;line-height:1.6}
     .image-preview {display:block;position:relative;width:100%;padding:0;cursor:zoom-in}
     .image-preview span,.poster .cloud-mark {position:absolute;top:6px;right:6px;background:var(--bg);color:var(--text);border-radius:var(--radius);padding:4px 6px;display:grid;place-items:center}
-    .image-preview.expanded {position:fixed;inset:0;z-index:10;height:100%;width:100%;background:var(--bg);cursor:zoom-out;outline:none}
-    .image-preview.expanded img {height:100%;max-height:100%;object-fit:contain}
-    .image-preview.expanded span {font-size:24px;right:16px;top:16px}
+    .media-stage {position:relative;outline:none}
+    .media-stage.expanded {position:fixed;inset:0;z-index:10;height:100%;width:100%;background:var(--bg);display:flex;flex-direction:column;align-items:center;justify-content:center}
+    .expanded .image-preview {height:100%;cursor:zoom-out;background:var(--bg)}
+    .expanded img,.expanded video {height:100%;max-height:100%;object-fit:contain;min-height:0}
+    .media-stage video::-webkit-media-controls-fullscreen-button {display:none}
+    .stage-toggle {position:absolute;top:6px;right:6px;background:var(--bg);color:var(--text);padding:4px 6px}
+    .expanded .image-preview span,.expanded .stage-toggle {font-size:24px;right:16px;top:16px}
+    .stage-caption {position:absolute;left:16px;top:16px;max-width:70%;padding:5px 8px;border-radius:var(--radius);background:var(--bg);color:var(--text-caption);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:none}
     .inspector input {background:var(--bg)}
     .grid {display:grid;grid-template-columns:repeat(auto-fill,minmax(min(150px,100%),1fr));gap:16px 14px;padding:2px 3px 4px;-webkit-user-select:none;user-select:none}
     article {min-width:0;padding:4px;border-radius:6px}
