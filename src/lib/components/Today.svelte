@@ -32,7 +32,7 @@
     let history=$state<{set:string;at:string;path:string}[]>([]);
     let notes=$state<Record<string,{at:number;text:string}[]>>({});
     let undo=$state<string[][]>([]);
-    let picksOpen=$state(false), previewIssue=$state<'cloud'|'space'|'other'>();
+    let picksOpen=$state(false), previewIssue=$state<'changed'|'cloud'|'space'|'other'>();
     let previewPending=$state(false);
     let fromPicks=$state(false);
     let cloudJob=$state<{id:string;polling:boolean;message:string}>();
@@ -96,6 +96,9 @@
         try{
             const next=await todayScan(quick);
             if(dialog.open && generation===openGeneration){
+                for(const item of next.items){
+                    if(index.get(item.id)?.cloud && !item.cloud)refreshPoster(item.id);
+                }
                 feed=next;
                 if(!quick)historyLoaded=true;
                 if(active&&!index.has(active)){active='';source='';related=[]}
@@ -105,7 +108,7 @@
         }finally{scanning=false}
     }
     function background(){
-        if(!recording&&!finishing&&!busy&&!draft&&!document.hidden&&dialog.open)
+        if(!expanded&&!recording&&!finishing&&!busy&&!draft&&!document.hidden&&dialog.open)
             void refresh();
     }
     async function show(){
@@ -133,7 +136,7 @@
         listeners=[];
     }
     function close(){
-        stopPlaylist();request++;openGeneration++;cloudGeneration++;cloudJob=undefined;clearInterval(timer);menu=undefined;resetMic();player?.pause(); source='';active='';draft=undefined;
+        collapseImage();stopPlaylist();request++;openGeneration++;cloudGeneration++;cloudJob=undefined;clearInterval(timer);menu=undefined;resetMic();player?.pause(); source='';active='';draft=undefined;
     }
     onDestroy(close);
     async function mic(){
@@ -164,6 +167,7 @@
     }
     function issueFor(error:unknown){
         const reason=String(error);
+        if(/File changed|Source changed|no longer matches|Missing source/.test(reason))return 'changed';
         return reason.includes('File is in the cloud')?'cloud':
             reason.includes('Not enough space')?'space':'other';
     }
@@ -209,6 +213,7 @@
             }
             if(state==='ready'){
                 cloudJob=undefined;
+                const item=index.get(id);if(item)item.cloud=false;
                 refreshPoster(id);
                 if(active===id && showPreview)await inspect(id,false,fromPicks);
                 else status='The downloaded file is ready to preview.';
@@ -216,7 +221,9 @@
                 cloudJob={id,polling:false,message:'Still waiting for iCloud. The download may continue in the background.'};
             }
         }catch(e){
-            if(stillHere())cloudJob={id,polling:false,message:String(e)};
+            if(!stillHere())return;
+            if(issueFor(e)==='changed'&&active===id){cloudJob=undefined;previewIssue='changed';return}
+            cloudJob={id,polling:false,message:String(e)};
         }
     }
     const filters = [
@@ -357,8 +364,33 @@
         sets[name]=previous;draft=undefined;shareIssue='';save();
         status='Undid last change to '+name;
     }
+    let expanded=$state(false);
+    let imageButton=$state<HTMLButtonElement>();
+    function expandImage(){
+        if(!imageButton || expanded)return;
+        expanded=true;
+        imageButton.focus({preventScroll:true});
+        // Use the existing image at window size if native fullscreen is unavailable.
+        if(!document.fullscreenElement)void imageButton.requestFullscreen?.().catch(()=>{});
+    }
+    function collapseImage(){
+        if(imageButton && document.fullscreenElement===imageButton){
+            void document.exitFullscreen().catch(()=>{expanded=false});
+        }else expanded=false;
+    }
+    async function refreshSelection(){
+        const path=current?.path;
+        await refresh();
+        const next=feed.items.find(item=>item.path===path);
+        if(next)await inspect(next.id,false,fromPicks);
+        else status='This file is no longer available.';
+    }
     function shortcut(e:KeyboardEvent){
         if(!dialog?.open)return;
+        if(expanded){
+            if(e.key==='Escape'||e.code==='Space'){e.preventDefault();collapseImage()}
+            return;
+        }
         if((e.metaKey||e.ctrlKey)&&!e.altKey&&!e.shiftKey&&(e.code==='KeyZ'||e.key.toLowerCase()==='z')){
             const target=e.target;
             if(target instanceof HTMLElement && (target.isContentEditable || target.matches('textarea,input:not(.command)') ||
@@ -374,6 +406,7 @@
     // Render only cards near the viewport. Bound parallel native decodes.
     const failedPosters=new Set<string>();
     let revisions=$state<Record<string,number>>({});
+    let posters=$state<Record<string,string>>({});
     let durations=$state<Record<string,string>>({});
     let durationQueue=Promise.resolve();
     function refreshPoster(id:string){
@@ -403,6 +436,7 @@
                     img.onload=()=>{failedPosters.delete(id);img.hidden=false;label.hidden=true};
                     img.onerror=()=>{failedPosters.add(id);img.hidden=true;label.hidden=false;label.textContent='No preview'};
                     img.src=url(p);
+                    posters[id]=img.src;
                 }catch(e){
                     if(!alive)return;
                     failedPosters.add(id);
@@ -493,10 +527,20 @@
                     <article class:selected={active===item.id}>
                         <button class="card" aria-describedby={durations[item.id]?'duration-'+item.id:undefined} aria-current={active===item.id?true:undefined} title={item.path} aria-label={'Open '+(n+1)+' '+base(item.path)} onclick={()=>void inspect(item.id)}
                             oncontextmenu={e=>openMenu(e,item)}
-                            onkeydown={e=>{if(e.key==='ContextMenu'||(e.shiftKey&&e.key==='F10'))openMenu(e,item)}}>
+                            onkeydown={async e=>{
+                                if(e.code==='Space'&&!e.altKey&&!item.video){
+                                    e.preventDefault();e.stopPropagation();
+                                    if(e.repeat)return;
+                                    if(active!==item.id||!showPreview||!source)await inspect(item.id);
+                                    await tick();
+                                    if(item.id===active&&source)expandImage();
+                                    return;
+                                }
+                                if(e.key==='ContextMenu'||(e.shiftKey&&e.key==='F10'))openMenu(e,item)}}>
                             {#key revisions[item.id]}
                                 <div class="poster" use:poster={item.id}>
                                     <img alt="" hidden/><span>Waiting for preview…</span>
+                                    {#if item.cloud && posters[item.id]}<span class="cloud-mark" title="Original in iCloud" aria-label="Original in iCloud"><svg width="15" height="12" viewBox="0 0 18 14" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M5 12a4 4 0 0 1-.7-8A5 5 0 0 1 14 5a3.5 3.5 0 0 1 0 7Z"/></svg></span>{/if}
                                     {#if item.video && durations[item.id]}<span class="duration" id={'duration-'+item.id}>{durations[item.id]}</span>{/if}
                                 </div>
                             {/key}
@@ -521,30 +565,43 @@
             <h3 class="preview-title" title={base(current.path)}>{base(current.path)}</h3>
             {#if source && current.video}
                 <video controls muted playsinline bind:this={player} src={source} aria-label="Review clip"></video>
-            {:else if source}<img src={source} alt={base(current.path)}/>
+            {:else if source}
+                <button class="image-preview" class:expanded bind:this={imageButton}
+                    aria-label={expanded?'Exit full screen':'View full screen'}
+                    onfullscreenchange={()=>{if(!document.fullscreenElement)expanded=false}}
+                    onclick={()=>expanded?collapseImage():expandImage()}>
+                    <img src={source} alt={base(current.path)}/>
+                    <span aria-hidden="true">{expanded?'×':'⤢'}</span>
+                </button>
             {:else if previewPending}<p role="status">Preparing preview…</p>
+            {:else if previewIssue==='changed'}
+                <p role="status">This file has changed.</p>
             {:else if previewIssue==='cloud'}
                 {@const job=cloudJob?.id===active?cloudJob:undefined}
+                {#if posters[active]}<img src={posters[active]} alt="Cached thumbnail"/>{/if}
                 <p class="cloud-note" role="status"><strong>In iCloud</strong><span>{job?.message||'Download this file to preview it on this Mac.'}</span></p>
-                <div class="row">
-                    <button class="download-button" type="button" disabled={cloudJob?.polling||busy} onclick={()=>void downloadFile(active)}>{job?.polling?'Waiting for iCloud…':'Download'}</button>
-                    {#if job?.message.startsWith('Still waiting')}<button type="button" onclick={()=>void downloadFile(active,false)}>Check status</button>{/if}
-                </div>
             {:else if previewIssue==='space'}<p role="status">There isn’t enough disk space to make a preview. Free some space, then retry.</p>
             {:else if previewIssue}<p role="status">Couldn’t preview this file. You can try again or open it in Finder.</p>{/if}
-            <div class="row">
+            {#if source && current.cloud}<p class="related-context" role="status">{cloudJob?.id===active?cloudJob.message:'Cached preview · Original in iCloud'}</p>{/if}
+            <div class="row file-actions">
+                {#if previewIssue==='changed'}
+                    <button class="download-button" disabled={scanning} onclick={()=>void refreshSelection()}>Refresh file</button>
+                {:else if previewIssue==='cloud'||current.cloud}
+                    {@const job=cloudJob?.id===active?cloudJob:undefined}
+                    <button class="download-button" type="button" disabled={cloudJob?.polling||busy} onclick={()=>void downloadFile(active)}>{job?.polling?'Waiting for iCloud…':'Download'}</button>
+                    {#if job?.message.startsWith('Still waiting')}<button type="button" onclick={()=>void downloadFile(active,false)}>Check status</button>{/if}
+                {:else if previewIssue}<button onclick={()=>void inspect(active,false,fromPicks)}>Retry preview</button>{/if}
                 <button onclick={()=>run(()=>revealItemInDir(current!.path))}>Reveal in Finder</button>
                 {#if fromPicks}<button type="button" onclick={()=>{picksOpen=true;player?.pause()}}>Back to Picks</button>{/if}
-                {#if previewIssue&&previewIssue!=='cloud'}<button onclick={()=>void inspect(active,false,fromPicks)}>Retry preview</button>{/if}
-                {#if current.thread}<button onclick={()=>run(()=>todayChat(active))}>Open in Codex ↗</button>{/if}
             </div>
+            {#if current.thread}<button class="chat" onclick={()=>run(()=>todayChat(active))}>Open in Codex ↗</button>{/if}
             {#if checkingChats}
                 <p class="related-context" role="status">Finding chats…</p>
             {:else if chatCheckFailed}
                 <p class="related-context" role="status">Couldn’t check local chats.</p>
             {:else if hasFileMatch && related.length===1}
                 {@const match = related[0]}
-                <div>
+                <div class="match">
                     <span class="related-title" title={match.title??''}>{match.title || 'Untitled chat'}</span>
                     <span class="related-evidence">{evidenceText[match.evidence]}</span>
                     <button class="chat" disabled={busy} onclick={()=>run(()=>todayChat(active,match.id))}>Open in Codex ↗</button>
@@ -571,7 +628,7 @@
             {/if}
             <details>
                 <summary>File details</summary>
-                <p>{current.path}</p>
+                <p class="file-path" title={current.path}>{current.path.replace(/^\/Users\/[^/]+\//,'~/')}</p>
             </details>
             {#each notes[active]??[] as note}
                 <p><button onclick={()=>{if(player)player.currentTime=note.at}}>{note.at.toFixed(1)} s</button> {note.text}</p>
@@ -679,7 +736,19 @@
     .columns {display:grid;grid-template-columns:minmax(0,1fr);gap:20px;min-height:0;flex:1}
     .columns.with-inspector {grid-template-columns:minmax(0,1fr) minmax(250px,32%)}
     section,details {overflow:auto}
-    .inspector {background:var(--surface);border-radius:8px;padding:8px 12px}
+    .inspector {background:var(--surface);border-radius:8px;padding:16px;line-height:1.45}
+    .inspector .preview-title {margin:0 0 12px;font-size:14px}
+    .inspector .file-actions {margin:10px 0 14px;padding-bottom:12px;border-bottom:1px solid var(--border);gap:8px}
+    .file-actions button:not(.download-button),.inspector .chat {padding-inline:0}
+    .inspector .chat {max-width:100%;margin-top:4px;text-align:left}
+    .match {font-size:13px}
+    .inspector details:last-of-type {border-top:1px solid var(--border);padding-top:12px;font-size:12px}
+    .file-path {font-size:11px;user-select:text;line-height:1.6}
+    .image-preview {display:block;position:relative;width:100%;padding:0;cursor:zoom-in}
+    .image-preview span,.poster .cloud-mark {position:absolute;top:6px;right:6px;background:var(--bg);color:var(--text);border-radius:var(--radius);padding:4px 6px;display:grid;place-items:center}
+    .image-preview.expanded {position:fixed;inset:0;z-index:10;height:100%;width:100%;background:var(--bg);cursor:zoom-out;outline:none}
+    .image-preview.expanded img {height:100%;max-height:100%;object-fit:contain}
+    .image-preview.expanded span {font-size:24px;right:16px;top:16px}
     .inspector input {background:var(--bg)}
     .grid {display:grid;grid-template-columns:repeat(auto-fill,minmax(min(150px,100%),1fr));gap:16px 14px;padding:2px 3px 4px}
     article {min-width:0;padding:4px;border-radius:6px}

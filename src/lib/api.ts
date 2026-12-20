@@ -2330,7 +2330,7 @@ export async function listInstalledPluginInfo(): Promise<InstalledPluginInfo[]> 
 }
 
 export type TodayItem = {
-    id: string; path: string; modified: number; video: boolean; generated: boolean; codex_project: boolean;
+    id: string; path: string; modified: number; video: boolean; cloud?: boolean; generated: boolean; codex_project: boolean;
     thread: string | null; title: string | null;
 };
 export type TodayFeed = { items: TodayItem[]; folders: string[]; skipped: number };

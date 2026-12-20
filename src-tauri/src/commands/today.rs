@@ -22,6 +22,7 @@ pub struct Item {
     pub path: PathBuf,
     pub modified: u64,
     pub video: bool,
+    pub cloud: bool,
     pub generated: bool,
     pub codex_project: bool,
     pub thread: Option<String>,
@@ -84,10 +85,6 @@ fn inspect_with_metadata(path: &Path) -> Option<(String, u64, bool, fs::Metadata
         format!("{}:{}:{}", path.display(), meta.len(), time.as_nanos()).as_bytes(),
     ));
     Some((id, time.as_millis() as u64, video, meta))
-}
-
-fn inspect(path: &Path) -> Option<(String, u64, bool)> {
-    inspect_with_metadata(path).map(|(id, modified, video, _)| (id, modified, video))
 }
 
 fn checked_source(item: &Item, changed: &str) -> Result<fs::Metadata, String> {
@@ -167,7 +164,7 @@ fn scan(home: &Path, folders: Vec<PathBuf>, quick: bool) -> Feed {
                 continue;
             }
             let path = entry.path();
-            let Some((id, modified, video)) = inspect(path) else {
+            let Some((id, modified, video, meta)) = inspect_with_metadata(path) else {
                 continue;
             };
             let rel = path.strip_prefix(&generated).ok();
@@ -183,6 +180,7 @@ fn scan(home: &Path, folders: Vec<PathBuf>, quick: bool) -> Feed {
                     path: path.to_owned(),
                     modified,
                     video,
+                    cloud: policy::source_is_dataless(&meta),
                     generated: rel.is_some(),
                     codex_project: path.starts_with(&project_root),
                     title,
@@ -266,6 +264,10 @@ fn render(item: &Item, to: &Path, poster: bool, playback_audio: bool) -> Result<
             .save(to)
             .map_err(|e| e.to_string());
     }
+    render_video(&item.path, to, poster, playback_audio)
+}
+
+fn render_video(path: &Path, to: &Path, poster: bool, playback_audio: bool) -> Result<(), String> {
     let bin = [
         "/opt/homebrew/bin/ffmpeg",
         "/usr/local/bin/ffmpeg",
@@ -286,7 +288,7 @@ fn render(item: &Item, to: &Path, poster: bool, playback_audio: bool) -> Result<
         "mov",
         "-i",
     ])
-    .arg(&item.path)
+    .arg(path)
     .args([
         "-map",
         "0:v:0",
@@ -324,6 +326,41 @@ fn render(item: &Item, to: &Path, poster: bool, playback_audio: bool) -> Result<
     }
     Ok(())
 }
+fn local_artifact(path: &Path) -> bool {
+    path.symlink_metadata()
+        .is_ok_and(|m| m.is_file() && m.len() > 0 && !policy::source_is_dataless(&m))
+}
+
+fn cached_clip(dir: &Path, id: &str) -> Option<PathBuf> {
+    [format!("{id}-false.mp4"), format!("playback-{id}.mp4")]
+        .into_iter()
+        .map(|name| dir.join(name))
+        .find(|p| local_artifact(p))
+}
+
+// Ask only for an existing system thumbnail. Quick Look generation requests
+// may read the original, even when requesting a low-quality representation.
+#[cfg(target_os = "macos")]
+#[allow(deprecated)]
+fn system_poster(path: &Path, to: &Path) -> Option<()> {
+    use objc2_app_kit::NSImage;
+    use objc2_foundation::{NSString, NSURLThumbnailKey, NSURL};
+    let url = NSURL::fileURLWithPath_isDirectory(&NSString::from_str(path.to_str()?), false);
+    let mut value = None;
+    // SAFETY: NSURL returns a retained object through the out parameter.
+    unsafe {
+        url.getResourceValue_forKey_error(&mut value, NSURLThumbnailKey)
+            .ok()?
+    };
+    let tiff = value?.downcast_ref::<NSImage>()?.TIFFRepresentation()?;
+    image::load_from_memory(&tiff.to_vec())
+        .ok()?
+        .thumbnail(480, 480)
+        .to_rgb8()
+        .save(to)
+        .ok()
+}
+
 fn preview(data: &Path, item: &Item, poster: bool) -> Result<PathBuf, String> {
     preview_for_playback(data, item, poster, false)
 }
@@ -349,8 +386,26 @@ fn preview_for_playback(
         return Err("Invalid preview".into());
     }
     // The local artifact remains usable when its source is dataless or the disk is full.
-    if dest.is_file() {
+    if local_artifact(&dest) {
         return Ok(dest);
+    }
+    if poster && item.video {
+        let clip = cached_clip(&dir, &item.id);
+        let cloud = policy::source_is_dataless(&metadata);
+        if clip.is_some() || cloud {
+            let tmp = dir.join(format!("{}.jpg", uuid::Uuid::new_v4()));
+            if policy::require_disk_space(data, 8 * 1024 * 1024).is_ok()
+                && fs::create_dir_all(&dir).is_ok()
+            {
+                let ready = clip.is_some_and(|p| render_video(&p, &tmp, true, false).is_ok());
+                #[cfg(target_os = "macos")]
+                let ready = ready || (cloud && system_poster(&item.path, &tmp).is_some());
+                if ready && fs::rename(&tmp, &dest).is_ok() {
+                    return Ok(dest);
+                }
+                let _ = fs::remove_file(tmp);
+            }
+        }
     }
     // Only fresh rendering opens the source and writes a new cache.
     policy::admit_render(data, &item.path, &metadata, item.video, poster)?;
@@ -425,7 +480,11 @@ async fn clip_seconds(path: &Path, dataless: bool) -> Option<f64> {
 }
 
 #[tauri::command]
-pub async fn today_duration(review: State<'_, Review>, id: String) -> Result<Option<f64>, String> {
+pub async fn today_duration(
+    state: State<'_, AppState>,
+    review: State<'_, Review>,
+    id: String,
+) -> Result<Option<f64>, String> {
     let item = review
         .files
         .lock()
@@ -435,7 +494,46 @@ pub async fn today_duration(review: State<'_, Review>, id: String) -> Result<Opt
         .cloned()
         .ok_or("Missing video")?;
     let meta = checked_source(&item, "Source changed")?;
-    Ok(clip_seconds(&item.path, policy::source_is_dataless(&meta)).await)
+    Ok(duration_for(
+        &state.app_data_dir,
+        &item,
+        policy::source_is_dataless(&meta),
+    )
+    .await)
+}
+
+async fn duration_for(data: &Path, item: &Item, cloud: bool) -> Option<f64> {
+    let dir = data.join("generated/today");
+    let file = dir.join(format!("{}.seconds", item.id));
+    if local_artifact(&file) {
+        if let Some(value) = fs::read_to_string(&file)
+            .ok()
+            .and_then(|v| v.parse::<f64>().ok())
+            .filter(|v| v.is_finite() && *v > 0.0)
+        {
+            return Some(value);
+        }
+    }
+    let mut seconds = None;
+    if cloud {
+        if let Some(p) = cached_clip(&dir, &item.id) {
+            seconds = clip_seconds(&p, false).await;
+        }
+    }
+    if seconds.is_none() {
+        seconds = clip_seconds(&item.path, cloud).await;
+    }
+    let value = seconds?;
+    if fs::create_dir_all(&dir).is_ok() {
+        let tmp = dir.join(format!("{}.tmp", uuid::Uuid::new_v4()));
+        if fs::write(&tmp, value.to_string())
+            .and_then(|_| fs::rename(&tmp, file))
+            .is_err()
+        {
+            let _ = fs::remove_file(tmp);
+        }
+    }
+    Some(value)
 }
 
 #[tauri::command]
@@ -601,6 +699,66 @@ pub async fn today_share(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn offloaded_duration_uses_versioned_cache_without_the_original() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path().canonicalize().unwrap();
+        let path = data.join("clip.mp4");
+        fs::write(&path, b"placeholder").unwrap();
+        let item = scan(&data, vec![data.clone()], false).items.remove(0);
+        let dir = data.join("generated/today");
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join(format!("{}.seconds", item.id));
+        fs::write(&file, "93.7").unwrap();
+        assert_eq!(duration_for(&data, &item, true).await, Some(93.7));
+        fs::write(path, b"new source").unwrap();
+        assert!(checked_source(&item, "changed").is_err());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    #[ignore = "local Today video sample, writes only the selected preview cache"]
+    async fn inspect_today_video_cache() {
+        use std::os::unix::fs::MetadataExt;
+        let data = PathBuf::from(std::env::var_os("CULL_TEST_PREVIEW_DIR").unwrap());
+        let root = PathBuf::from(std::env::var_os("CULL_TEST_MEDIA_DIR").unwrap());
+        let feed = scan(&root, vec![root.clone()], false);
+        let mut count = 0;
+        for item in feed.items.iter().filter(|i| {
+            i.video
+                && chrono::DateTime::from_timestamp_millis(i.modified as i64).is_some_and(|t| {
+                    t.with_timezone(&chrono::Local).date_naive()
+                        == chrono::Local::now().date_naive()
+                })
+        }) {
+            let before = checked_source(item, "changed").unwrap();
+            let poster = preview(&data, item, true);
+            let seconds = duration_for(&data, item, item.cloud).await;
+            let after = checked_source(item, "changed").unwrap();
+            if item.cloud {
+                assert!(policy::source_is_dataless(&after));
+                assert_eq!(before.blocks(), after.blocks());
+            }
+            if let Ok(ref p) = poster {
+                assert!(image::image_dimensions(p).is_ok());
+            }
+            if seconds.is_some() {
+                assert_eq!(seconds, duration_for(&data, item, item.cloud).await);
+            }
+            println!(
+                "VIDEO {:?} cloud={} poster={} seconds={:?} blocks={}->{}",
+                item.path.file_name().unwrap(),
+                item.cloud,
+                poster.is_ok(),
+                seconds,
+                before.blocks(),
+                after.blocks()
+            );
+            count += 1;
+        }
+        assert!(count > 0);
+    }
 
     #[tokio::test]
     async fn duration_reads_local_clip_when_ffprobe_is_installed() {

@@ -852,7 +852,7 @@ const MOCK_HANDLERS: Record<string, (...args: any[]) => any> = {
     return { bytes: Array.from(new TextEncoder().encode(svg)), mime_type: 'image/svg+xml' };
   },
   today_scan: () => ({folders:[],skipped:0,items:(new URLSearchParams(location.search).has('todayPlaylist')?['a','red','blue']:new URLSearchParams(location.search).has('todayEvidence')?['a','b','clip']:['a','b']).map(id=>({
-    id,path:'/mock/'+id+(['clip','red','blue'].includes(id)?'.mp4':'.png'),modified:Date.now(),video:['clip','red','blue'].includes(id),generated:id==='a',codex_project:id!=='a',thread:id==='a'?id:null,title:'Test '+id
+    id,cloud:id==='clip'&&new URLSearchParams(location.search).has('cachedCloud'),path:'/mock/'+id+(['clip','red','blue'].includes(id)?'.mp4':'.png'),modified:Date.now(),video:['clip','red','blue'].includes(id),generated:id==='a',codex_project:id!=='a',thread:id==='a'?id:null,title:'Test '+id
   }))}),
   today_related: () => new URLSearchParams(location.search).has('todayEvidence')
     ? [{id:'verified',title:'Fixture delivery',evidence:'verified'}, {id:'linked',title:'Fixture reply',evidence:'reply'}]
@@ -880,6 +880,7 @@ const MOCK_HANDLERS: Record<string, (...args: any[]) => any> = {
     const w=window as any;
     if(args.request){
       w.__CULL_CLOUD_REQUESTS__=(w.__CULL_CLOUD_REQUESTS__??0)+1;
+      if(new URLSearchParams(location.search).has('changedFile')) throw new Error('File changed. Refresh Today and select it again.');
       if(new URLSearchParams(location.search).has('lowDisk')) throw new Error('Not enough free space to download and preview this file.');
       return 'waiting';
     }
