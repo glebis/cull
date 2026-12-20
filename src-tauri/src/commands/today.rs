@@ -81,46 +81,10 @@ fn inspect(path: &Path) -> Option<(String, u64, bool)> {
     ));
     Some((id, time.as_millis() as u64, video))
 }
-// The local desktop index is optional. Its schema is private to the host app.
-// Only look up threads for the opened file's ancestor projects, never messages.
-#[derive(Serialize)]
-pub struct Related {
-    id: String,
-    title: String,
-}
-fn related(home: &Path, path: &Path) -> rusqlite::Result<Vec<Related>> {
-    use rusqlite::{Connection, OpenFlags};
-    let db = Connection::open_with_flags(
-        home.join(".codex/state_5.sqlite"),
-        OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )?;
-    db.busy_timeout(std::time::Duration::from_millis(100))?;
-    let mut statement=db.prepare("SELECT id, substr(title,1,100) FROM threads WHERE archived=0 AND cwd=?1 ORDER BY updated_at DESC LIMIT 20")?;
-    for directory in path.ancestors().skip(1) {
-        if directory == home
-            || directory == home.join("Documents")
-            || directory == home.join("Documents/Codex")
-            || directory.parent().is_none()
-        {
-            break;
-        }
-        let mut chats = Vec::new();
-        let mut rows = statement.query([directory.to_string_lossy().as_ref()])?;
-        while let Some(row) = rows.next()? {
-            let id: String = row.get(0)?;
-            if uuid::Uuid::parse_str(&id).is_ok() {
-                chats.push(Related {
-                    id,
-                    title: row.get(1)?,
-                });
-            }
-        }
-        if !chats.is_empty() {
-            return Ok(chats);
-        }
-    }
-    Ok(Vec::new())
-}
+#[path = "today_chats.rs"]
+mod chats;
+use chats::{related, Related};
+
 #[tauri::command]
 pub async fn today_related(review: State<'_, Review>, id: String) -> Result<Vec<Related>, String> {
     let path = review
@@ -131,7 +95,9 @@ pub async fn today_related(review: State<'_, Review>, id: String) -> Result<Vec<
         .map(|i| i.path.clone())
         .ok_or("Unknown file")?;
     let home = dirs::home_dir().ok_or("No home directory")?;
-    Ok(related(&home, &path).unwrap_or_default())
+    tauri::async_runtime::spawn_blocking(move || related(&home, &path).unwrap_or_default())
+        .await
+        .map_err(|e| e.to_string())
 }
 
 fn scan(home: &Path, folders: Vec<PathBuf>, quick: bool) -> Feed {
@@ -146,7 +112,11 @@ fn scan(home: &Path, folders: Vec<PathBuf>, quick: bool) -> Feed {
         for line in index.lines() {
             if let Ok(row) = serde_json::from_str::<serde_json::Value>(line) {
                 if let (Some(id), Some(name)) = (row["id"].as_str(), row["thread_name"].as_str()) {
-                    names.insert(id.to_owned(), name.to_owned());
+                    if chats::guardian(name) {
+                        names.remove(id);
+                    } else {
+                        names.insert(id.to_owned(), name.to_owned());
+                    }
                 }
             }
         }
@@ -329,6 +299,20 @@ fn render(item: &Item, to: &Path, poster: bool) -> Result<(), String> {
     }
     Ok(())
 }
+// Looking up a chat must work without materializing an iCloud original.
+fn cloud_only(metadata: &fs::Metadata) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::macos::fs::MetadataExt;
+        const SF_DATALESS: u32 = 0x4000_0000;
+        metadata.st_flags() & SF_DATALESS != 0
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = metadata;
+        false
+    }
+}
 fn preview(data: &Path, item: &Item, poster: bool) -> Result<PathBuf, String> {
     if !matches!(inspect(&item.path),Some((id,_,_)) if id==item.id) {
         return Err("File no longer matches the selection. Refresh Today.".into());
@@ -341,6 +325,9 @@ fn preview(data: &Path, item: &Item, poster: bool) -> Result<PathBuf, String> {
         return Err("Invalid preview".into());
     }
     if !dest.exists() {
+        if cloud_only(&item.path.symlink_metadata().map_err(|e| e.to_string())?) {
+            return Err("File is in iCloud. Download in Finder for playback.".into());
+        }
         let temp = dir.join(format!("{}.{ext}", uuid::Uuid::new_v4()));
         render(item, &temp, poster)?;
         fs::rename(temp, &dest).map_err(|e| e.to_string())?;

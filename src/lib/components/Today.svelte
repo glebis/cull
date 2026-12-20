@@ -12,6 +12,26 @@
     let day=$state(dayKey(new Date())), search=$state(''), generated=$state(false);
     let status=$state(''), input=$state(''), busy=$state(false), limit=$state(48);
     let scanning=$state(false), related=$state<RelatedChat[]>([]);
+    let panel=$state<'preview'|'picks'|'share'>('preview');
+    let looking=$state(false);
+    let videosOnly=$state(false);
+    let primary=$derived(related[0]);
+    const evidenceText = {
+        verified:'Verified file · checksum matches',
+        reply:'Exact file linked in reply',
+        reference:'Exact path mentioned',
+        folder:'Related chat · same folder'
+    };
+    function switchPanel(next:typeof panel){
+        if(next!=='preview')player?.pause();
+        panel=next;
+    }
+    function openChat(){
+        if(current?.thread)return todayChat(active);
+        if(primary && (primary.evidence!=='folder'||related.length===1))return todayChat(active,primary.id);
+        status=looking?'Finding the chat…':related.length?'Choose a related chat':'No matching chat';
+        return Promise.resolve();
+    }
     let active=$state(''), source=$state(''), player=$state<HTMLVideoElement>();
     let draft=$state<TodayDraft>(), name=$state('Picks'), newName=$state('');
     let sets=$state<Record<string,string[]>>({Picks:[]});
@@ -26,7 +46,7 @@
     const base=(s:string)=>s.split('/').pop();
     const url=(s:string)=>convertFileSrc(s);
     const time=(ts:number)=>new Date(ts).toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit'});
-    let items=$derived(visible(feed.items,day,search,generated));
+    let items=$derived(visible(feed.items,day,search,generated).filter(i=>!videosOnly||i.video));
     let index=$derived(new Map(feed.items.map(i=>[i.id,i])));
     let current=$derived(index.get(active));
     let picks=$derived(sets[name]??[]);
@@ -72,7 +92,7 @@
     async function show(){
         const previous=JSON.parse(localStorage.getItem(key)??'null');
         if(previous)({name,sets,history,notes,locale}=previous);
-        day=dayKey(new Date()); search='';generated=false;active='';source='';draft=undefined;
+        day=dayKey(new Date()); search='';generated=false;videosOnly=false;panel='preview';active='';source='';draft=undefined;
         dialog.showModal();
         status='Scanning local files…';
         if(!scanning)await run(async()=>{feed=await todayScan(true);status='Recent files · '+time(Date.now())});
@@ -121,8 +141,8 @@
     async function inspect(id:string,play=false){
         const item=index.get(id);
         if(!item)throw Error('Missing file');
-        active=id;source='';related=[];
-        if(!item.generated)void todayRelated(id).then(rows=>{if(id===active)related=rows}).catch(()=>{});
+        active=id;source='';related=[];panel='preview';looking=!item.generated;
+        if(!item.generated)void todayRelated(id).then(rows=>{if(id===active)related=rows}).catch(()=>{}).finally(()=>{if(id===active)looking=false});
         status='Preparing preview…';
         const path=await todayPreview(id,false);
         if(!dialog.open||active!==id)return;
@@ -130,7 +150,7 @@
         await tick();if(play)await player?.play();
     }
     async function prepare(){
-        draft=undefined;status='Preparing review copies…';
+        switchPanel('share');draft=undefined;status='Preparing review copies…';
         const ids=[...picks], set=name;
         const result=await todayPrepare(ids);
         if(dialog.open&&set===name&&JSON.stringify(ids)===JSON.stringify(picks)){
@@ -142,11 +162,11 @@
         if(!a){status='Unrecognized command or hidden number. Nothing changed.';return}
         input='';
         switch(a.kind){
-            case 'today':day=dayKey(new Date());search='';generated=false;await refresh();break;
+            case 'today':day=dayKey(new Date());search='';generated=false;videosOnly=false;await refresh();break;
             case 'keep':case 'drop':case 'first':change(changeSet(picks,a.kind,a.ids));break;
             case 'undo': {const prev=undo.pop();if(prev){sets[name]=prev;draft=undefined;save();status='Undone'}else status='Nothing to undo';break}
             case 'play':case 'open':await inspect(a.ids[0],a.kind==='play');break;
-            case 'chat':await todayChat(active);break;
+            case 'chat':await openChat();break;
             case 'prepare':await prepare();break;
             case 'pause':player?.pause();break;
             case 'resume':await player?.play();break;
@@ -172,7 +192,7 @@
             pending=pending.then(async()=>{
                 if(!alive||!dialog.open)return;
                 try{const p=await todayPreview(id,true);if(alive)node.src=url(p)}
-                catch{node.alt='Preview unavailable'}
+                catch(e){node.alt=String(e).includes('iCloud')?'In iCloud':'Preview unavailable'}
             });
         });
         observer.observe(node);
@@ -184,18 +204,19 @@
 <button class="launch" onclick={show}>Today <span>Media review</span></button>
 <dialog bind:this={dialog} data-today aria-label="Today media review" onclose={close}>
     <header>
-        <h2>Today</h2>
-        <button onclick={()=>{day=dayKey(new Date());search='';generated=false}}>Today</button>
+        <h2>Media</h2>
+        <button onclick={()=>{day=dayKey(new Date());search='';generated=false;videosOnly=false}}>Today</button>
         <input aria-label="Review date" type="date" bind:value={day}/>
         <button onclick={()=>day=''} aria-pressed={!day}>All dates</button>
         <input type="search" aria-label="Search folders or chat titles" placeholder="Folder or chat" bind:value={search}/>
-        <label><input type="checkbox" bind:checked={generated}/> Codex images only</label>
+        <button aria-pressed={videosOnly} onclick={()=>{videosOnly=!videosOnly;generated=false}}>Videos</button>
+        <button aria-pressed={generated} onclick={()=>{generated=!generated;videosOnly=false}}>Codex images</button>
         <button disabled={busy||scanning} onclick={()=>run(refresh)}>{scanning?"Scanning…":"Refresh"}</button>
         <button class="end" onclick={()=>dialog.close()}>Close</button>
     </header>
     <details>
-        <summary>Sources · Codex images, Codex projects and {feed.folders.length} added folders · {feed.skipped} unavailable</summary>
-        Scans local modification dates every 30 seconds while open. Folder files may include inputs. Direct links use the local session index. Open a folder item to see chats from its nearest matching project. They may not have created the file.
+        <summary>Sources · {feed.folders.length+2} folders{feed.skipped?" · "+feed.skipped+" unavailable":""}</summary>
+        Scans local modification dates every 30 seconds while open. Folder files may include inputs. For a selected project file, Cull checks local Codex replies and tool records for matching paths. Only references stay in memory. Folder suggestions are approximate.
         {#each feed.folders as path}
             <p>{path} <button disabled={busy||scanning} onclick={()=>run(async()=>{await todayFolder(path);await refresh()})}>Stop watching</button></p>
         {/each}
@@ -204,7 +225,7 @@
     <form onsubmit={e=>{e.preventDefault();void run(()=>execute(grid.map(i=>i.id)))}}>
         <button type="button" class:live={recording} disabled={finishing||busy} onclick={mic}>{recording?'Stop listening':finishing?'Finishing…':'Speak · ⌥ Space'}</button>
         <select aria-label="Speech language" bind:value={locale} onchange={save}><option value="en-US">EN</option><option value="ru-RU">RU</option></select>
-        <input class="command" aria-label="Media command" bind:value={input} placeholder="Keep 2 and 5 · Play 3 · Note, good intro · Put 5 first · Prepare share" />
+        <input class="command" disabled={busy} aria-label="Media command" bind:value={input} placeholder="Keep 2 and 5 · Play 3 · Note, good intro · Put 5 first · Prepare share" />
         <button disabled={busy||recording||finishing}>Run</button>
         <button type="button" disabled={!undo.length||busy} onclick={()=>{input='undo';void run(()=>execute([]))}}>Undo</button>
     </form>
@@ -213,41 +234,74 @@
         <section aria-label="Numbered media">
             <div class="grid">
                 {#each grid as item,n (item.id)}
-                    <article class:kept={picks.includes(item.id)}>
+                    <article class:selected={active===item.id} class:kept={picks.includes(item.id)}>
                         <button class="card" title={item.path} disabled={busy} aria-label={'Open '+(n+1)+' '+base(item.path)} onclick={()=>run(()=>inspect(item.id))}>
                             <img use:poster={item.id} alt=""/>
                             <strong>{n+1}</strong> {item.video?'Clip':item.generated?'Codex':'Folder'} · {time(item.modified)}
                             <span>{base(item.path)}</span>
                         </button>
                         <button aria-pressed={picks.includes(item.id)} aria-label={'Keep '+(n+1)} onclick={()=>change(changeSet(picks,picks.includes(item.id)?'drop':'keep',[item.id]))}>{picks.includes(item.id)?'Kept':'Keep'}</button>
-                        {#if item.thread}<button class="chat" title={item.title??''} aria-label={'Open chat for '+(n+1)+' '+item.title} onclick={()=>run(()=>todayChat(item.id))}>{item.title||'Open chat'}</button>{/if}
+                        {#if item.thread}<button class="chat" title={item.title??''} aria-label={'Open chat for '+(n+1)+' '+item.title} onclick={()=>run(()=>todayChat(item.id))}>Chat ↗</button>{/if}
                     </article>
                 {/each}
             </div>
             {#if !items.length&&!busy}<p>No matching files. Try another date or add a source folder.</p>{/if}
             {#if limit<items.length}<button onclick={()=>limit+=48}>Show more</button>{/if}
         </section>
-        <section aria-label="Selection and sharing">
+        <section class="inspector" aria-label="Selection and sharing">
+            <nav aria-label="Review tools">
+                <button aria-pressed={panel==='preview'} onclick={()=>switchPanel('preview')}>Preview</button>
+                <button aria-pressed={panel==='picks'} onclick={()=>switchPanel('picks')}>Picks · {picks.length}</button>
+                <button aria-pressed={panel==='share'} onclick={()=>switchPanel('share')}>Share</button>
+            </nav>
+            <div hidden={panel!=='preview'}>
             {#if current}
-                {#if source && current.video}
-                    <video controls muted playsinline bind:this={player} src={source} aria-label="Review clip"></video>
-                {:else if source}<img src={source} alt={base(current.path)}/>{/if}
-                <p>{current.path}</p>
-                <button onclick={()=>run(()=>revealItemInDir(current!.path))}>Reveal</button>
-                {#if current.thread}<button onclick={()=>run(()=>todayChat(active))}>Open chat</button>{/if}
-                {#if related.length}
-                    <details open>
-                        <summary>Related chats · same project folder</summary>
-                        {#each related as chat}
-                            <button onclick={()=>run(()=>todayChat(active,chat.id))}>{chat.title||'Untitled chat'}</button>
-                        {/each}
-                    </details>
-                {/if}
+                {#key current.id}
+                <div class="stage">
+                    {#if source && current.video}
+                        <video controls muted playsinline bind:this={player} src={source} aria-label="Review clip"></video>
+                    {:else if source}<img src={source} alt={base(current.path)}/>
+                    {:else}<p>{busy?'Preparing preview…':'Preview unavailable'}</p>{/if}
+                </div>
+                <div class="filename">
+                    <h3 title={current.path}>{base(current.path)}</h3>
+                    <button class="plain" aria-label="Reveal in Finder" onclick={()=>run(()=>revealItemInDir(current!.path))}>Finder ↗</button>
+                </div>
+                <details class="location">
+                    <summary>{current.path.split('/').at(-2)} · {time(current.modified)}</summary>
+                    <p>{current.path}</p>
+                </details>
+                {#if looking}
+                    <p>Finding the chat…</p>
+                {:else if current.thread || primary}
+                    <div class="origin">
+                        <div class="eyebrow" class:verified={primary?.evidence==='verified'}>
+                            {current.thread?'Created in this chat':evidenceText[primary.evidence]}
+                        </div>
+                        <div class="title" title={current.title||primary?.title||''}>{current.title||primary?.title||'Untitled chat'}</div>
+                        <button class="open-chat" disabled={busy} onclick={()=>run(()=>current?.thread?todayChat(active):todayChat(active,primary.id))}>
+                            {primary?.evidence==='folder'?'Open related chat':'Open in Codex'} ↗
+                        </button>
+                        {#if related.length>1}
+                            <details>
+                                <summary>{related.length-1} more {primary.evidence==='folder'?'related chats':'file matches'}</summary>
+                                {#each related.slice(1) as chat}
+                                    <button class="alternate" title={chat.title} onclick={()=>run(()=>todayChat(active,chat.id))}>{chat.title||'Untitled chat'} ↗</button>
+                                {/each}
+                            </details>
+                        {/if}
+                    </div>
+                {:else}<p>No local chat found</p>{/if}
                 {#each notes[active]??[] as note}
                     <p><button onclick={()=>{if(player)player.currentTime=note.at}}>{note.at.toFixed(1)} s</button> {note.text}</p>
                 {/each}
+                {/key}
+            {:else}
+                <p class="hint">Select a file to preview it and find its Codex chat.</p>
             {/if}
-            <h3>Collection · {picks.length}</h3>
+            </div>
+            {#if panel==='picks'}
+            <h3>Active collection</h3>
             <select aria-label="Active collection" value={name} onchange={e=>selectSet(e.currentTarget.value)}>
                 {#each Object.keys(sets) as set}<option>{set}</option>{/each}
             </select>
@@ -260,7 +314,8 @@
                     <button aria-label={'Remove pick '+(n+1)} onclick={()=>change(picks.filter(i=>i!==id))}>Remove</button>
                 </div>
             {/each}
-            <h3>Shares</h3>
+            {:else if panel==='share'}
+            <h3>{name} · {picks.length} selected</h3>
             <button disabled={!picks.length||busy} onclick={()=>run(prepare)}>Prepare share</button>
             <p>Numbered JPEGs and full-length muted MP4s. Private notes and chat links stay here. Copies remain on this Mac.</p>
             {#if draft}
@@ -278,6 +333,7 @@
             {#each history as h}
                 <p>{h.at} · {h.set} · Picker opened <button onclick={()=>run(()=>revealItemInDir(h.path))}>Show copies</button></p>
             {/each}
+            {/if}
         </section>
     </div>
 </dialog>
@@ -298,8 +354,9 @@
     button:disabled {opacity:.55}
     .live {color:var(--red)}
     .command {flex:1}
-    .columns {display:grid;grid-template-columns:minmax(0,1fr) minmax(290px,32%);gap:16px;min-height:0;flex:1}
-    section,details {overflow:auto}
+    .columns {display:grid;grid-template-columns:minmax(0,1fr) minmax(300px,34%);gap:16px;min-height:0;flex:1}
+    section,dialog>details {overflow:auto}
+    details:not([open]) {flex-shrink:0}
     section:last-child {border-left:1px solid var(--border);padding-left:12px}
     .grid {display:grid;grid-template-columns:repeat(auto-fill,minmax(175px,1fr));gap:var(--spacing)}
     article {min-width:0;border:1px solid var(--border);padding:4px;border-radius:var(--radius)}
@@ -313,4 +370,23 @@
     .row .chat {flex:1;text-align:left}
     span {display:block}
     p,span,summary,[role=status] {color:var(--text-secondary);overflow-wrap:anywhere;line-height:1.55}
+    article.selected {outline:2px solid var(--blue);outline-offset:-2px}
+    .inspector {min-width:0;padding-right:4px}
+    nav {display:flex;gap:12px;border-bottom:1px solid var(--border);margin-bottom:12px}
+    nav button,.plain,.alternate {background:transparent;border:0;color:var(--text-secondary)}
+    nav button {padding:8px 2px;border-radius:0;border-bottom:2px solid transparent}
+    nav button[aria-pressed=true] {color:var(--text);border-color:var(--blue)}
+    .stage {display:grid;place-items:center;min-height:120px}
+    .stage img,.stage video {max-height:40vh}
+    .filename {display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:8px}
+    .filename h3 {white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:14px}
+    .plain {flex:none;color:var(--blue);padding-right:0}
+    .location,.eyebrow {color:var(--text-secondary);font-size:12px}
+    .origin,.hint {border-top:1px solid var(--border);margin-top:16px;padding:16px 0}
+    .verified {color:var(--green)}
+    .title {display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2;overflow:hidden;overflow-wrap:anywhere;line-height:1.55;margin:6px 0 12px}
+    .open-chat {background:var(--blue);border-color:var(--blue);color:var(--bg);font-weight:600;padding:9px 14px}
+    .open-chat:hover {background:var(--text);color:var(--bg)}
+    .origin details {margin-top:12px}
+    .alternate {text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:block;width:100%;padding:8px 0}
 </style>

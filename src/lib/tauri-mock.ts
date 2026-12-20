@@ -851,10 +851,10 @@ const MOCK_HANDLERS: Record<string, (...args: any[]) => any> = {
     const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360"><rect width="640" height="360" fill="#0c0c12"/><text x="320" y="180" text-anchor="middle" fill="#e0e0e0">${args.imageId}</text></svg>`;
     return { bytes: Array.from(new TextEncoder().encode(svg)), mime_type: 'image/svg+xml' };
   },
-  today_scan: () => ({folders:[],skipped:0,items:['a','b'].map(id=>({
-    id,path:'/mock/'+id+'.png',modified:Date.now(),video:false,generated:id==='a',thread:id==='a'?id:null,title:'Test '+id
+  today_scan: () => ({folders:[],skipped:0,items:['a','b','c'].map(id=>({
+    id,path:'/mock/'+id+'.png',modified:Date.now(),video:false,generated:id==='a',thread:id==='a'?id:null,title:id==='a'?'Test a':null
   }))}),
-  today_related: () => [{id:'project',title:'Project thread'}],
+  today_related: (_,args) => args.id==='c'?[{id:'file',title:'Ролик о прогулке',evidence:'verified'}]:[{id:'project',title:'Project thread',evidence:'folder'}],
   today_chat: () => undefined,
   today_preview: () => '/mock/thumb.jpg',
   today_prepare: () => ({key:'test',paths:['/mock/001.jpg','/mock/002.jpg']}),

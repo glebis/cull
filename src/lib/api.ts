@@ -2333,7 +2333,7 @@ export type TodayFeed = { items: TodayItem[]; folders: string[]; skipped: number
 export type TodayDraft = { key: string; paths: string[] };
 export const todayScan = (quick=false) => invoke<TodayFeed>('today_scan',{quick});
 export const todayFolder = (remove: string | null) => invoke<void>('today_folder', { remove });
-export type RelatedChat = {id:string;title:string};
+export type RelatedChat = {id:string;title:string;evidence:'folder'|'reference'|'reply'|'verified'};
 export const todayRelated = (id:string) => invoke<RelatedChat[]>('today_related',{id});
 export const todayChat = (id: string, relatedId:string|null=null) => invoke<void>('today_chat', { id,relatedId });
 export const todayPreview = (id: string, poster: boolean) => invoke<string>('today_preview', { id, poster });
