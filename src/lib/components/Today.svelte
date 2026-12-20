@@ -4,13 +4,14 @@
     import { listen, type UnlistenFn } from '@tauri-apps/api/event';
     import { revealItemInDir } from '@tauri-apps/plugin-opener';
     import { todayScan,todayPreview,todayPrepare,todayShare,todayChat,todayFolder,startDictation,stopDictation,
-        type TodayFeed,type TodayDraft,type TodayItem } from '../api';
+        type TodayFeed,type TodayDraft,todayRelated,type RelatedChat } from '../api';
     import { changeSet,dayKey,visible,parseAction } from '../today';
 
     let dialog: HTMLDialogElement;
     let feed=$state<TodayFeed>({items:[],folders:[],skipped:0});
     let day=$state(dayKey(new Date())), search=$state(''), generated=$state(false);
     let status=$state(''), input=$state(''), busy=$state(false), limit=$state(48);
+    let scanning=$state(false), related=$state<RelatedChat[]>([]);
     let active=$state(''), source=$state(''), player=$state<HTMLVideoElement>();
     let draft=$state<TodayDraft>(), name=$state('Picks'), newName=$state('');
     let sets=$state<Record<string,string[]>>({Picks:[]});
@@ -20,6 +21,7 @@
     let recording=$state(false), finishing=$state(false), locale=$state('en-US');
     let timer:ReturnType<typeof setInterval>,timeout:ReturnType<typeof setTimeout>;
     let listeners:UnlistenFn[]=[];
+    let micVersion=0;
     const key='cull.today.v1';
     const base=(s:string)=>s.split('/').pop();
     const url=(s:string)=>convertFileSrc(s);
@@ -31,6 +33,7 @@
     let grid=$derived(items.slice(0,limit));
     let frozen:string[]=[];
     let savedContext='';
+    let holding=false;
     const context=()=>JSON.stringify([grid.map(i=>i.id),active,name,picks]);
 
     function save(){
@@ -52,8 +55,19 @@
         try{await task()}catch(e){status=String(e)}finally{busy=false}
     }
     async function refresh(){
-        feed=await todayScan();
-        if(active&&!index.has(active)){active='';source=''}
+        if(scanning)return;
+        scanning=true;
+        try{
+            const next=await todayScan();
+            if(dialog.open){
+                feed=next;
+                if(active&&!index.has(active)){active='';source='';related=[]}
+            }
+        }finally{scanning=false}
+    }
+    function background(){
+        if(!recording&&!finishing&&!busy&&!draft&&!document.hidden&&dialog.open)
+            void refresh().catch(e=>status=String(e));
     }
     async function show(){
         const previous=JSON.parse(localStorage.getItem(key)??'null');
@@ -61,13 +75,14 @@
         day=dayKey(new Date()); search='';generated=false;active='';source='';draft=undefined;
         dialog.showModal();
         status='Scanning local files…';
-        await run(async()=>{await refresh();status='Updated '+time(Date.now())});
-        if(dialog.open)timer=setInterval(()=>{
-            if(!recording&&!finishing&&!busy&&!draft&&!document.hidden)void run(refresh);
-        },30000);
+        if(!scanning)await run(async()=>{feed=await todayScan(true);status='Recent files · '+time(Date.now())});
+        if(dialog.open){
+            background();
+            timer=setInterval(background,30000);
+        }
     }
     function resetMic(){
-        clearTimeout(timeout);
+        micVersion++;clearTimeout(timeout);
         if(recording)void stopDictation().catch(()=>{});
         recording=false;finishing=false;
         for(const unlisten of listeners)unlisten();
@@ -85,6 +100,7 @@
             return;
         }
         if(finishing||busy)return;
+        const version=++micVersion;
         player?.pause(); frozen=grid.map(i=>i.id);savedContext=context();input='';
         try{
             listeners.push(await listen<{message:string}>('today-dictation-error',e=>{resetMic();status=e.payload.message}));
@@ -96,16 +112,18 @@
                 if(savedContext!==context()){status='View changed. Check numbers and run again.';return}
                 void run(()=>execute(frozen));
             }));
-            if(!dialog.open){resetMic();return}
+            if(!dialog.open||version!==micVersion){resetMic();return}
             recording=true;
             await startDictation(locale,true);
-            if(!dialog.open)resetMic();
+            if(!dialog.open||version!==micVersion)void stopDictation().catch(()=>{});
         }catch(e){recording=false;resetMic();status=String(e)}
     }
     async function inspect(id:string,play=false){
         const item=index.get(id);
         if(!item)throw Error('Missing file');
-        active=id;source='';status='Preparing preview…';
+        active=id;source='';related=[];
+        if(!item.generated)void todayRelated(id).then(rows=>{if(id===active)related=rows}).catch(()=>{});
+        status='Preparing preview…';
         const path=await todayPreview(id,false);
         if(!dialog.open||active!==id)return;
         source=url(path);status=item.video?'Muted review copy':'Review copy';
@@ -142,7 +160,7 @@
     function shortcut(e:KeyboardEvent){
         if(!dialog?.open)return;
         if(e.key==='Escape'&&(recording||finishing)){e.preventDefault();resetMic();input='';status='Cancelled'}
-        if(e.altKey&&e.code==='Space'){e.preventDefault();if(!e.repeat&&!recording)void mic()}
+        if(e.altKey&&e.code==='Space'){e.preventDefault();if(!e.repeat&&!recording&&!busy&&!finishing){holding=true;void mic()}}
     }
     // Render only cards near the viewport. Bound parallel native decodes.
     let pending=Promise.resolve();
@@ -162,7 +180,7 @@
     }
 </script>
 
-<svelte:window onkeydown={shortcut} onkeyup={e=>{if(e.code==='Space'&&recording&&e.altKey)void mic()}} />
+<svelte:window onkeydown={shortcut} onkeyup={e=>{if(e.code==='Space'&&holding){holding=false;if(recording)void mic();else resetMic()}}} />
 <button class="launch" onclick={show}>Today <span>Media review</span></button>
 <dialog bind:this={dialog} data-today aria-label="Today media review" onclose={close}>
     <header>
@@ -172,16 +190,16 @@
         <button onclick={()=>day=''} aria-pressed={!day}>All dates</button>
         <input type="search" aria-label="Search folders or chat titles" placeholder="Folder or chat" bind:value={search}/>
         <label><input type="checkbox" bind:checked={generated}/> Codex images only</label>
-        <button disabled={busy} onclick={()=>run(refresh)}>Refresh</button>
+        <button disabled={busy||scanning} onclick={()=>run(refresh)}>{scanning?"Scanning…":"Refresh"}</button>
         <button class="end" onclick={()=>dialog.close()}>Close</button>
     </header>
     <details>
         <summary>Sources · Codex images, Codex projects and {feed.folders.length} added folders · {feed.skipped} unavailable</summary>
-        Scans local modification dates every 30 seconds while open. Folder files may include inputs. Chat titles come from the local session index.
+        Scans local modification dates every 30 seconds while open. Folder files may include inputs. Direct links use the local session index. Open a folder item to see chats from its nearest matching project. They may not have created the file.
         {#each feed.folders as path}
-            <p>{path} <button onclick={()=>run(async()=>{await todayFolder(path);await refresh()})}>Stop watching</button></p>
+            <p>{path} <button disabled={busy||scanning} onclick={()=>run(async()=>{await todayFolder(path);await refresh()})}>Stop watching</button></p>
         {/each}
-        <button onclick={()=>run(async()=>{await todayFolder(null);await refresh()})}>Add folder</button>
+        <button disabled={busy||scanning} onclick={()=>run(async()=>{await todayFolder(null);await refresh()})}>Add folder</button>
     </details>
     <form onsubmit={e=>{e.preventDefault();void run(()=>execute(grid.map(i=>i.id)))}}>
         <button type="button" class:live={recording} disabled={finishing||busy} onclick={mic}>{recording?'Stop listening':finishing?'Finishing…':'Speak · ⌥ Space'}</button>
@@ -217,6 +235,14 @@
                 <p>{current.path}</p>
                 <button onclick={()=>run(()=>revealItemInDir(current!.path))}>Reveal</button>
                 {#if current.thread}<button onclick={()=>run(()=>todayChat(active))}>Open chat</button>{/if}
+                {#if related.length}
+                    <details open>
+                        <summary>Related chats · same project folder</summary>
+                        {#each related as chat}
+                            <button onclick={()=>run(()=>todayChat(active,chat.id))}>{chat.title||'Untitled chat'}</button>
+                        {/each}
+                    </details>
+                {/if}
                 {#each notes[active]??[] as note}
                     <p><button onclick={()=>{if(player)player.currentTime=note.at}}>{note.at.toFixed(1)} s</button> {note.text}</p>
                 {/each}

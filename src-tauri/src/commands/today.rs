@@ -81,10 +81,66 @@ fn inspect(path: &Path) -> Option<(String, u64, bool)> {
     ));
     Some((id, time.as_millis() as u64, video))
 }
-fn scan(home: &Path, folders: Vec<PathBuf>) -> Feed {
+// The local desktop index is optional. Its schema is private to the host app.
+// Only look up threads for the opened file's ancestor projects, never messages.
+#[derive(Serialize)]
+pub struct Related {
+    id: String,
+    title: String,
+}
+fn related(home: &Path, path: &Path) -> rusqlite::Result<Vec<Related>> {
+    use rusqlite::{Connection, OpenFlags};
+    let db = Connection::open_with_flags(
+        home.join(".codex/state_5.sqlite"),
+        OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )?;
+    db.busy_timeout(std::time::Duration::from_millis(100))?;
+    let mut statement=db.prepare("SELECT id, substr(title,1,100) FROM threads WHERE archived=0 AND cwd=?1 ORDER BY updated_at DESC LIMIT 20")?;
+    for directory in path.ancestors().skip(1) {
+        if directory == home
+            || directory == home.join("Documents")
+            || directory == home.join("Documents/Codex")
+            || directory.parent().is_none()
+        {
+            break;
+        }
+        let mut chats = Vec::new();
+        let mut rows = statement.query([directory.to_string_lossy().as_ref()])?;
+        while let Some(row) = rows.next()? {
+            let id: String = row.get(0)?;
+            if uuid::Uuid::parse_str(&id).is_ok() {
+                chats.push(Related {
+                    id,
+                    title: row.get(1)?,
+                });
+            }
+        }
+        if !chats.is_empty() {
+            return Ok(chats);
+        }
+    }
+    Ok(Vec::new())
+}
+#[tauri::command]
+pub async fn today_related(review: State<'_, Review>, id: String) -> Result<Vec<Related>, String> {
+    let path = review
+        .files
+        .lock()
+        .unwrap()
+        .get(&id)
+        .map(|i| i.path.clone())
+        .ok_or("Unknown file")?;
+    let home = dirs::home_dir().ok_or("No home directory")?;
+    Ok(related(&home, &path).unwrap_or_default())
+}
+
+fn scan(home: &Path, folders: Vec<PathBuf>, quick: bool) -> Feed {
     let codex = home.join(".codex");
     let generated = codex.join("generated_images");
-    let projects = home.join("Documents/Codex");
+    let mut projects = home.join("Documents/Codex");
+    if quick {
+        projects.push(chrono::Local::now().format("%Y-%m-%d").to_string());
+    }
     let mut names = HashMap::new();
     if let Ok(index) = fs::read_to_string(codex.join("session_index.jsonl")) {
         for line in index.lines() {
@@ -97,7 +153,10 @@ fn scan(home: &Path, folders: Vec<PathBuf>) -> Feed {
     }
     let mut found = HashMap::new();
     let mut skipped = 0;
-    for root in [&generated, &projects].into_iter().chain(folders.iter()) {
+    for root in [&generated, &projects]
+        .into_iter()
+        .chain(folders.iter().filter(|_| !quick))
+    {
         if !root.exists() {
             skipped += 1;
             continue;
@@ -154,12 +213,13 @@ fn scan(home: &Path, folders: Vec<PathBuf>) -> Feed {
 }
 #[tauri::command]
 pub async fn today_scan(
+    quick: bool,
     state: State<'_, AppState>,
     review: State<'_, Review>,
 ) -> Result<Feed, String> {
     let home = dirs::home_dir().ok_or("Home directory unavailable")?;
     let folders = roots(&state.app_data_dir);
-    let feed = tauri::async_runtime::spawn_blocking(move || scan(&home, folders))
+    let feed = tauri::async_runtime::spawn_blocking(move || scan(&home, folders, quick))
         .await
         .map_err(|e| e.to_string())?;
     *review.files.lock().unwrap() = feed
@@ -171,17 +231,26 @@ pub async fn today_scan(
 }
 #[tauri::command]
 pub async fn today_chat(
+    related_id: Option<String>,
     app: AppHandle,
     review: State<'_, Review>,
     id: String,
 ) -> Result<(), String> {
-    let thread = review
-        .files
-        .lock()
-        .unwrap()
-        .get(&id)
-        .and_then(|i| i.thread.clone())
-        .ok_or("No linked local thread")?;
+    let thread = if let Some(candidate) = related_id {
+        today_related(review, id)
+            .await?
+            .into_iter()
+            .find(|r| r.id == candidate)
+            .map(|r| r.id)
+    } else {
+        review
+            .files
+            .lock()
+            .unwrap()
+            .get(&id)
+            .and_then(|i| i.thread.clone())
+    }
+    .ok_or("No linked local thread")?;
     app.opener()
         .open_url(format!("codex://threads/{thread}"), None::<&str>)
         .map_err(|e| e.to_string())
@@ -365,6 +434,31 @@ pub async fn today_share(
 mod tests {
     use super::*;
     #[test]
+    fn related_matches_nearest_project_only() {
+        let t = tempfile::tempdir().unwrap();
+        let home = t.path();
+        fs::create_dir(home.join(".codex")).unwrap();
+        let db = rusqlite::Connection::open(home.join(".codex/state_5.sqlite")).unwrap();
+        db.execute_batch(
+            "CREATE TABLE threads(id TEXT,title TEXT,cwd TEXT,archived INTEGER,updated_at INTEGER)",
+        )
+        .unwrap();
+        for folder in ["project", "project/sub"] {
+            db.execute(
+                "INSERT INTO threads VALUES(?1,?2,?3,0,1)",
+                rusqlite::params![
+                    uuid::Uuid::new_v4().to_string(),
+                    folder,
+                    home.join(folder).to_string_lossy()
+                ],
+            )
+            .unwrap();
+        }
+        let result = related(home, &home.join("project/sub/out/a.png")).unwrap();
+        assert_eq!(result.len(), 1);
+        assert_eq!(result[0].title, "project/sub");
+    }
+    #[test]
     fn only_known_generated_folders_link_to_chats() {
         let temp = tempfile::tempdir().unwrap();
         let home = temp.path().canonicalize().unwrap();
@@ -382,7 +476,7 @@ mod tests {
         fs::write(generated.join("test.png"), b"file").unwrap();
         fs::write(project.join("test.MOV"), b"file").unwrap();
         fs::write(project.join("empty.png"), b"").unwrap();
-        let feed = scan(&home, vec![project]);
+        let feed = scan(&home, vec![project], false);
         assert_eq!(feed.items.len(), 2);
         let still = feed.items.iter().find(|i| !i.video).unwrap();
         assert_eq!(still.thread.as_ref(), Some(&id));
@@ -403,7 +497,7 @@ mod tests {
         fs::create_dir_all(&project).unwrap();
         let path = project.join("private.png");
         image::RgbImage::new(8, 8).save(&path).unwrap();
-        let feed = scan(&home, vec![]);
+        let feed = scan(&home, vec![], false);
         let item = &feed.items[0];
         let copy = preview(&home, item, false).unwrap();
         assert_eq!(copy.extension().unwrap(), "jpg");

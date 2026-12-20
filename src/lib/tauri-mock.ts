@@ -852,8 +852,9 @@ const MOCK_HANDLERS: Record<string, (...args: any[]) => any> = {
     return { bytes: Array.from(new TextEncoder().encode(svg)), mime_type: 'image/svg+xml' };
   },
   today_scan: () => ({folders:[],skipped:0,items:['a','b'].map(id=>({
-    id,path:'/mock/'+id+'.png',modified:Date.now(),video:false,generated:true,thread:id,title:'Test '+id
+    id,path:'/mock/'+id+'.png',modified:Date.now(),video:false,generated:id==='a',thread:id==='a'?id:null,title:'Test '+id
   }))}),
+  today_related: () => [{id:'project',title:'Project thread'}],
   today_chat: () => undefined,
   today_preview: () => '/mock/thumb.jpg',
   today_prepare: () => ({key:'test',paths:['/mock/001.jpg','/mock/002.jpg']}),

@@ -1993,6 +1993,8 @@ def test_today(page: Page) -> None:
     page.get_by_role("button", name="Today Media review").click(timeout=10000)
     dialog = page.get_by_role("dialog", name="Today media review")
     expect(dialog.get_by_role("button", name="Open chat for 1 Test a")).to_be_visible()
+    dialog.get_by_role("button", name="Open 2 b.png").click()
+    expect(dialog.get_by_role("button", name="Project thread")).to_be_visible()
     command = dialog.get_by_label("Media command")
     for action in ["Keep 1 and 2", "Put 2 first"]:
         command.fill(action)

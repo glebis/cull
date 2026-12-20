@@ -852,6 +852,7 @@ pub fn run() {
             commands::today::today_folder,
             commands::today::today_scan,
             commands::today::today_chat,
+            commands::today::today_related,
             commands::today::today_preview,
             commands::today::today_prepare,
             commands::today::today_share,

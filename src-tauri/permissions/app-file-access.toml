@@ -32,6 +32,7 @@ commands.allow = [
   "today_folder",
   "today_scan",
   "today_chat",
+  "today_related",
   "today_preview",
   "today_prepare",
   "today_share",
