@@ -437,8 +437,10 @@ def test_loupe_navigation(page: Page) -> None:
     press(page, "ArrowRight")
     expect(page.locator(".overlay-bar")).to_contain_text("image-1.png | 1920x1080 | png")
 
+    zoom = page.locator(".overlay-bar .zoom")
+    fit = int(zoom.inner_text().removesuffix("%"))
     press(page, "+")
-    expect(page.locator(".overlay-bar .zoom")).to_have_text("100%")
+    assert int(zoom.inner_text().removesuffix("%")) > fit
 
     press(page, "Home")
     expect(page.locator(".loupe-container img").first).to_have_attribute("style", re.compile(r"scale\(1\)"))
@@ -797,17 +799,18 @@ def test_loupe_zoom(page: Page) -> None:
     wait_mode(page, "loupe")
     ensure_nsfw_mode(page, "show")
 
-    # Zoom in
-    press(page, "+")
+    # Fit depends on available viewport; use Actual Size for exact preset steps.
+    dispatch_key(page, "0", meta=True)
     expect(page.locator(".overlay-bar .zoom")).to_have_text("100%")
 
-    # Zoom in further
     press(page, "+")
     expect(page.locator(".overlay-bar .zoom")).to_have_text("125%")
 
-    # Zoom out
+    press(page, "+")
+    expect(page.locator(".overlay-bar .zoom")).to_have_text("150%")
+
     press(page, "-")
-    expect(page.locator(".overlay-bar .zoom")).to_have_text("100%")
+    expect(page.locator(".overlay-bar .zoom")).to_have_text("125%")
 
     # Actual Size with Cmd+0
     dispatch_key(page, "0", meta=True)
@@ -1008,7 +1011,10 @@ def test_ai_settings_and_library_commands(page: Page) -> None:
     page.get_by_role("button", name="Close settings").click()
 
     expect(page.locator(".sidebar")).not_to_contain_text("AI MODELS")
-    expect(page.locator(".sidebar")).to_contain_text("DETECTED OBJECTS")
+    filter_menu=page.locator(".quiet-filters")
+    if not filter_menu.evaluate("(el) => el.open"):
+        filter_menu.locator("summary").click()
+    expect(filter_menu.get_by_text("Detected objects",exact=True)).to_be_visible()
 
     for title in [
         "Detect Objects in Library",
@@ -1696,6 +1702,8 @@ def test_selection_start_captures_complete_source(page: Page) -> None:
     """SM1 — Start captures the backend-resolved >200-image source and starts
     empty even with highlighted images."""
     wait_for_app(page, f"{URL}?selectionFixture=reset&selectionImages=250")
+    expect(page.locator(".statusbar")).to_contain_text("250 images")
+    expect(page.locator(".thumb").first).to_be_visible()
     press(page, "Home")
 
     # Highlight two images first; Selection Mode must not carry them over.
@@ -1993,34 +2001,300 @@ def test_today(page: Page) -> None:
     page.get_by_role("button", name="Today Media review").click(timeout=10000)
     dialog = page.get_by_role("dialog", name="Today media review")
     expect(dialog.get_by_role("button", name="Open chat for 1 Test a")).to_be_visible()
-    dialog.get_by_role("button", name="Open 2 b.png").click()
-    expect(dialog.get_by_text("Project thread",exact=True)).to_be_visible()
-    expect(dialog.get_by_role("button",name="Open related chat")).to_be_visible()
-    dialog.get_by_role("button", name="Open 3 c.png").click()
-    expect(dialog.get_by_text("Verified file · checksum matches")).to_be_visible()
-    expect(dialog.get_by_text("Ролик о прогулке")).to_be_visible()
-    expect(dialog.get_by_text("Project thread",exact=True)).to_have_count(0)
-    expect(dialog.get_by_label("Collection name")).to_have_count(0)
-    expect(dialog.get_by_text("/mock/c.png",exact=True)).not_to_be_visible()
-    dialog.get_by_role("button",name="Open in Codex",exact=False).last.click()
+    expect(dialog.get_by_role("region", name="File preview")).to_have_count(0)
     command = dialog.get_by_label("Media command")
-    expect(command).to_be_enabled()
-    for action in ["Keep 1 and 2", "Put 2 first"]:
-        command.fill(action)
-        command.press("Enter")
-    dialog.get_by_role("button",name="Picks · 2").click()
+    command.fill("Select two")
+    command.press("Enter")
+    expect(dialog.get_by_role("button", name="Open 2 b.png")).to_have_attribute("aria-current", "true")
+    expect(dialog.get_by_role("button", name="Keep 2")).to_have_attribute("aria-pressed", "false")
+    expect(dialog.get_by_text("Review copy", exact=True)).to_be_visible()
+    dialog.get_by_text("Related chats", exact=True).click()
+    expect(dialog.get_by_role("button", name="Project thread")).to_be_visible()
+    expect(dialog.get_by_role("button", name="Refresh files").locator("svg")).to_be_visible()
+    expect(dialog.get_by_role("button", name="Run command").locator("svg")).to_be_visible()
+    command = dialog.get_by_label("Media command")
+    command.fill("Keep 1 and 2")
+    command.press("Enter")
+    dialog.get_by_role("button", name="Picks 2").click()
+    expect(dialog.get_by_text("1. a.png", exact=True)).to_be_visible()
+    command.fill("Put 2 first")
+    command.press("Enter")
     expect(dialog.get_by_text("1. b.png", exact=True)).to_be_visible()
     dialog.get_by_role("button", name="Undo").click()
     expect(dialog.get_by_text("1. a.png", exact=True)).to_be_visible()
-    dialog.get_by_role("button",name="Share",exact=True).click()
     dialog.get_by_role("button", name="Prepare share").click()
     expect(dialog.get_by_text("Open share sheet · 2")).to_be_visible()
-    dialog.get_by_role("button",name="Picks · 2").click()
     dialog.get_by_role("button", name="Remove pick 1").click()
-    dialog.get_by_role("button",name="Share",exact=True).click()
     expect(dialog.get_by_text("Open share sheet · 2")).to_have_count(0)
     page.keyboard.press("Escape")
     expect(dialog).not_to_be_visible()
+
+
+
+def test_today_chat_list(page: Page) -> None:
+    try:
+        for width in (1280, 620):
+            page.set_viewport_size({"width": width, "height": 800})
+            wait_for_app(page, f"{URL}?todayChatList=1")
+            page.get_by_role("button", name="Today Media review").click()
+            dialog = page.get_by_role("dialog", name="Today media review")
+            dialog.get_by_role("button", name="Open 2 b.png").click()
+            panel = dialog.get_by_role("region", name="File preview")
+            summary = panel.get_by_text("Related chats · 2", exact=True)
+            summary.click()
+            listing = panel.get_by_role("list")
+            rows = listing.get_by_role("listitem")
+            expect(rows).to_have_count(2)
+            first = rows.nth(0).get_by_role("button", name=re.compile("^Review the last three"))
+            second = rows.nth(1).get_by_role("button", name="Project review")
+            expect(second).to_be_visible()
+            assert first.evaluate("el => getComputedStyle(el).textAlign") == "left"
+            title = first.locator(".related-title")
+            assert title.evaluate("el => el.scrollWidth <= el.clientWidth")
+            assert abs(title.bounding_box()["x"] - second.locator(".related-title").bounding_box()["x"]) < 1
+            assert abs(title.bounding_box()["x"] - panel.locator(".related-context").bounding_box()["x"]) < 1
+            assert second.bounding_box()["y"] >= first.bounding_box()["y"] + first.bounding_box()["height"]
+            panel.locator(".related-chats").screenshot(path=str(SHOTS / f"related-chats-{width}.png"))
+            summary.focus()
+            page.keyboard.press("Tab")
+            expect(first).to_be_focused()
+            page.keyboard.press("Tab")
+            expect(second).to_be_focused()
+            page.keyboard.press("Enter")
+            expect(dialog).to_be_visible()
+    finally:
+        page.set_viewport_size({"width": 1280, "height": 800})
+
+
+
+def test_today_video_evidence(page: Page) -> None:
+    wait_for_app(page, f"{URL}?todayEvidence=1")
+    page.get_by_role("button", name="Today Media review").click()
+    dialog = page.get_by_role("dialog", name="Today media review")
+    media = dialog.get_by_role("group", name="Media filters")
+    media.get_by_role("button", name="Videos", exact=True).click()
+    expect(dialog.get_by_role("button", name=re.compile("^Open [0-9]+ clip.mp4$"))).to_have_count(1)
+    expect(dialog.get_by_role("button", name=re.compile("^Open [0-9]+ [ab].png$"))).to_have_count(0)
+    dialog.get_by_role("button", name="Open 1 clip.mp4").click()
+    preview = dialog.get_by_role("region", name="File preview")
+    expect(preview.get_by_text("File matches · 2", exact=True)).to_be_visible()
+    expect(preview.get_by_text("Checksum matches", exact=True)).to_be_visible()
+    expect(preview.get_by_text("File linked in reply", exact=True)).to_be_visible()
+    expect(preview.get_by_text("Same project folder.", exact=False)).to_have_count(0)
+    expect(preview.get_by_role("listitem").first.get_by_role("button", name=re.compile("^Fixture delivery"))).to_be_visible()
+    media.get_by_role("button", name="Codex images", exact=True).click()
+    expect(dialog.get_by_role("button", name=re.compile("^Open [0-9]+ clip.mp4$"))).to_have_count(0)
+    expect(dialog.get_by_role("button", name=re.compile("^Open [0-9]+ [ab].png$"))).to_have_count(2)
+
+
+def test_today_filters(page: Page) -> None:
+    try:
+        for width in (1280, 620):
+            page.set_viewport_size({"width": width, "height": 780})
+            page.goto(URL)
+            page.get_by_role("button", name="Today Media review").click()
+            dialog = page.get_by_role("dialog", name="Today media review")
+            project = dialog.get_by_role("button", name="Open 2 b.png")
+            expect(project).to_be_visible()
+            assert project.evaluate("(el) => getComputedStyle(el.parentElement).borderTopWidth") == "0px"
+            assert project.evaluate("(el) => getComputedStyle(el.parentElement).boxShadow") == "none"
+            project.click()
+            expect(project).to_have_attribute("aria-current", "true")
+            expect(project).to_be_enabled()
+            expect(project.get_by_text("Viewing", exact=True)).to_be_visible()
+            assert project.evaluate("(el) => getComputedStyle(el.parentElement).boxShadow") == "none"
+            assert project.evaluate("(el) => getComputedStyle(el.parentElement).borderLeftWidth") == "0px"
+            assert project.evaluate("(el) => getComputedStyle(el.parentElement).backgroundColor") != "rgba(0, 0, 0, 0)"
+            page.screenshot(path=str(SHOTS / f"today-grid-{width}.png"))
+            for label in ("Media command", "Search folders or chat titles"):
+                styles = dialog.get_by_label(label).evaluate("""el => {
+                    const css = getComputedStyle(el);
+                    return [css.borderTopWidth, css.borderRightWidth, css.borderBottomWidth,
+                        css.borderLeftWidth, css.borderRadius];
+                }""")
+                assert styles == ["1px", "1px", "1px", "1px", "3px"], (label, styles)
+            scope = dialog.get_by_role("group", name="Media filters")
+            codex=scope.get_by_role("button", name="Codex images", exact=True)
+            generated=scope.get_by_role("button", name="Codex-generated only", exact=True)
+            codex.click()
+            expect(codex).to_have_attribute("aria-pressed", "true")
+            expect(project).to_be_visible()
+            generated.click()
+            expect(codex).to_have_attribute("aria-pressed", "false")
+            expect(project).to_have_count(0)
+            generated.click()
+            expect(generated).to_have_attribute("aria-pressed", "false")
+            expect(project).to_be_visible()
+
+            date = dialog.get_by_role("button", name=re.compile(r"Review date:"))
+            date.click()
+            calendar = dialog.get_by_role("dialog", name="Choose review date")
+            expect(calendar).to_be_visible()
+            expect(calendar.locator("[aria-current=date]")).to_be_focused()
+            box = calendar.bounding_box()
+            assert box and 0 <= box["x"] and box["x"] + box["width"] <= width
+            page.screenshot(path=str(SHOTS / f"today-calendar-{width}.png"))
+            page.keyboard.press("ArrowLeft")
+            page.keyboard.press("Enter")
+            expect(calendar).not_to_be_visible()
+            expect(dialog.get_by_text("No media matches.")).to_be_visible()
+            dialog.get_by_role("button", name="Show all dates").click()
+            expect(project).to_be_visible()
+            date.click()
+            expect(calendar).to_be_visible()
+            page.keyboard.press("Escape")
+            expect(calendar).not_to_be_visible()
+            expect(date).to_be_focused()
+            expect(dialog).to_be_visible()
+
+            project.click(button="right")
+            menu = dialog.get_by_role("menu")
+            expect(menu.get_by_role("menuitem", name="Reveal in Finder")).to_be_visible()
+            expect(menu.get_by_role("menuitem", name="Copy Path")).to_be_visible()
+            expect(menu.get_by_role("menuitem", name="Open with Default App")).to_be_visible()
+            page.keyboard.press("Escape")
+            expect(menu).not_to_be_visible()
+            expect(project).to_be_focused()
+            project.press("Shift+F10")
+            menu.get_by_role("menuitem", name="Keep in Collection").click()
+            expect(dialog.get_by_role("button", name="Keep 2")).to_have_attribute("aria-pressed", "true")
+            dialog.get_by_role("button", name="Picks 1").click()
+            inside = dialog.get_by_role("region", name="Picks and sharing")
+            expect(inside).to_be_visible()
+            expect(dialog.get_by_role("region", name="File preview")).to_have_count(0)
+            inside.get_by_text("New collection", exact=True).click()
+            field = inside.get_by_label("Collection name")
+            expect(field).to_be_visible()
+            assert field.evaluate("el => getComputedStyle(el).borderRadius") == "3px"
+            inside.get_by_role("button", name="Remove pick 1").click()
+            close = dialog.get_by_role("button", name="Close Today")
+            expect(close.locator("svg[aria-hidden=true]")).to_be_visible()
+            assert close.inner_text().strip() == ""
+            close.focus()
+            close.press("Enter")
+            expect(dialog).not_to_be_visible()
+            expect(page.get_by_role("button", name="Today Media review")).to_be_focused()
+    finally:
+        page.set_viewport_size({"width": 1280, "height": 780})
+
+def test_today_cloud_recovery(page: Page) -> None:
+    page.goto(URL+"?todayCloud=1")
+    page.get_by_role("button",name="Today Media review").click()
+    dialog=page.get_by_role("dialog",name="Today media review")
+    visible=dialog.get_by_role("button",name="Open 2 b.png")
+    expect(visible.get_by_text("In iCloud",exact=True)).to_be_visible()
+    visible.click()
+    pane=dialog.get_by_role("region",name="File preview")
+    expect(pane).to_contain_text("Download this file to preview it on this Mac.")
+    expect(pane.get_by_role("button",name="Reveal in Finder")).to_be_visible()
+    expect(pane.get_by_text("/mock/b.png",exact=True)).not_to_be_visible()
+    assert page.evaluate("window.__CULL_CLOUD_REQUESTS__ || 0") == 0
+    page.screenshot(path=str(SHOTS/"today-cloud-recovery.png"))
+    pane.get_by_role("button",name="Download",exact=True).click()
+    expect(pane).to_contain_text("Waiting for iCloud")
+    expect(pane.get_by_role("img",name="b.png")).to_be_visible()
+    assert page.evaluate("window.__CULL_CLOUD_REQUESTS__") == 1
+    page.goto(URL+"?todayCloud=1&lowDisk=1")
+    page.get_by_role("button",name="Today Media review").click()
+    dialog.get_by_role("button",name="Open 2 b.png").click()
+    pane.get_by_role("button",name="Download",exact=True).click()
+    expect(pane).to_contain_text("Not enough free space")
+    expect(pane.get_by_role("button",name="Reveal in Finder")).to_be_visible()
+    page.keyboard.press("Escape")
+
+
+def test_today_picks_previews_share_feedback(page: Page) -> None:
+    page.goto(URL+"?shareFailure=1")
+    page.evaluate("localStorage.removeItem('cull.today.v1')")
+    page.get_by_role("button",name="Today Media review").click()
+    dialog=page.get_by_role("dialog",name="Today media review")
+    dialog.get_by_role("button",name="Keep 2",exact=True).click()
+    dialog.get_by_role("group",name="Media filters").get_by_role("button",name="Codex-generated only").click()
+    expect(dialog.get_by_role("button",name="Open 2 b.png")).to_have_count(0)
+    dialog.get_by_role("button",name="Picks 1").click()
+    picks=dialog.get_by_role("region",name="Picks and sharing")
+    expect(picks.locator(".pick-poster img")).to_be_visible()
+    picks.get_by_role("button",name="1. b.png",exact=True).click()
+    expect(dialog.get_by_role("region",name="File preview").get_by_role("heading",name="b.png")).to_be_visible()
+    dialog.get_by_role("button",name="Picks 1").click()
+    picks.get_by_role("button",name="Prepare share").click()
+    expect(picks.get_by_role("status")).to_contain_text("Creating review copies")
+    expect(picks.get_by_role("alert")).to_contain_text("A pick is in iCloud.")
+    expect(picks.get_by_role("button",name="Open share sheet",exact=False)).to_have_count(0)
+
+
+
+def test_today_play_all_picks(page: Page) -> None:
+    fixtures = Path(__file__).with_name("fixtures")
+    requested = []
+    def clip(route):
+        variant = route.request.url.rsplit("/", 1)[1]
+        requested.append(variant)
+        route.fulfill(path=str(fixtures / ("playlist-" + variant)), content_type="video/mp4")
+    page.route("**/__playlist/*.mp4", clip)
+    try:
+        page.goto(URL+"?todayPlaylist=1")
+        page.evaluate("localStorage.removeItem('cull.today.v1')")
+        page.get_by_role("button", name="Today Media review").click()
+        dialog = page.get_by_role("dialog", name="Today media review")
+        # Keep blue, a still, then red: queue is in Picks order, not grid order.
+        for n in (3, 1, 2):
+            dialog.get_by_role("button",name=f"Keep {n}",exact=True).click()
+        dialog.get_by_role("button",name="Picks 3").click()
+        dialog.get_by_role("button",name=re.compile("Play all videos.*2")).click()
+        sequence = dialog.get_by_role("region",name="Selected videos")
+        expect(sequence.get_by_text("Clip 1 of 2 · blue.mp4",exact=True)).to_be_visible()
+        player = sequence.get_by_label("Selected video player")
+        expect(player).to_have_attribute("src","/__playlist/blue.mp4")
+        assert player.evaluate("v => !v.muted")
+        # Real clip ends with no second click. No still is requested as video.
+        expect(sequence.get_by_text("Clip 2 of 2 · red.mp4",exact=True)).to_be_visible(timeout=7000)
+        expect(player).to_have_attribute("src","/__playlist/red.mp4")
+        expect(sequence.get_by_text("End of selected videos.",exact=True)).to_be_visible(timeout=7000)
+        assert requested == ["blue.mp4","red.mp4"], requested
+        sequence.get_by_role("button",name="Back to Picks",exact=False).click()
+        expect(dialog.get_by_role("region",name="Picks and sharing")).to_be_visible()
+        expect(dialog.get_by_role("button",name="Picks 3")).to_be_visible()
+    finally:
+        page.unroute("**/__playlist/*.mp4", clip)
+
+
+def test_review_shell(page: Page) -> None:
+    wait_for_app(page, URL)
+    expect(page.get_by_text("Minimum image size", exact=True)).not_to_be_visible()
+    page.get_by_text("Filters", exact=True).click()
+    expect(page.get_by_text("Minimum image size", exact=True)).to_be_visible()
+    expect(page.get_by_role("button", name="Start capture")).to_have_count(0)
+    page.get_by_role("button", name="Clipboard", exact=True).click()
+    clipboard = page.get_by_role("dialog", name="Clipboard monitor")
+    expect(clipboard.get_by_role("button", name="Start capture")).to_be_visible()
+    clipboard.get_by_text("Capture settings", exact=True).click()
+    expect(clipboard.get_by_text("Capture current image on start")).to_be_visible()
+    page.keyboard.press("Escape")
+    page.get_by_role("button", name="More", exact=False).first.click()
+    page.get_by_role("button", name="Lineage", exact=False).click()
+    wait_mode(page, "lineage")
+    dispatch_key(page, "7", meta=True)
+    expect(page.get_by_text("Preview only. Select images in Grid to export them.")).to_be_visible()
+    expect(page.get_by_role("button",name=re.compile("^Export (set|PDF)$"))).to_be_disabled()
+    press(page, "Meta+1")
+    press(page, "Home")
+    press(page, "Space")
+    dispatch_key(page, "7", meta=True)
+    expect(page.get_by_text("Exporting from 1 selected image")).to_be_visible()
+    for failure in (False, True):
+        wait_for_app(page, URL + ("?privacyError=1" if failure else ""))
+        press(page, "Meta+Shift+P")
+        set_input_value(page, ".palette-input", "open settings")
+        page.locator(".palette-input").press("Enter")
+        page.get_by_role("tab", name="Privacy", exact=True).click()
+        if failure:
+            expect(page.get_by_role("button", name="Retry")).to_be_visible()
+        else:
+            expect(page.get_by_text("Data Flow Status", exact=True)).to_be_visible()
+            page.get_by_role("tab", name="Plugins", exact=True).click()
+            expect(page.get_by_role("tabpanel")).to_be_visible()
+    wait_for_app(page, URL)
 
 
 def main() -> int:
@@ -2049,6 +2323,13 @@ def main() -> int:
 
         smoke = Smoke(page, page_errors, only=os.environ.get("CULL_E2E_ONLY", ""))
         smoke.step("Today media review", lambda: test_today(page))
+        smoke.step("Today related chats layout and keyboard", lambda: test_today_chat_list(page))
+        smoke.step("Today video filter and file evidence", lambda: test_today_video_evidence(page))
+        smoke.step("Today source filter, calendar and file menu", lambda: test_today_filters(page))
+        smoke.step("Today cloud preview recovery", lambda: test_today_cloud_recovery(page))
+        smoke.step("Today Picks previews and share feedback", lambda: test_today_picks_previews_share_feedback(page))
+        smoke.step("Today Play all selected videos", lambda: test_today_play_all_picks(page))
+        smoke.step("Review shell disclosures and export scope", lambda: test_review_shell(page))
         smoke.step("S01 view switching", lambda: test_view_switching(page))
         smoke.step("S01c compare layout bounded by status bar", lambda: test_compare_statusbar_does_not_resize_layout(page))
         smoke.step("S01d compare Shift+. image-only mode", lambda: test_compare_shift_period_cycles_to_image_only(page))

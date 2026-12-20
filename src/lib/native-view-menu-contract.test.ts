@@ -76,10 +76,23 @@ describe('native window reveal contract', () => {
         expect(lib).toMatch(/fn reveal_main_window[\s\S]*try_reveal_main_window\(app\)/);
         expect(lib).toContain('tauri::RunEvent::Reopen');
         expect(lib).toContain('reveal_main_window(app);');
-        expect(lib).toContain('tauri::RunEvent::Opened');
-        expect(tray).toMatch(
-            /window\.show\(\);[\s\S]*window\.unminimize\(\);[\s\S]*window\.set_focus\(\);/
-        );
+        expect(lib).toMatch(/app\.listen\("deep-link:\/\/new-url"[\s\S]*open_params_for_urls\(&urls\)[\s\S]*reveal_main_window\(&handle\)/);
+        // The plugin emits this event for native Finder/URL opens on macOS.
+        // A second native handler used to dispatch the same open again.
+        expect(lib).not.toContain('if let tauri::RunEvent::Opened');
+        expect(tray).toMatch(/fn show_main_window[\s\S]*crate::reveal_main_window\(app\)/);
+    });
+});
+
+describe('background launch contract', () => {
+    it('uses the hidden, unfocused context and prevents macOS launch activation', () => {
+        const lib = source('src-tauri/src/lib.rs');
+        expect(lib).toMatch(/if start_hidden[\s\S]*window\.visible = false;[\s\S]*window\.focus = false;/);
+        expect(lib).toContain('.build(context)');
+        expect(lib).not.toContain('.build(tauri::generate_context!())');
+        expect(lib).toMatch(/if start_hidden \{\s*application\.set_activation_policy\(tauri::ActivationPolicy::Prohibited\);/);
+        expect(lib).toMatch(/start_hidden && matches!\(&event, tauri::RunEvent::Ready\)[\s\S]*tauri::ActivationPolicy::Accessory/);
+        expect(lib).toMatch(/fn try_reveal_main_window[\s\S]*tauri::ActivationPolicy::Regular[\s\S]*\.show\(\)/);
     });
 });
 

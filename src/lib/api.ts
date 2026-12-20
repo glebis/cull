@@ -825,6 +825,10 @@ export async function getImageByPath(path: string): Promise<ImageWithFile | null
     return invoke<ImageWithFile | null>('get_image_by_path', { path });
 }
 
+export async function getRafSensorPreview(imageId: string): Promise<ArrayBuffer> {
+    return invoke<ArrayBuffer>('get_raf_sensor_preview', { imageId });
+}
+
 export async function getImageFileBytes(imageId: string): Promise<ImageFileBytes> {
     return invoke<ImageFileBytes>('get_image_file_bytes', { imageId });
 }
@@ -2326,7 +2330,7 @@ export async function listInstalledPluginInfo(): Promise<InstalledPluginInfo[]> 
 }
 
 export type TodayItem = {
-    id: string; path: string; modified: number; video: boolean; generated: boolean;
+    id: string; path: string; modified: number; video: boolean; generated: boolean; codex_project: boolean;
     thread: string | null; title: string | null;
 };
 export type TodayFeed = { items: TodayItem[]; folders: string[]; skipped: number };
@@ -2337,5 +2341,7 @@ export type RelatedChat = {id:string;title:string;evidence:'folder'|'reference'|
 export const todayRelated = (id:string) => invoke<RelatedChat[]>('today_related',{id});
 export const todayChat = (id: string, relatedId:string|null=null) => invoke<void>('today_chat', { id,relatedId });
 export const todayPreview = (id: string, poster: boolean) => invoke<string>('today_preview', { id, poster });
+export const todayPlayback = (id: string) => invoke<string>('today_preview', { id, poster: false, playbackAudio: true });
+export const todayDownload = (id: string, request: boolean) => invoke<'ready'|'waiting'>('today_download', { id, request });
 export const todayPrepare = (ids: string[]) => invoke<TodayDraft>('today_prepare', { ids });
 export const todayShare = (key: string) => invoke<void>('today_share', { key });

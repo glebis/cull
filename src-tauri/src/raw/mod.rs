@@ -43,3 +43,4 @@ pub fn decode_raw_preview(path: &Path) -> Result<RawPreview, String> {
 
     libraw::LibRawDecoder.extract_preview(path)
 }
+pub(crate) mod sensor;

@@ -186,12 +186,10 @@ mod tests {
     #[test]
     #[ignore] // requires real RAF file on disk
     fn test_real_gfx_raf() {
-        let path = std::path::Path::new("/Users/example/Pictures/RAF Samples/GFX 50R sample.RAF");
-        if !path.exists() {
-            crate::safe_eprintln!("Skipping: test RAF file not found");
-            return;
-        }
-        let preview = FujiRafDecoder.extract_preview(path).unwrap();
+        let path = std::env::var_os("CULL_TEST_RAF_PATH")
+            .map(std::path::PathBuf::from)
+            .expect("set CULL_TEST_RAF_PATH to a real RAF file");
+        let preview = FujiRafDecoder.extract_preview(&path).unwrap();
         assert!(preview.image.width() > 0, "Preview width should be > 0");
         assert!(preview.image.height() > 0, "Preview height should be > 0");
         assert!(
@@ -205,17 +203,20 @@ mod tests {
             preview.image.height()
         );
         crate::safe_eprintln!("Camera: {:?}", preview.metadata.camera_model);
-        assert_eq!(preview.metadata.camera_model.as_deref(), Some("GFX 50R"));
+        assert!(preview
+            .metadata
+            .camera_model
+            .as_deref()
+            .is_some_and(|model| !model.is_empty()));
     }
 
     #[test]
     #[ignore]
     fn test_real_gfx_raf_via_libraw() {
-        let path = std::path::Path::new("/Users/example/Pictures/RAF Samples/GFX 50R sample.RAF");
-        if !path.exists() {
-            return;
-        }
-        let preview = super::super::decode_raw_preview(path).unwrap();
+        let path = std::env::var_os("CULL_TEST_RAF_PATH")
+            .map(std::path::PathBuf::from)
+            .expect("set CULL_TEST_RAF_PATH to a real RAF file");
+        let preview = super::super::decode_raw_preview(&path).unwrap();
         assert!(preview.image.width() > 0);
         crate::safe_eprintln!(
             "decode_raw_preview: {}x{}",

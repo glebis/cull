@@ -34,6 +34,7 @@ commands.allow = [
   "today_chat",
   "today_related",
   "today_preview",
+  "today_download",
   "today_prepare",
   "today_share",
   "start_clipboard_monitor",

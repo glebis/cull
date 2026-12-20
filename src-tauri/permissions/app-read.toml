@@ -18,6 +18,7 @@ commands.allow = [
   "get_image_by_path",
   "get_image_count",
   "get_image_file_bytes",
+  "get_raf_sensor_preview",
   "get_image_histogram",
   "get_images_by_ids",
   "get_iteration_siblings",

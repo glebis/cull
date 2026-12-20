@@ -76,9 +76,9 @@ describe('view tabs', () => {
         expect(tabBarSource).toContain('justify-self: center;');
     });
 
-    it('reveals compact tab labels without changing layout on hover', () => {
+    it('keeps primary and selected tab labels visible and groups the rest under More', () => {
         expect(tabBarSource).toContain('class:compact={tab.compact}');
-        expect(tabBarSource).toContain('class:show-label={$viewMode === tab.id}');
+        expect(tabBarSource).toContain('class:show-label={primary.has(tab.id)||$viewMode === tab.id}');
         expect(tabBarSource).toContain('class="tab-label-popover"');
         expect(tabBarSource).toContain('position: absolute;');
         expect(tabBarSource).toContain('.tab.compact:not(.show-label)');

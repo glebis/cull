@@ -2,42 +2,46 @@
     import { onDestroy, tick } from 'svelte';
     import { convertFileSrc } from '@tauri-apps/api/core';
     import { listen, type UnlistenFn } from '@tauri-apps/api/event';
-    import { revealItemInDir } from '@tauri-apps/plugin-opener';
-    import { todayScan,todayPreview,todayPrepare,todayShare,todayChat,todayFolder,startDictation,stopDictation,
+    import { openPath, revealItemInDir } from '@tauri-apps/plugin-opener';
+    import { todayScan,todayPreview,todayPlayback,todayDownload,todayPrepare,todayShare,todayChat,todayFolder,startDictation,stopDictation,
         type TodayFeed,type TodayDraft,todayRelated,type RelatedChat } from '../api';
-    import { changeSet,dayKey,visible,parseAction } from '../today';
+    import { changeSet,dayKey,visible,parseAction,type MediaScope } from '../today';
+    import type { TodayItem } from '../api';
+    import ReviewDatePicker from './ReviewDatePicker.svelte';
+    import ActionMenu,{type ActionMenuItem} from './ActionMenu.svelte';
 
     let dialog: HTMLDialogElement;
     let feed=$state<TodayFeed>({items:[],folders:[],skipped:0});
-    let day=$state(dayKey(new Date())), search=$state(''), generated=$state(false);
+    let day=$state(dayKey(new Date())), search=$state('');
+    let scope=$state<MediaScope>('all');
+    let menu=$state<{x:number;y:number;item:TodayItem;opener:HTMLElement}>();
     let status=$state(''), input=$state(''), busy=$state(false), limit=$state(48);
     let scanning=$state(false), related=$state<RelatedChat[]>([]);
-    let panel=$state<'preview'|'picks'|'share'>('preview');
-    let looking=$state(false);
-    let videosOnly=$state(false);
-    let primary=$derived(related[0]);
-    const evidenceText = {
-        verified:'Verified file · checksum matches',
-        reply:'Exact file linked in reply',
-        reference:'Exact path mentioned',
-        folder:'Related chat · same folder'
-    };
-    function switchPanel(next:typeof panel){
-        if(next!=='preview')player?.pause();
-        panel=next;
-    }
-    function openChat(){
-        if(current?.thread)return todayChat(active);
-        if(primary && (primary.evidence!=='folder'||related.length===1))return todayChat(active,primary.id);
-        status=looking?'Finding the chat…':related.length?'Choose a related chat':'No matching chat';
-        return Promise.resolve();
-    }
+    let checkingChats=$state(false), chatCheckFailed=$state(false);
+    const evidenceText={verified:'Checksum matches',reply:'File linked in reply',reference:'Exact path mentioned',folder:''};
+    let hasFileMatch=$derived(related.some(chat=>chat.evidence!=='folder'));
     let active=$state(''), source=$state(''), player=$state<HTMLVideoElement>();
+    let playlist=$state<{id:string;name:string}[]>();
+    let playlistPosition=$state(0), playlistSrc=$state('');
+    let playlistPlayer=$state<HTMLVideoElement>();
+    let playlistPending=$state(false), playlistFinished=$state(false);
+    let playlistError=$state(''), playlistHint=$state('');
+    let playlistRun=0;
     let draft=$state<TodayDraft>(), name=$state('Picks'), newName=$state('');
     let sets=$state<Record<string,string[]>>({Picks:[]});
     let history=$state<{set:string;at:string;path:string}[]>([]);
     let notes=$state<Record<string,{at:number;text:string}[]>>({});
     let undo=$state<string[][]>([]);
+    let picksOpen=$state(false), commandsOpen=$state(false), previewIssue=$state<'cloud'|'space'|'other'>();
+    let previewPending=$state(false);
+    let fromPicks=$state(false);
+    let cloudJob=$state<{id:string;polling:boolean;message:string}>();
+    let cloudGeneration=0;
+    let sharePending=$state(false), shareIssue=$state('');
+    let request=0;
+    let scanJob:Promise<void>|undefined;
+    let openGeneration=0;
+    let historyLoaded=$state(false), scanFailed=$state(false);
     let recording=$state(false), finishing=$state(false), locale=$state('en-US');
     let timer:ReturnType<typeof setInterval>,timeout:ReturnType<typeof setTimeout>;
     let listeners:UnlistenFn[]=[];
@@ -46,11 +50,17 @@
     const base=(s:string)=>s.split('/').pop();
     const url=(s:string)=>convertFileSrc(s);
     const time=(ts:number)=>new Date(ts).toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit'});
-    let items=$derived(visible(feed.items,day,search,generated).filter(i=>!videosOnly||i.video));
+    let items=$derived(visible(feed.items,day,search,scope));
     let index=$derived(new Map(feed.items.map(i=>[i.id,i])));
     let current=$derived(index.get(active));
     let picks=$derived(sets[name]??[]);
+    let missingPicks=$derived(picks.filter(id=>!index.has(id)).length);
+    let pickedVideos=$derived(picks.flatMap(id=>{
+        const item=index.get(id);
+        return item?.video?[{id,name:base(item.path)??'Video'}]:[];
+    }));
     let grid=$derived(items.slice(0,limit));
+    let showPreview=$derived(!picksOpen && !!current && (fromPicks || items.some(item=>item.id===active)));
     let frozen:string[]=[];
     let savedContext='';
     let holding=false;
@@ -63,40 +73,54 @@
     function selectSet(next:string){
         if(!next || Object.hasOwn(Object.prototype,next))return;
         if(!Object.hasOwn(sets,next)) sets[next]=[];
-        name=next; newName=''; undo=[]; draft=undefined; save();
+        name=next; newName=''; undo=[]; draft=undefined; shareIssue=''; save();
     }
     function change(next:string[]){
         undo=[...undo.slice(-29),[...picks]];
-        sets[name]=next; draft=undefined; status=next.length+' in '+name;save();
+        sets[name]=next; draft=undefined; shareIssue=''; status=next.length+' in '+name;save();
     }
     async function run(task:()=>Promise<void>){
         if(busy)return;
         busy=true;
         try{await task()}catch(e){status=String(e)}finally{busy=false}
     }
-    async function refresh(){
+    function refresh(quick=false){
+        if(scanJob)return scanJob;
+        scanJob=scan(quick).finally(()=>{scanJob=undefined});
+        return scanJob;
+    }
+    async function scan(quick=false){
         if(scanning)return;
-        scanning=true;
+        const generation=openGeneration;
+        scanning=true;scanFailed=false;
         try{
-            const next=await todayScan();
-            if(dialog.open){
+            const next=await todayScan(quick);
+            if(dialog.open && generation===openGeneration){
                 feed=next;
+                if(!quick)historyLoaded=true;
                 if(active&&!index.has(active)){active='';source='';related=[]}
             }
+        }catch{
+            if(dialog.open && generation===openGeneration)scanFailed=true;
         }finally{scanning=false}
     }
     function background(){
         if(!recording&&!finishing&&!busy&&!draft&&!document.hidden&&dialog.open)
-            void refresh().catch(e=>status=String(e));
+            void refresh();
     }
     async function show(){
-        const previous=JSON.parse(localStorage.getItem(key)??'null');
-        if(previous)({name,sets,history,notes,locale}=previous);
-        day=dayKey(new Date()); search='';generated=false;videosOnly=false;panel='preview';active='';source='';draft=undefined;
+        try{
+            const previous=JSON.parse(localStorage.getItem(key)??'null');
+            if(previous)({name,sets,history,notes,locale}=previous);
+        }catch{ /* The review can still open without saved preferences. */ }
+        const generation=++openGeneration;
+        day=dayKey(new Date()); search='';scope='all'; active='';source='';draft=undefined;
+        picksOpen=false;commandsOpen=false;fromPicks=false;shareIssue='';limit=48;status='';historyLoaded=false;scanFailed=false;
+        feed={items:[],folders:[],skipped:0};
         dialog.showModal();
-        status='Scanning local files…';
-        if(!scanning)await run(async()=>{feed=await todayScan(true);status='Recent files · '+time(Date.now())});
-        if(dialog.open){
+        if(scanJob)await scanJob;
+        if(dialog.open && generation===openGeneration)await refresh(true);
+        if(dialog.open && generation===openGeneration){
             background();
             timer=setInterval(background,30000);
         }
@@ -109,7 +133,7 @@
         listeners=[];
     }
     function close(){
-        clearInterval(timer);resetMic();player?.pause(); source='';active='';draft=undefined;
+        stopPlaylist();request++;openGeneration++;cloudGeneration++;cloudJob=undefined;clearInterval(timer);menu=undefined;resetMic();player?.pause(); source='';active='';draft=undefined;
     }
     onDestroy(close);
     async function mic(){
@@ -138,39 +162,187 @@
             if(!dialog.open||version!==micVersion)void stopDictation().catch(()=>{});
         }catch(e){recording=false;resetMic();status=String(e)}
     }
-    async function inspect(id:string,play=false){
+    function issueFor(error:unknown){
+        const reason=String(error);
+        return reason.includes('File is in the cloud')?'cloud':
+            reason.includes('Not enough space')?'space':'other';
+    }
+    async function inspect(id:string,play=false,fromCollection=false){
         const item=index.get(id);
-        if(!item)throw Error('Missing file');
-        active=id;source='';related=[];panel='preview';looking=!item.generated;
-        if(!item.generated)void todayRelated(id).then(rows=>{if(id===active)related=rows}).catch(()=>{}).finally(()=>{if(id===active)looking=false});
-        status='Preparing preview…';
-        const path=await todayPreview(id,false);
-        if(!dialog.open||active!==id)return;
-        source=url(path);status=item.video?'Muted review copy':'Review copy';
-        await tick();if(play)await player?.play();
+        if(!item){status='This file is no longer in the list. Refresh and try again.';return}
+        const token=++request;
+        active=id;fromPicks=fromCollection;picksOpen=false;source='';related=[];previewPending=true;previewIssue=undefined;
+        checkingChats=!item.generated;chatCheckFailed=false;
+        if(!item.generated)void todayRelated(id)
+            .then(rows=>{if(token===request)related=rows})
+            .catch(()=>{if(token===request)chatCheckFailed=true})
+            .finally(()=>{if(token===request)checkingChats=false});
+        status='';
+        try{
+            const path=await todayPreview(id,false);
+            if(!dialog.open||token!==request)return;
+            source=url(path);status=item.video?'Muted review copy':'Review copy';
+            await tick();
+            if(play&&token===request)await player?.play();
+        }catch(e){
+            if(token===request)previewIssue=issueFor(e);
+        }finally{
+            if(token===request)previewPending=false;
+        }
+    }
+    async function downloadFile(id:string, start=true) {
+        if(cloudJob?.polling)return;
+        const token=++cloudGeneration;
+        cloudJob={id,polling:true,message:start?'Requesting download…':'Checking iCloud…'};
+        const stillHere=()=>dialog.open && token===cloudGeneration;
+        const deadline=Date.now()+90_000;
+        try{
+            let state=await todayDownload(id,start);
+            if(!stillHere())return;
+            while(state==='waiting' && Date.now()<deadline){
+                cloudJob={id,polling:true,message:'Waiting for iCloud…'};
+                await new Promise<void>(resolve=>setTimeout(resolve,1500));
+                if(!stillHere())return;
+                state=await todayDownload(id,false);
+                if(!stillHere())return;
+            }
+            if(state==='ready'){
+                cloudJob=undefined;
+                if(active===id && showPreview)await inspect(id,false,fromPicks);
+                else status='The downloaded file is ready to preview.';
+            }else{
+                cloudJob={id,polling:false,message:'Still waiting for iCloud. The download may continue in the background.'};
+            }
+        }catch(e){
+            if(stillHere())cloudJob={id,polling:false,message:String(e)};
+        }
+    }
+    const filters = [
+        {key:'videos', label:'Videos', icon:'M2.5 4h8.5v8H2.5zM11 7l3-2v6l-3-2'},
+        {key:'codex-images', label:'Codex images', icon:'M2 3h12v10H2zM3 11l3-3 2 2 2-2 3 3M5.25 6h.5'},
+        {key:'generated', label:'Codex-generated only', icon:'M8 2c.4 3.5 2.5 5.6 6 6-3.5.4-5.6 2.5-6 6-.4-3.5-2.5-5.6-6-6 3.5-.4 5.6-2.5 6-6z'},
+    ] as const;
+    function toggleFilter(next:MediaScope){scope=scope===next?'all':next;limit=48;}
+    function openMenu(event:MouseEvent|KeyboardEvent,item:TodayItem){
+        event.preventDefault();
+        const opener=event.currentTarget as HTMLElement;
+        const rect=opener.getBoundingClientRect();
+        const mouse=event instanceof MouseEvent && (event.clientX!==0||event.clientY!==0);
+        menu={item,opener,x:mouse?event.clientX:rect.left,y:mouse?event.clientY:rect.bottom};
+    }
+    function mediaActions(item:TodayItem):ActionMenuItem[]{
+        const kept=picks.includes(item.id);
+        const copy=(value:string,message:string)=>run(async()=>{await navigator.clipboard.writeText(value);status=message});
+        return [
+            {id:'preview',label:'Preview in Cull',action:()=>inspect(item.id)},
+            {id:'finder',label:'Reveal in Finder',action:()=>run(()=>revealItemInDir(item.path))},
+            {id:'open',label:'Open with Default App',action:()=>run(()=>openPath(item.path))},
+            {id:'path',label:'Copy Path',separatorBefore:true,action:()=>copy(item.path,'Path copied')},
+            {id:'filename',label:'Copy Filename',action:()=>copy(base(item.path)??item.path,'Filename copied')},
+            {id:'chat',label:'Open Codex Chat',hidden:!item.thread,action:()=>run(()=>todayChat(item.id))},
+            {id:'keep',label:kept?'Remove from Picks':'Keep in Collection',separatorBefore:true,
+                action:()=>change(changeSet(picks,kept?'drop':'keep',[item.id]))},
+        ];
+    }
+    function stopPlaylist(){
+        playlistRun++;playlistPlayer?.pause();
+        playlist=undefined;playlistSrc='';playlistError='';playlistHint='';
+    }
+    function returnToPicks(){stopPlaylist();picksOpen=true;}
+    function togglePicks(){
+        if(playlist){returnToPicks();return}
+        picksOpen=!picksOpen;if(picksOpen)player?.pause();
+    }
+    async function playPickedVideos(){
+        if(playlistPending)return;
+        if(!pickedVideos.length){status='Keep a video before playing Picks.';return}
+        player?.pause();
+        const queue=pickedVideos.map(clip=>({...clip}));
+        playlist=queue;picksOpen=false;
+        playlistHint=missingPicks?'Unavailable picks aren’t in this playlist.':'';
+        await loadPlaylistClip(0);
+    }
+    async function loadPlaylistClip(position:number){
+        if(!playlist || playlistPending || position<0 || position>=playlist.length)return;
+        const clip=playlist[position];
+        const token=++playlistRun;
+        playlistPlayer?.pause();
+        playlistSrc='';playlistError='';playlistFinished=false;playlistPosition=position;playlistPending=true;
+        const stillHere=()=>dialog.open && token===playlistRun && !!playlist;
+        try{
+            const path=await todayPlayback(clip.id);
+            if(!stillHere())return;
+            playlistSrc=url(path);
+            await tick();
+            if(stillHere()&&playlistPlayer){
+                try{await playlistPlayer.play()}
+                catch(e){
+                    if(stillHere() && e instanceof DOMException && e.name!=='NotAllowedError' && e.name!=='AbortError')
+                        playlistError='Couldn’t play this clip. Try again or move to the next clip.';
+                }
+            }
+        }catch(e){
+            if(stillHere()){
+                const issue=issueFor(e);
+                playlistError=issue==='cloud'?'This clip is in iCloud. Open it from Picks to download it.':
+                    issue==='space'?'There’s not enough free space to prepare this clip.':String(e);
+            }
+        }finally{playlistPending=false}
+    }
+    function playlistEnded(){
+        if(!playlist || playlistPending || !playlistPlayer?.ended)return;
+        if(playlistPosition+1<playlist.length)void loadPlaylistClip(playlistPosition+1);
+        else playlistFinished=true;
     }
     async function prepare(){
-        switchPanel('share');draft=undefined;status='Preparing review copies…';
-        const ids=[...picks], set=name;
-        const result=await todayPrepare(ids);
-        if(dialog.open&&set===name&&JSON.stringify(ids)===JSON.stringify(picks)){
-            draft=result;status='Review every copy before sharing.';player?.pause();
+        stopPlaylist();picksOpen=true;player?.pause();draft=undefined;shareIssue='';
+        if(!picks.length){shareIssue='Keep at least one file before preparing a share.';return}
+        if(missingPicks){
+            shareIssue=historyLoaded
+                ? 'Remove unavailable picks or restore their source files before sharing.'
+                : 'Still checking sources. Try again when the scan finishes.';
+            return;
         }
+        sharePending=true;
+        const ids=[...picks], set=name;
+        const sameCollection=()=>dialog.open&&set===name&&JSON.stringify(ids)===JSON.stringify(picks);
+        try{
+            const result=await todayPrepare(ids);
+            if(sameCollection()){draft=result;player?.pause()}
+        }catch(e){
+            if(sameCollection()){
+                const message=String(e);
+                shareIssue=message.includes('File is in the cloud')
+                    ? 'A pick is in iCloud. Open it from Picks and download it, then try again.'
+                    : message;
+            }
+        }finally{sharePending=false}
+
     }
     async function execute(ids:string[]){
         const a=parseAction(input,ids);
         if(!a){status='Unrecognized command or hidden number. Nothing changed.';return}
         input='';
         switch(a.kind){
-            case 'today':day=dayKey(new Date());search='';generated=false;videosOnly=false;await refresh();break;
+            case 'today':day=dayKey(new Date());search='';scope='all';await refresh();break;
             case 'keep':case 'drop':case 'first':change(changeSet(picks,a.kind,a.ids));break;
             case 'undo': {const prev=undo.pop();if(prev){sets[name]=prev;draft=undefined;save();status='Undone'}else status='Nothing to undo';break}
-            case 'play':case 'open':await inspect(a.ids[0],a.kind==='play');break;
-            case 'chat':await openChat();break;
+            case 'playlist':await playPickedVideos();break;
+            case 'play':case 'open':stopPlaylist();await inspect(a.ids[0],a.kind==='play');break;
+            case 'chat': {
+                if(!showPreview || !current){status='Select a file first.';break}
+                if(current.thread){await todayChat(active);break}
+                const [first,second]=related;
+                if(first && (first.evidence!=='folder'||!second) && first.evidence!==second?.evidence){
+                    await todayChat(active,first.id);break;
+                }
+                status=checkingChats?'Finding chats…':first?'Choose a chat in the preview.':'No linked chat for this file.';
+                break;
+            }
             case 'prepare':await prepare();break;
-            case 'pause':player?.pause();break;
-            case 'resume':await player?.play();break;
-            case 'back':if(player)player.currentTime=Math.max(0,player.currentTime-2);break;
+            case 'pause':(playlistPlayer??player)?.pause();break;
+            case 'resume':await (playlistPlayer??player)?.play();break;
+            case 'back':{const media=playlistPlayer??player;if(media)media.currentTime=Math.max(0,media.currentTime-2);break}
             case 'note':
                 if(!current){status='Open an item first';return}
                 (notes[active]??=[]).push({text:a.text,at:player?.currentTime??0});
@@ -179,44 +351,68 @@
     }
     function shortcut(e:KeyboardEvent){
         if(!dialog?.open)return;
+        if(e.key==='Escape'&&commandsOpen&&!recording&&!finishing){e.preventDefault();commandsOpen=false;return}
+        if(e.key==='Escape'&&playlist&&!recording&&!finishing){e.preventDefault();returnToPicks();return}
         if(e.key==='Escape'&&(recording||finishing)){e.preventDefault();resetMic();input='';status='Cancelled'}
         if(e.altKey&&e.code==='Space'){e.preventDefault();if(!e.repeat&&!recording&&!busy&&!finishing){holding=true;void mic()}}
     }
     // Render only cards near the viewport. Bound parallel native decodes.
     let pending=Promise.resolve();
-    function poster(node:HTMLImageElement,id:string){
+    function poster(node:HTMLDivElement,id:string){
         let alive=true;
+        const img=node.querySelector('img')!;
+        const label=node.querySelector('span')!;
         const observer=new IntersectionObserver(entries=>{
             if(!entries.some(e=>e.isIntersecting))return;
             observer.disconnect();
             pending=pending.then(async()=>{
                 if(!alive||!dialog.open)return;
-                try{const p=await todayPreview(id,true);if(alive)node.src=url(p)}
-                catch(e){node.alt=String(e).includes('iCloud')?'In iCloud':'Preview unavailable'}
+                try{
+                    const p=await todayPreview(id,true);
+                    if(!alive)return;
+                    img.onload=()=>{img.hidden=false;label.hidden=true};
+                    img.onerror=()=>{img.hidden=true;label.hidden=false;label.textContent='No preview'};
+                    img.src=url(p);
+                }catch(e){
+                    if(!alive)return;
+                    const reason=issueFor(e);
+                    label.textContent=reason==='cloud'?'In iCloud':reason==='space'?'Low disk space':'No preview';
+                }
             });
         });
         observer.observe(node);
-        return {destroy(){alive=false;observer.disconnect()}};
+        return {destroy(){alive=false;observer.disconnect();img.onload=null;img.onerror=null}};
     }
+
 </script>
 
 <svelte:window onkeydown={shortcut} onkeyup={e=>{if(e.code==='Space'&&holding){holding=false;if(recording)void mic();else resetMic()}}} />
 <button class="launch" onclick={show}>Today <span>Media review</span></button>
 <dialog bind:this={dialog} data-today aria-label="Today media review" onclose={close}>
     <header>
-        <h2>Media</h2>
-        <button onclick={()=>{day=dayKey(new Date());search='';generated=false;videosOnly=false}}>Today</button>
-        <input aria-label="Review date" type="date" bind:value={day}/>
-        <button onclick={()=>day=''} aria-pressed={!day}>All dates</button>
+        <h2>Today</h2>
+        <ReviewDatePicker value={day} onchange={next=>{day=next;limit=48}}/>
         <input type="search" aria-label="Search folders or chat titles" placeholder="Folder or chat" bind:value={search}/>
-        <button aria-pressed={videosOnly} onclick={()=>{videosOnly=!videosOnly;generated=false}}>Videos</button>
-        <button aria-pressed={generated} onclick={()=>{generated=!generated;videosOnly=false}}>Codex images</button>
-        <button disabled={busy||scanning} onclick={()=>run(refresh)}>{scanning?"Scanning…":"Refresh"}</button>
-        <button class="end" onclick={()=>dialog.close()}>Close</button>
+        <div class="media-filters" role="group" aria-label="Media filters">
+            {#each filters as filter (filter.key)}
+                <button class="icon filter-icon" type="button" aria-label={filter.label} title={filter.label} aria-pressed={scope===filter.key} onclick={()=>toggleFilter(filter.key)}>
+                    <svg aria-hidden="true" width="17" height="17" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><path d={filter.icon}/></svg>
+                </button>
+            {/each}
+        </div>
+        <button class="icon" type="button" aria-label="Refresh files" title="Refresh files" disabled={busy||scanning} onclick={()=>void refresh()}>
+            <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M13.5 6A5.7 5.7 0 1 0 14 9"/><path d="M13.5 2.4V6H9.9"/></svg>
+        </button>
+        <button class="picks-toggle" type="button" aria-expanded={picksOpen} onclick={togglePicks}>Picks {picks.length}</button>
+        <button class="end icon" type="button" aria-label="Close Today" title="Close Today (Esc)" onclick={()=>dialog.close()}>
+            <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+                <path d="m4 4 8 8m0-8-8 8"/>
+            </svg>
+        </button>
     </header>
-    <details>
-        <summary>Sources · {feed.folders.length+2} folders{feed.skipped?" · "+feed.skipped+" unavailable":""}</summary>
-        Scans local modification dates every 30 seconds while open. Folder files may include inputs. For a selected project file, Cull checks local Codex replies and tool records for matching paths. Only references stay in memory. Folder suggestions are approximate.
+    <details class="sources">
+        <summary>Sources{feed.folders.length?' · '+feed.folders.length+' added':''}{feed.skipped?' · '+feed.skipped+' unavailable':''}</summary>
+        <p>Codex-generated images, local Codex projects, and folders you add. Dates reflect when files changed. For the selected file, chat matching checks local file references; a same-folder suggestion is not proof of origin.</p>
         {#each feed.folders as path}
             <p>{path} <button disabled={busy||scanning} onclick={()=>run(async()=>{await todayFolder(path);await refresh()})}>Stop watching</button></p>
         {/each}
@@ -225,99 +421,165 @@
     <form onsubmit={e=>{e.preventDefault();void run(()=>execute(grid.map(i=>i.id)))}}>
         <button type="button" class:live={recording} disabled={finishing||busy} onclick={mic}>{recording?'Stop listening':finishing?'Finishing…':'Speak · ⌥ Space'}</button>
         <select aria-label="Speech language" bind:value={locale} onchange={save}><option value="en-US">EN</option><option value="ru-RU">RU</option></select>
-        <input class="command" disabled={busy} aria-label="Media command" bind:value={input} placeholder="Keep 2 and 5 · Play 3 · Note, good intro · Put 5 first · Prepare share" />
-        <button disabled={busy||recording||finishing}>Run</button>
+        <input class="command" aria-label="Media command" bind:value={input} placeholder="Try “Keep 2 and 5”" />
+        <button class="icon" type="submit" aria-label="Run command" title="Run command (Enter)" disabled={busy||recording||finishing||!input.trim()}>
+            <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="currentColor"><path d="M5 2.5a.7.7 0 0 0-1 .6v9.8a.7.7 0 0 0 1 .6l7.2-4.9a.7.7 0 0 0 0-1.2L5 2.5Z"/></svg>
+        </button>
+        <button type="button" aria-expanded={commandsOpen} onclick={()=>commandsOpen=!commandsOpen}>Commands</button>
         <button type="button" disabled={!undo.length||busy} onclick={()=>{input='undo';void run(()=>execute([]))}}>Undo</button>
     </form>
-    <div role="status">{items.length} files · {status}</div>
-    <div class="columns">
+    {#if commandsOpen}
+        <div class="examples cull-surface-enter" aria-label="Command examples">
+            {#each ['Open 1','Keep 2 and 5','Play 3','Put 5 first','Play all picks','Prepare share'] as example}
+                <button onclick={()=>{input=example;commandsOpen=false;dialog.querySelector<HTMLInputElement>('.command')?.focus()}}>{example}</button>
+            {/each}
+        </div>
+    {/if}
+    <div class="feed-status" role="status">
+        {#if historyLoaded || feed.items.length}<strong>{items.length} files</strong>{/if}
+        {#if scanning}<span>{historyLoaded?'Refreshing files…':feed.items.length?'Showing recent files · checking other dates…':'Scanning files…'}</span>
+        {:else if scanFailed}<span>Couldn’t scan all sources. Try Refresh.</span>
+        {:else if status}<span>{status}</span>{/if}
+    </div>
+    <div class="columns" class:with-inspector={!playlist&&(showPreview||picksOpen)}>
+        {#if playlist}
+            <section class="playlist" aria-label="Selected videos">
+                <div class="playlist-head">
+                    <button type="button" class="playlist-back" onclick={returnToPicks}>‹ Back to Picks</button>
+                    <span role="status">Clip {playlistPosition+1} of {playlist.length} · {playlist[playlistPosition]?.name}</span>
+                </div>
+                <div class="playlist-stage">
+                    <!-- Keep the player mounted across the queue so browser playback permissions and volume stay with it. -->
+                    <video controls playsinline preload="auto" bind:this={playlistPlayer} src={playlistSrc||undefined} hidden={!playlistSrc} onended={playlistEnded} aria-label="Selected video player"></video>
+                    {#if playlistPending && !playlistSrc}<p role="status">Preparing this clip…</p>
+                    {:else if playlistError}<p role="alert">{playlistError}</p>{/if}
+                </div>
+                <div class="playlist-controls">
+                    <button type="button" disabled={playlistPosition===0||playlistPending} onclick={()=>void loadPlaylistClip(playlistPosition-1)}>Previous clip</button>
+                    {#if playlistFinished}<button type="button" class="playlist-back" onclick={()=>void loadPlaylistClip(0)}>Replay all</button>{/if}
+                    {#if playlistError}<button type="button" class="playlist-back" onclick={()=>void loadPlaylistClip(playlistPosition)}>Retry clip</button>{/if}
+                    <button type="button" disabled={playlistPosition+1>=playlist.length||playlistPending} onclick={()=>void loadPlaylistClip(playlistPosition+1)}>Next clip</button>
+                </div>
+                {#if playlistFinished}<p role="status">End of selected videos.</p>{/if}
+                {#if playlistHint}<p>{playlistHint}</p>{/if}
+            </section>
+        {:else}
         <section aria-label="Numbered media">
             <div class="grid">
                 {#each grid as item,n (item.id)}
-                    <article class:selected={active===item.id} class:kept={picks.includes(item.id)}>
-                        <button class="card" title={item.path} disabled={busy} aria-label={'Open '+(n+1)+' '+base(item.path)} onclick={()=>run(()=>inspect(item.id))}>
-                            <img use:poster={item.id} alt=""/>
-                            <strong>{n+1}</strong> {item.video?'Clip':item.generated?'Codex':'Folder'} · {time(item.modified)}
-                            <span>{base(item.path)}</span>
+                    <article class:selected={active===item.id}>
+                        <button class="card" aria-current={active===item.id?true:undefined} title={item.path} aria-label={'Open '+(n+1)+' '+base(item.path)} onclick={()=>void inspect(item.id)}
+                            oncontextmenu={e=>openMenu(e,item)}
+                            onkeydown={e=>{if(e.key==='ContextMenu'||(e.shiftKey&&e.key==='F10'))openMenu(e,item)}}>
+                            <div class="poster" use:poster={item.id}><img alt="" hidden/><span>Waiting for preview…</span></div>
+                            <span class="file-line"><span class="filename">{base(item.path)}</span>{#if active===item.id}<span class="viewing">Viewing</span>{/if}</span>
+                            <span class="metadata"><strong>{n+1}</strong> {item.video?'Clip':item.generated?'Generated':item.codex_project?'Codex project':'Folder'} · {time(item.modified)}</span>
                         </button>
-                        <button aria-pressed={picks.includes(item.id)} aria-label={'Keep '+(n+1)} onclick={()=>change(changeSet(picks,picks.includes(item.id)?'drop':'keep',[item.id]))}>{picks.includes(item.id)?'Kept':'Keep'}</button>
+                        <button class="keep" aria-pressed={picks.includes(item.id)} aria-label={'Keep '+(n+1)} onclick={()=>change(changeSet(picks,picks.includes(item.id)?'drop':'keep',[item.id]))}>{picks.includes(item.id)?'Kept':'Keep'}</button>
                         {#if item.thread}<button class="chat" title={item.title??''} aria-label={'Open chat for '+(n+1)+' '+item.title} onclick={()=>run(()=>todayChat(item.id))}>Chat ↗</button>{/if}
                     </article>
                 {/each}
             </div>
-            {#if !items.length&&!busy}<p>No matching files. Try another date or add a source folder.</p>{/if}
+            {#if !items.length&&!scanning&&(historyLoaded||scanFailed)}
+                <p>{scope==='generated'?'No Codex-generated images match.':scope==='codex-images'?'No Codex images match.':scope==='videos'?'No videos match.':'No media matches.'}</p>
+                {#if day}<button onclick={()=>{day='';limit=48}}>Show all dates</button>{/if}
+                {#if scope!=='all'}<button onclick={()=>{scope='all';limit=48}}>Show all media</button>{/if}
+                {#if search}<button onclick={()=>{search='';limit=48}}>Clear search</button>{/if}
+            {/if}
             {#if limit<items.length}<button onclick={()=>limit+=48}>Show more</button>{/if}
         </section>
-        <section class="inspector" aria-label="Selection and sharing">
-            <nav aria-label="Review tools">
-                <button aria-pressed={panel==='preview'} onclick={()=>switchPanel('preview')}>Preview</button>
-                <button aria-pressed={panel==='picks'} onclick={()=>switchPanel('picks')}>Picks · {picks.length}</button>
-                <button aria-pressed={panel==='share'} onclick={()=>switchPanel('share')}>Share</button>
-            </nav>
-            <div hidden={panel!=='preview'}>
-            {#if current}
-                {#key current.id}
-                <div class="stage">
-                    {#if source && current.video}
-                        <video controls muted playsinline bind:this={player} src={source} aria-label="Review clip"></video>
-                    {:else if source}<img src={source} alt={base(current.path)}/>
-                    {:else}<p>{busy?'Preparing preview…':'Preview unavailable'}</p>{/if}
+        {#if showPreview && current}
+        <section class="inspector cull-surface-enter" aria-label="File preview" aria-busy={previewPending}>
+            <h3 class="preview-title" title={base(current.path)}>{base(current.path)}</h3>
+            {#if source && current.video}
+                <video controls muted playsinline bind:this={player} src={source} aria-label="Review clip"></video>
+            {:else if source}<img src={source} alt={base(current.path)}/>
+            {:else if previewPending}<p role="status">Preparing preview…</p>
+            {:else if previewIssue==='cloud'}
+                {@const job=cloudJob?.id===active?cloudJob:undefined}
+                <p class="cloud-note" role="status"><strong>In iCloud</strong><span>{job?.message||'Download this file to preview it on this Mac.'}</span></p>
+                <div class="row">
+                    <button class="download-button" type="button" disabled={cloudJob?.polling||busy} onclick={()=>void downloadFile(active)}>{job?.polling?'Waiting for iCloud…':'Download'}</button>
+                    {#if job?.message.startsWith('Still waiting')}<button type="button" onclick={()=>void downloadFile(active,false)}>Check status</button>{/if}
                 </div>
-                <div class="filename">
-                    <h3 title={current.path}>{base(current.path)}</h3>
-                    <button class="plain" aria-label="Reveal in Finder" onclick={()=>run(()=>revealItemInDir(current!.path))}>Finder ↗</button>
-                </div>
-                <details class="location">
-                    <summary>{current.path.split('/').at(-2)} · {time(current.modified)}</summary>
-                    <p>{current.path}</p>
-                </details>
-                {#if looking}
-                    <p>Finding the chat…</p>
-                {:else if current.thread || primary}
-                    <div class="origin">
-                        <div class="eyebrow" class:verified={primary?.evidence==='verified'}>
-                            {current.thread?'Created in this chat':evidenceText[primary.evidence]}
-                        </div>
-                        <div class="title" title={current.title||primary?.title||''}>{current.title||primary?.title||'Untitled chat'}</div>
-                        <button class="open-chat" disabled={busy} onclick={()=>run(()=>current?.thread?todayChat(active):todayChat(active,primary.id))}>
-                            {primary?.evidence==='folder'?'Open related chat':'Open in Codex'} ↗
-                        </button>
-                        {#if related.length>1}
-                            <details>
-                                <summary>{related.length-1} more {primary.evidence==='folder'?'related chats':'file matches'}</summary>
-                                {#each related.slice(1) as chat}
-                                    <button class="alternate" title={chat.title} onclick={()=>run(()=>todayChat(active,chat.id))}>{chat.title||'Untitled chat'} ↗</button>
-                                {/each}
-                            </details>
-                        {/if}
-                    </div>
-                {:else}<p>No local chat found</p>{/if}
-                {#each notes[active]??[] as note}
-                    <p><button onclick={()=>{if(player)player.currentTime=note.at}}>{note.at.toFixed(1)} s</button> {note.text}</p>
-                {/each}
-                {/key}
-            {:else}
-                <p class="hint">Select a file to preview it and find its Codex chat.</p>
-            {/if}
+            {:else if previewIssue==='space'}<p role="status">There isn’t enough disk space to make a preview. Free some space, then retry.</p>
+            {:else if previewIssue}<p role="status">Couldn’t preview this file. You can try again or open it in Finder.</p>{/if}
+            <div class="row">
+                <button onclick={()=>run(()=>revealItemInDir(current!.path))}>Reveal in Finder</button>
+                {#if fromPicks}<button type="button" onclick={()=>{picksOpen=true;player?.pause()}}>Back to Picks</button>{/if}
+                {#if previewIssue&&previewIssue!=='cloud'}<button onclick={()=>void inspect(active,false,fromPicks)}>Retry preview</button>{/if}
+                {#if current.thread}<button onclick={()=>run(()=>todayChat(active))}>Open in Codex ↗</button>{/if}
             </div>
-            {#if panel==='picks'}
-            <h3>Active collection</h3>
+            {#if checkingChats}
+                <p class="related-context" role="status">Finding chats…</p>
+            {:else if chatCheckFailed}
+                <p class="related-context" role="status">Couldn’t check local chats.</p>
+            {:else if hasFileMatch && related.length===1}
+                {@const match = related[0]}
+                <div>
+                    <span class="related-title" title={match.title??''}>{match.title || 'Untitled chat'}</span>
+                    <span class="related-evidence">{evidenceText[match.evidence]}</span>
+                    <button class="chat" disabled={busy} onclick={()=>run(()=>todayChat(active,match.id))}>Open in Codex ↗</button>
+                </div>
+            {:else if related.length}
+                <details class="related-chats" open={hasFileMatch}>
+                    <summary>{hasFileMatch?'File matches':'Related chats'}{related.length>1?' · '+related.length:''}</summary>
+                    {#if !hasFileMatch}<p class="related-context">Same project folder. Origin not verified.</p>{/if}
+                    <ul class="related-list" role="list">
+                        {#each related as chat (chat.id)}
+                            {@const title = chat.title || 'Untitled chat'}
+                            <li>
+                                <button class="related-link" type="button" title={title} disabled={busy} onclick={()=>run(()=>todayChat(active,chat.id))}>
+                                    <span class="related-copy">
+                                        <span class="related-title">{title}</span>
+                                        {#if evidenceText[chat.evidence]}<span class="related-evidence">{evidenceText[chat.evidence]}</span>{/if}
+                                    </span>
+                                    <svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9 9 3M4 3h5v5"/></svg>
+                                </button>
+                            </li>
+                        {/each}
+                    </ul>
+                </details>
+            {/if}
+            <details>
+                <summary>File details</summary>
+                <p>{current.path}</p>
+            </details>
+            {#each notes[active]??[] as note}
+                <p><button onclick={()=>{if(player)player.currentTime=note.at}}>{note.at.toFixed(1)} s</button> {note.text}</p>
+            {/each}
+        </section>
+        {:else if picksOpen}
+        <section class="inspector cull-surface-enter" aria-label="Picks and sharing">
+            <h3>Picks · {picks.length}</h3>
+            {#if !picks.length}<p>Use Keep on a file to add it here.</p>{/if}
             <select aria-label="Active collection" value={name} onchange={e=>selectSet(e.currentTarget.value)}>
                 {#each Object.keys(sets) as set}<option>{set}</option>{/each}
             </select>
-            <input aria-label="Collection name" placeholder="New collection" bind:value={newName}/>
-            <button disabled={!newName.trim()} onclick={()=>selectSet(newName.trim())}>Create</button>
+            <details>
+                <summary>New collection</summary>
+                <input aria-label="Collection name" placeholder="Collection name" bind:value={newName}/>
+                <button disabled={!newName.trim()} onclick={()=>selectSet(newName.trim())}>Create</button>
+            </details>
             {#each picks as id,n (id)}
-                <div class="row">
-                    <button class="chat" disabled={!index.has(id)||busy} onclick={()=>run(()=>inspect(id))}>{n+1}. {base(index.get(id)?.path??'Unavailable')}</button>
-                    <button disabled={!n} aria-label={'Move pick '+(n+1)+' up'} onclick={()=>{const next=[...picks];next.splice(n,1);next.splice(n-1,0,id);change(next)}}>↑</button>
-                    <button aria-label={'Remove pick '+(n+1)} onclick={()=>change(picks.filter(i=>i!==id))}>Remove</button>
+                {@const item=index.get(id)}
+                <div class="pick-row">
+                    <button class="pick-open" disabled={!item||busy} title={base(item?.path??'Unavailable')} onclick={()=>run(()=>inspect(id,false,true))}>
+                        {#if item}
+                            <div class="poster pick-poster" use:poster={id}><img alt="" hidden/><span aria-hidden="true">Preview</span></div>
+                        {:else}<span class="pick-missing" aria-hidden="true">—</span>{/if}
+                        <span class="pick-name">{n+1}. {base(item?.path??'Unavailable')}</span>
+                    </button>
+                    <button disabled={!n||sharePending} aria-label={'Move pick '+(n+1)+' up'} title="Move up" onclick={()=>{const next=[...picks];next.splice(n,1);next.splice(n-1,0,id);change(next)}}>↑</button>
+                    <button disabled={sharePending} aria-label={'Remove pick '+(n+1)} title="Remove from Picks" onclick={()=>change(picks.filter(i=>i!==id))}>×</button>
                 </div>
             {/each}
-            {:else if panel==='share'}
-            <h3>{name} · {picks.length} selected</h3>
-            <button disabled={!picks.length||busy} onclick={()=>run(prepare)}>Prepare share</button>
-            <p>Numbered JPEGs and full-length muted MP4s. Private notes and chat links stay here. Copies remain on this Mac.</p>
+            {#if pickedVideos.length}<button class="play-picks" type="button" disabled={busy||playlistPending} onclick={()=>void playPickedVideos()}>▶ Play all videos · {pickedVideos.length}</button>{/if}
+            {#if picks.length}<button class="share" disabled={busy} onclick={()=>run(prepare)}>{sharePending?'Preparing review copies…':'Prepare share'}</button>{/if}
+            {#if shareIssue}<p role="alert">{shareIssue}</p>
+            {:else if sharePending}<p role="status">Creating review copies. Videos can take a moment.</p>
+            {:else if missingPicks && historyLoaded}<p>{missingPicks} {missingPicks===1?'pick is':'picks are'} unavailable.</p>{/if}
+            {#if draft}<p>Review the copies before sharing. Videos are muted. Notes and chat links stay here.</p>{/if}
             {#if draft}
                 {#each draft.paths as path}
                     <p>{base(path)}</p>
@@ -333,60 +595,104 @@
             {#each history as h}
                 <p>{h.at} · {h.set} · Picker opened <button onclick={()=>run(()=>revealItemInDir(h.path))}>Show copies</button></p>
             {/each}
-            {/if}
         </section>
+        {/if}
+        {/if}
     </div>
+    {#if menu}
+        {#key menu}
+            <ActionMenu x={menu.x} y={menu.y} opener={menu.opener} title={base(menu.item.path)}
+                items={mediaActions(menu.item)} onclose={()=>menu=undefined}/>
+        {/key}
+    {/if}
 </dialog>
 
 <style>
     .launch,dialog {color:var(--text);background:var(--bg);font:inherit}
     .launch {display:flex;justify-content:space-between;width:100%;padding:var(--spacing);color:var(--blue)}
-    dialog {width:96vw;height:94vh;border:1px solid var(--border);border-radius:var(--radius);padding:16px}
-    dialog[open] {display:flex;flex-direction:column;gap:var(--spacing)}
+    dialog {width:96vw;height:94vh;border:none;border-radius:var(--radius);padding:16px}
+    dialog[open] {display:flex;flex-direction:column;gap:12px}
     header,form,.row {display:flex;align-items:center;gap:var(--spacing);flex-wrap:wrap}
-    h2,h3 {font-weight:500;margin:8px 0}
+    h2,h3 {font-weight:600;margin:8px 0}
     h2 {margin-right:12px}
+    .media-filters {display:flex;align-items:center;gap:2px;flex-shrink:0}
+    .filter-icon {color:var(--text-secondary)}
+    .filter-icon[aria-pressed=true],.download-button {color:var(--blue);background:color-mix(in srgb,var(--blue) 15%,var(--surface));border-radius:3px}
+    .cloud-note {display:grid;gap:3px;margin:12px 0 6px}
+    .cloud-note strong {color:var(--text);font-weight:600}
+    .play-picks,.playlist-back {color:var(--blue)}
+    .play-picks {margin-top:12px}
+    .playlist {display:flex;flex-direction:column;gap:12px;min-height:0}
+    .playlist-head,.playlist-controls {display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+    .playlist-head span {color:var(--text-secondary)}
+    .playlist-stage {display:grid;place-items:center;min-height:0;flex:1;background:var(--surface);border-radius:3px}
+    .playlist-stage video {max-height:100%;height:100%;min-height:0;object-fit:contain}
+    .playlist-stage video[hidden] {display:none}
+    .pick-row {display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;gap:2px;margin:4px 0}
+    .pick-open {display:grid;grid-template-columns:52px minmax(0,1fr);align-items:center;gap:7px;min-width:0;text-align:left;padding:4px 2px}
+    .pick-name {min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    .pick-poster,.pick-missing {height:35px;margin:0;padding:0;overflow:hidden}
+    .pick-poster img {height:35px;object-fit:cover}
+    .pick-poster span,.pick-missing {font-size:9px;text-align:center;line-height:1.15}
+    .pick-missing {display:grid;place-items:center}
     .end {margin-left:auto}
-    button,input,select {background:var(--surface);color:var(--text);border:1px solid var(--border);border-radius:var(--radius);font:inherit;padding:6px;max-width:100%}
-    button,summary {cursor:pointer}
-    button:hover,button[aria-pressed=true],.kept {border-color:var(--blue);color:var(--blue)}
-    :focus-visible {outline:2px solid var(--blue)}
-    button:disabled {opacity:.55}
+    .icon {display:grid;place-items:center;width:34px;height:34px;padding:0}
+    .icon:where([type=submit]),.share {background:var(--surface);color:var(--blue)}
+    button,input,select {background:transparent;color:var(--text);border:0;border-radius:var(--radius);font:inherit;padding:6px 8px;max-width:100%}
+    button,select,summary {cursor:pointer}
+    button:hover:not(:disabled),select:hover:not(:disabled) {background:color-mix(in srgb,var(--text) 10%,var(--surface))}
+    input:not([type=checkbox]) {background:var(--surface);border:1px solid var(--text-secondary);border-radius:3px}
+    input::placeholder {color:var(--text-secondary);opacity:1}
+    :focus-visible {outline:2px solid var(--blue);outline-offset:1px}
+    button:disabled {opacity:.55;cursor:default}
     .live {color:var(--red)}
-    .command {flex:1}
-    .columns {display:grid;grid-template-columns:minmax(0,1fr) minmax(300px,34%);gap:16px;min-height:0;flex:1}
-    section,dialog>details {overflow:auto}
-    details:not([open]) {flex-shrink:0}
-    section:last-child {border-left:1px solid var(--border);padding-left:12px}
-    .grid {display:grid;grid-template-columns:repeat(auto-fill,minmax(175px,1fr));gap:var(--spacing)}
-    article {min-width:0;border:1px solid var(--border);padding:4px;border-radius:var(--radius)}
-    .card {display:block;width:100%;text-align:left;border:none;margin-bottom:4px}
+    .command {flex:1;min-width:9rem}
+    .columns {display:grid;grid-template-columns:minmax(0,1fr);gap:20px;min-height:0;flex:1}
+    .columns.with-inspector {grid-template-columns:minmax(0,1fr) minmax(250px,32%)}
+    section,details {overflow:auto}
+    .inspector {background:var(--surface);border-radius:8px;padding:8px 12px}
+    .inspector input {background:var(--bg)}
+    .grid {display:grid;grid-template-columns:repeat(auto-fill,minmax(min(150px,100%),1fr));gap:16px 14px;padding:2px 3px 4px}
+    article {min-width:0;padding:4px;border-radius:6px}
+    article.selected {background:color-mix(in srgb,var(--blue) 12%,var(--surface))}
+    .card {display:block;width:100%;text-align:left;padding:2px 4px 4px}
     img,video {display:block;width:100%;object-fit:contain;max-height:36vh}
-    .card img {height:140px;margin-bottom:8px}
-    strong {color:var(--blue);margin-right:6px}
-    .chat,span {overflow:hidden;white-space:nowrap;text-overflow:ellipsis;vertical-align:middle}
+    .poster {height:140px;margin-bottom:8px;background:var(--surface);border-radius:3px;display:grid;place-items:center;padding:0 6px}
+    .poster img {height:100%;max-height:140px}
+    .poster [hidden] {display:none}
+    .poster span {color:var(--text-caption);font-size:12px}
+    .preview-title {overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+    .examples {display:flex;flex-wrap:wrap;gap:4px;color:var(--text-caption)}
+    .sources p,.inspector details {margin:8px 0}
+    .related-chats {overflow:visible}
+    .related-context {font-size:12px;margin:4px 0 6px}
+    .related-list {list-style:none;padding:0;margin:0;display:grid;gap:2px}
+    .related-link {display:grid;grid-template-columns:minmax(0,1fr) 12px;align-items:start;gap:8px;min-height:32px;text-align:left;padding:6px 4px;margin-inline:-4px;max-width:none;width:calc(100% + 8px);border-radius:3px;line-height:1.4}
+    .related-evidence {display:block;color:var(--text-secondary);font-size:11px;margin-top:3px}
+    .related-title {line-clamp:2;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;overflow-wrap:anywhere;min-width:0}
+    .related-link svg {margin-top:3px;color:var(--text-secondary)}
+    .related-link:hover:not(:disabled),.related-link:focus-visible {background:color-mix(in srgb,var(--text) 7%,var(--surface))}
+    .related-link:focus-visible {outline-offset:-2px}
+    .share {margin-top:12px}
+    .file-line {display:flex;align-items:baseline;gap:6px;justify-content:space-between}
+    .filename {color:var(--text);font-weight:600}
+    .viewing {color:var(--text);font-size:11px;flex-shrink:0}
+    .metadata,.feed-status span {font-size:12px}
+    .metadata strong {color:var(--text-caption);margin-right:3px}
+    .keep {font-size:12px;margin:2px 0}
+    .keep[aria-pressed=true] {color:var(--purple);background:color-mix(in srgb,var(--purple) 12%,var(--surface))}
+    .picks-toggle[aria-expanded=true] {color:var(--purple);background:color-mix(in srgb,var(--purple) 12%,var(--surface))}
+    .keep[aria-pressed=true]::before {content:'✓';margin-right:5px}
+    .chat,.filename,.metadata {overflow:hidden;white-space:nowrap;text-overflow:ellipsis;vertical-align:middle}
+    .filename,.metadata {display:block}
     .chat {max-width:64%;color:var(--blue)}
-    .row {flex-wrap:nowrap;margin-top:6px}
-    .row .chat {flex:1;text-align:left}
-    span {display:block}
-    p,span,summary,[role=status] {color:var(--text-secondary);overflow-wrap:anywhere;line-height:1.55}
-    article.selected {outline:2px solid var(--blue);outline-offset:-2px}
-    .inspector {min-width:0;padding-right:4px}
-    nav {display:flex;gap:12px;border-bottom:1px solid var(--border);margin-bottom:12px}
-    nav button,.plain,.alternate {background:transparent;border:0;color:var(--text-secondary)}
-    nav button {padding:8px 2px;border-radius:0;border-bottom:2px solid transparent}
-    nav button[aria-pressed=true] {color:var(--text);border-color:var(--blue)}
-    .stage {display:grid;place-items:center;min-height:120px}
-    .stage img,.stage video {max-height:40vh}
-    .filename {display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:8px}
-    .filename h3 {white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:14px}
-    .plain {flex:none;color:var(--blue);padding-right:0}
-    .location,.eyebrow {color:var(--text-secondary);font-size:12px}
-    .origin,.hint {border-top:1px solid var(--border);margin-top:16px;padding:16px 0}
-    .verified {color:var(--green)}
-    .title {display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2;overflow:hidden;overflow-wrap:anywhere;line-height:1.55;margin:6px 0 12px}
-    .open-chat {background:var(--blue);border-color:var(--blue);color:var(--bg);font-weight:600;padding:9px 14px}
-    .open-chat:hover {background:var(--text);color:var(--bg)}
-    .origin details {margin-top:12px}
-    .alternate {text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:block;width:100%;padding:8px 0}
+    .row {margin-top:6px}
+    p,.metadata,summary,details,.feed-status span {color:var(--text-secondary);overflow-wrap:anywhere;line-height:1.55}
+    .metadata {color:var(--text-caption)}
+    .feed-status {display:flex;gap:12px;align-items:baseline}
+    @media(max-width:680px){
+        .columns {gap:12px}
+        .columns.with-inspector {grid-template-columns:minmax(0,1fr) minmax(0,40%)}
+        .inspector {padding-inline:8px}
+    }
 </style>

@@ -20,6 +20,10 @@
 
     let registeredTabIds = $derived(new Set($tabRegistry.map(t => t.id)));
     let tabs = $derived(visibleViewTabs(registeredTabIds));
+    const primary = new Set<ViewMode>(['grid','loupe','compare','export']);
+    let frontTabs = $derived(tabs.filter(tab=>primary.has(tab.id)||tab.id===$viewMode));
+    let moreTabs = $derived(tabs.filter(tab=>!primary.has(tab.id)&&tab.id!==$viewMode));
+    let moreOpen=$state(false);
 
     let zoomPosition = $state(zoomPositionFromThumbnailSize(160));
     thumbnailSize.subscribe(v => {
@@ -84,6 +88,7 @@
     }
 
     function selectTab(mode: ViewMode) {
+        moreOpen=false;
         const changed = $viewMode !== mode;
         navigateTo(mode);
         if (!changed) return;
@@ -122,14 +127,15 @@
             </span>
         </button>
     </div>
-    <div class="tabbar-center">
+    <div class="tabbar-center"
+        onfocusout={e=>{if(e.relatedTarget instanceof Node&&!e.currentTarget.contains(e.relatedTarget))moreOpen=false}}>
         <div class="tabs">
-            {#each tabs as tab}
+            {#each frontTabs as tab}
                 <button
                     class="tab"
                     class:active={$viewMode === tab.id}
                     class:compact={tab.compact}
-                    class:show-label={$viewMode === tab.id}
+                    class:show-label={primary.has(tab.id)||$viewMode === tab.id}
                     aria-label={tab.label}
                     title={tab.compact ? tab.label : undefined}
                     onclick={() => selectTab(tab.id)}
@@ -142,6 +148,19 @@
                     {#if tab.key}<span class="tab-key">{tab.key}</span>{/if}
                 </button>
             {/each}
+            {#if $viewMode==='tinder'}<span class="tab active" aria-current="true">Speed Review</span>{/if}
+        </div>
+        <div class="more-views">
+            <button type="button" class="view-trigger" aria-expanded={moreOpen} onclick={()=>moreOpen=!moreOpen}
+                onkeydown={e=>{if(e.key==='Escape'&&moreOpen){e.preventDefault();moreOpen=false}}}>More <span aria-hidden="true">⌄</span></button>
+            {#if moreOpen}
+                <div class="view-options cull-surface-enter" aria-label="More views">
+                    {#each moreTabs as tab}
+                        <button onclick={()=>selectTab(tab.id)}><ViewTabIcon icon={tab.icon}/>{tab.label}<span>{tab.key??''}</span></button>
+                    {/each}
+                    {#if $viewMode!=='tinder'}<button onclick={()=>selectTab('tinder')}>Speed Review <span>⌘8</span></button>{/if}
+                </div>
+            {/if}
         </div>
     </div>
     <div class="tabbar-right">
@@ -198,6 +217,14 @@
 </div>
 
 <style>
+    .tabbar-center {display:flex;align-items:center;gap:8px}
+    .more-views {position:relative}
+    .view-trigger,.view-options button {font:inherit;background:transparent;color:var(--text);border:0;cursor:pointer;padding:6px 9px;border-radius:3px}
+    .view-options {position:absolute;z-index:var(--z-panel);top:calc(100% + 6px);right:0;width:180px;padding:4px;background:var(--surface);box-shadow:0 12px 30px color-mix(in srgb,var(--bg) 75%,transparent)}
+    .view-options button {display:flex;align-items:center;gap:8px;width:100%;text-align:left}
+    .view-options button span {margin-left:auto;color:var(--text-caption)}
+    .view-options button:hover,.view-trigger:hover {background:var(--border-subtle)}
+    .view-options button:focus-visible,.view-trigger:focus-visible {outline:2px solid var(--blue)}
     .tabbar {
         height: var(--macos-titlebar-safe-area);
         background: var(--surface);

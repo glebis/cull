@@ -51,7 +51,7 @@ Supported import formats are JPEG, PNG, WebP, GIF, BMP, TIFF, and ICO. On macOS,
 
 ## Navigate Views
 
-Cull has seven primary views:
+The tab bar keeps Grid, Loupe, Compare, and Export visible. **More** opens the other views. All view shortcuts still work.
 
 | Shortcut | View | Purpose |
 |---|---|---|
@@ -61,7 +61,8 @@ Cull has seven primary views:
 | `Cmd+4` | Canvas | Arrange selected images spatially |
 | `Cmd+5` | Lineage | Inspect generation runs and image relationships |
 | `Cmd+6` | Embedding Explorer | Explore visual clusters and similarity |
-| `Cmd+7` | Export | Build exports from selected or collected images |
+| `Cmd+7` | Export | Build exports from selected images |
+| `Cmd+8` | Speed Review | Compare image pairs quickly |
 
 The same view shortcuts are used by the tab bar, keyboard handler, and native View menu.
 
@@ -144,15 +145,15 @@ Both are surfaced alongside curator data in the delivery CSV export.
 
 Collections let you group images without copying source files.
 
-- Use Collect mode (`b`) to add focused images to a target collection.
+- Use **Start Selection** to shortlist a batch and finish it as a named collection, or **Add to Collection** from an image’s menu.
 - Use the sidebar to browse collections.
-- Use Export view to prepare a collection for output.
+- In Grid, open a collection and select the images to export. The Export view shows how many are selected; its sample preview cannot be exported.
 
 ## Clipboard Monitor
 
 Clipboard Monitor is for reference-gathering sessions where images arrive through the macOS clipboard, for example from a browser, generator, or design tool.
 
-- Use the sidebar **Monitor Clipboard** control to start or stop monitoring.
+- Open **Clipboard** at the bottom of the sidebar to start or stop capture. While running, the button shows how many images were captured. Choose **Capture settings** for capture folder, starting behavior, and publishing.
 - Starting a monitor session creates a new collection named like `Clipboard 2026.05.30 14:35`, focuses the grid on that collection, and stores each changed clipboard image as a real file.
 - Captures use the default `Clipboard Captures` folder inside Cull's app data folder unless you choose **Move Folder**.
 - The sidebar shows the access status, active capture folder, collection name, and captured image count.
@@ -244,16 +245,16 @@ See [Privacy & Data Flow](PRIVACY.md) for provider-specific details.
 
 Choose **Today** in the sidebar. While open, this view checks local Codex generated images, Documents/Codex and folders you add every 30 seconds. Use **Sources** to manage extra folders. The date comes from file modification time in your local timezone. The scan covers JPEG, PNG, WebP, MP4 and MOV. It skips hidden subfolders, node_modules, target, build and dist. Folder results can include inputs and intermediate files. Overlapping roots show a given path once. Copies at different paths appear separately.
 
-Choose **Videos** to narrow the grid to clips. **Codex images** shows the local generated_images folder. Select a thumbnail to open **Preview**. The filename and Finder shortcut sit under the media. Expand the folder name for its full path. Switch to **Picks** for ordering and **Share** for delivery.
-
-**Open in Codex** opens a matching desktop thread. For generated images, Cull uses the indexed thread folder. For project files, it checks active local project threads for the exact path. Matching SHA-256 evidence ranks first, followed by links in assistant replies, then explicit path references. A path can identify a previous version or an input. Cull only offers **Open related chat** when no file match exists. Guardian reviews are hidden. The feature depends on the local Codex index and history format. Cloud-only chats are unavailable.
+The icon filters are **Videos**, **Codex images** (still images from local Codex projects and the generated-images folder), and **Codex-generated only**. Click the active icon again for all media. **File matches** lists evidence that a specific path was referenced. **Related chats** lists possible same-folder matches, not proof of authorship. Local matching doesn’t fetch cloud conversations. A moved or archived chat may no longer open.
 
 **Speak** starts macOS dictation. Tap again to finish, or hold Option+Space. Choose EN or RU. macOS can use network recognition when on-device speech is unavailable. Escape cancels listening. Type the same command and press Enter to use the keyboard or computer control. Numbers refer to the current grid. If it changes during dictation, review the text before running it.
 
 - “Keep 2 and 5” or “Оставь 2 и 5” adds picks to the active collection.
 - “Put 5 first”, “Drop 2” and “Undo” change the order or membership.
-- “Open 3”, “Open chat”, “Play 4”, “Pause” and “Back two seconds” control review.
+- “Open 3” (or “Select 3”), “Open chat”, “Play 4”, “Pause” and “Back two seconds” control review. Selecting a file opens its preview; it does not add a pick.
 - “Note, use this moment” adds a private note to the open file at the current playhead.
 - “Prepare share” creates numbered review copies for up to 100 picks. Review them and choose **Open share sheet** to select a destination.
+
+Open **Picks** to browse the thumbnails, reorder the active set, or prepare copies. Click a pick to preview it even when a grid filter would hide it. **Play all videos** plays the active collection’s videos in Picks order, with audio, in a single player. It skips stills and does not create a joined export. An unavailable clip pauses the sequence so you can retry it or move to the next clip. Shared review copies are still muted. Unavailable picks block share preparation until restored or removed; Cull never silently omits them. For a cloud-only file, click **Download** in the preview. Cull checks that there’s room for the original and the preview, asks macOS to download that file, and refreshes the preview when it’s local. If the provider won’t download it from Cull, use **Reveal in Finder**. Browsing never starts a download.
 
 Today sets, notes and picker history are saved locally in the webview, separately from library collections and ratings. Moving or editing a source can leave an unavailable pick. Remove it and select the new version. Video requires a local FFmpeg installation with libx264 at a standard Homebrew or system path. First playback renders a full muted copy and can take time. Portrait orientation is preserved by the normal decoder path. Inspect the result before sending. JPEG conversion flattens transparency. Private fields are excluded from the new files, but visible content remains. Preview files and each handoff stay under generated/today and generated/handoffs in app data. Picker history records opening the picker, not delivery.

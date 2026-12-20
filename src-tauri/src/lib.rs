@@ -20,6 +20,8 @@ mod plugins;
 pub mod preview;
 pub mod raw;
 mod services;
+#[cfg(target_os = "macos")]
+mod single_instance;
 mod tray;
 mod watcher;
 
@@ -171,6 +173,9 @@ pub(crate) fn try_reveal_main_window<R: tauri::Runtime>(app: &AppHandle<R>) -> R
     let window = app
         .get_webview_window("main")
         .ok_or_else(|| "the main app window does not exist".to_string())?;
+    #[cfg(target_os = "macos")]
+    app.set_activation_policy(tauri::ActivationPolicy::Regular)
+        .map_err(|e| format!("could not restore the app activation policy: {e}"))?;
     window
         .show()
         .map_err(|e| format!("could not show the main window: {}", e))?;
@@ -241,6 +246,24 @@ fn run_stdio_bridge() {
     });
 }
 
+fn is_background_instance_request(args: &[String]) -> bool {
+    matches!(args.get(1..), Some([flag]) if flag == "--tray")
+}
+
+pub(crate) fn require_visible_main_window<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+) -> Result<(), String> {
+    let window = app
+        .get_webview_window("main")
+        .ok_or("Open Cull before capturing its view")?;
+    let visible = window.is_visible().map_err(|error| error.to_string())?;
+    let minimized = window.is_minimized().map_err(|error| error.to_string())?;
+    if !visible || minimized {
+        return Err("Open Cull before capturing its view".into());
+    }
+    Ok(())
+}
+
 fn legacy_image_paths(args: &[String], parsed_launch_arg: Option<&std::path::Path>) -> Vec<String> {
     args.iter()
         .filter(|arg| !arg.starts_with("cull://"))
@@ -254,6 +277,20 @@ fn legacy_image_paths(args: &[String], parsed_launch_arg: Option<&std::path::Pat
 #[cfg(test)]
 mod gui_launch_tests {
     use super::*;
+
+    #[test]
+    fn only_a_bare_tray_start_is_passive() {
+        for (args, passive) in [
+            (vec!["cull", "--tray"], true),
+            (vec!["cull"], false),
+            (vec!["cull", "cull://grid"], false),
+            (vec!["cull", "--tray", "cull://grid"], false),
+            (vec!["cull", "/tmp/file with --tray in its name"], false),
+        ] {
+            let args = args.into_iter().map(str::to_owned).collect::<Vec<_>>();
+            assert_eq!(is_background_instance_request(&args), passive);
+        }
+    }
 
     #[test]
     fn parsed_positional_image_is_not_forwarded_twice_by_legacy_scan() {
@@ -318,6 +355,43 @@ mod gui_launch_tests {
     }
 }
 
+fn handle_repeat_launch(app: &AppHandle, args: Vec<String>, cwd: String) {
+    // The MCP bridge may race another bridge to start a tray instance.
+    // Neither request is permission to bring a hidden window forward.
+    if is_background_instance_request(&args) {
+        crate::safe_eprintln!(
+            "[single-instance] Background start ignored; Cull is already running"
+        );
+        return;
+    }
+    reveal_main_window(app);
+    let mut parsed_launch_arg = None;
+    if let Ok(parsed) = <cli::CliArgs as clap::Parser>::try_parse_from(args.iter()) {
+        if let Some(path) = parsed.launch_path.as_deref() {
+            parsed_launch_arg = Some(path.to_path_buf());
+            let resolved = cli::resolve_launch_path(path, std::path::Path::new(&cwd));
+            if let Some(params) = open_params_for_launch_path(&resolved) {
+                let _ = emit_open_params(app, params);
+            }
+        }
+    }
+    for arg in &args {
+        if arg.starts_with("cull://") {
+            crate::safe_eprintln!("[single-instance] Forwarding deep link: {}", arg);
+            match parse_deep_link(arg) {
+                Ok(params) => {
+                    let _ = emit_open_params(app, params);
+                }
+                Err(e) => crate::safe_eprintln!("[single-instance] Deep link rejected: {}", e),
+            }
+        }
+    }
+    let file_paths = legacy_image_paths(&args, parsed_launch_arg.as_deref());
+    if let Some(params) = open_params_for_file_paths(file_paths) {
+        let _ = emit_open_params(app, params);
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let args = <cli::CliArgs as clap::Parser>::parse();
@@ -333,43 +407,51 @@ pub fn run() {
         return;
     }
 
+    let mut context: tauri::Context<tauri::Wry> = tauri::generate_context!();
+    #[cfg(target_os = "macos")]
+    let primary = match single_instance::Primary::claim(&context.config().identifier) {
+        Ok(Some(primary)) => primary,
+        Ok(None) => return,
+        Err(error) => {
+            crate::safe_eprintln!("Cull did not start a second instance: {error}");
+            std::process::exit(1);
+        }
+    };
+
     #[cfg(target_os = "macos")]
     begin_smoke_activity_assertion();
 
-    tauri::Builder::default()
+    if start_hidden {
+        if let Some(window) = context
+            .config_mut()
+            .app
+            .windows
+            .iter_mut()
+            .find(|window| window.label == "main")
+        {
+            window.visible = false;
+            window.focus = false;
+        }
+    }
+    let builder = tauri::Builder::default();
+    #[cfg(not(target_os = "macos"))]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(handle_repeat_launch));
+    #[allow(unused_mut)]
+    let mut application = builder
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
-        .plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
-            crate::safe_eprintln!("[single-instance] Second instance args: {:?}", args);
-            reveal_main_window(app);
-            let mut parsed_launch_arg = None;
-            if let Ok(parsed) = <cli::CliArgs as clap::Parser>::try_parse_from(args.iter()) {
-                if let Some(path) = parsed.launch_path.as_deref() {
-                    parsed_launch_arg = Some(path.to_path_buf());
-                    let resolved = cli::resolve_launch_path(path, std::path::Path::new(&cwd));
-                    if let Some(params) = open_params_for_launch_path(&resolved) {
-                        let _ = emit_open_params(app, params);
-                    }
-                }
-            }
-            for arg in &args {
-                if arg.starts_with("cull://") {
-                    crate::safe_eprintln!("[single-instance] Forwarding deep link: {}", arg);
-                    match parse_deep_link(arg) {
-                        Ok(params) => { let _ = emit_open_params(app, params); }
-                        Err(e) => crate::safe_eprintln!("[single-instance] Deep link rejected: {}", e),
-                    }
-                }
-            }
-            let file_paths = legacy_image_paths(&args, parsed_launch_arg.as_deref());
-            if let Some(params) = open_params_for_file_paths(file_paths) {
-                let _ = emit_open_params(app, params);
-            }
-        }))
         .setup(move |app| {
+            #[cfg(target_os = "macos")]
+            {
+                let handle = app.handle().clone();
+                primary.listen(move |args, cwd| {
+                    let h = handle.clone();
+                    let _ = handle.run_on_main_thread(move || handle_repeat_launch(&h, args, cwd));
+                });
+            }
             install_panic_hook(app.handle().clone());
 
             let app_data_dir = app
@@ -562,10 +644,10 @@ pub fn run() {
                 }
             }
 
-            // Hide window if --tray mode
+            // Reassert the hidden state after native helpers are initialized.
             if start_hidden {
-                if let Some(w) = app.get_webview_window("main") {
-                    let _ = w.hide();
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.hide();
                 }
             }
 
@@ -574,12 +656,12 @@ pub fn run() {
             {
                 let handle = app.handle().clone();
                 app.listen("deep-link://new-url", move |event: tauri::Event| {
-                    crate::safe_eprintln!(
-                        "[deep-link] Rust received deep-link://new-url: {}",
-                        event.payload()
-                    );
                     if let Ok(urls) = serde_json::from_str::<Vec<String>>(event.payload()) {
-                        for params in open_params_for_urls(&urls) {
+                        let params = open_params_for_urls(&urls);
+                        if !params.is_empty() {
+                            reveal_main_window(&handle);
+                        }
+                        for params in params {
                             let _ = emit_open_params(&handle, params);
                         }
                     }
@@ -854,6 +936,7 @@ pub fn run() {
             commands::today::today_chat,
             commands::today::today_related,
             commands::today::today_preview,
+            commands::today::today_download,
             commands::today::today_prepare,
             commands::today::today_share,
             commands::files::open_images_with_application,
@@ -866,6 +949,7 @@ pub fn run() {
             commands::agent_snapshots::request_agent_view_snapshot,
             menu::update_menu_state,
             commands::raw::backfill_raw_previews,
+            commands::raw::get_raf_sensor_preview,
             commands::privacy::get_data_flow_status,
             commands::privacy::get_api_audit_log,
             commands::privacy::export_audit_log,
@@ -885,112 +969,98 @@ pub fn run() {
             commands::diagnostics::record_asset_load_event,
             commands::diagnostics::get_asset_load_events,
         ])
-        .build(tauri::generate_context!())
-        .expect("error while building tauri application")
-        .run(|app, event| {
-            // Handle close-to-tray
-            if let tauri::RunEvent::WindowEvent {
-                event: tauri::WindowEvent::CloseRequested { api, .. },
-                label,
-                ..
-            } = &event
-            {
-                if label == "main" {
-                    let close_to_tray = app
-                        .state::<AppState>()
-                        .db
-                        .get_setting("close_to_tray")
-                        .ok()
-                        .flatten()
-                        .map(|v| v == "true")
-                        .unwrap_or(true);
+        .build(context)
+        .expect("error while building tauri application");
 
-                    if close_to_tray {
-                        api.prevent_close();
-                        if let Some(w) = app.get_webview_window("main") {
-                            let _ = w.hide();
-                        }
+    // Tao asks macOS to activate at launch. Prohibited blocks that request;
+    // Accessory after Ready allows the menu-bar UI without a Dock icon.
+    #[cfg(target_os = "macos")]
+    if start_hidden {
+        application.set_activation_policy(tauri::ActivationPolicy::Prohibited);
+    }
+
+    application.run(move |app, event| {
+        #[cfg(target_os = "macos")]
+        if start_hidden && matches!(&event, tauri::RunEvent::Ready) {
+            let _ = app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+        }
+        // Handle close-to-tray
+        if let tauri::RunEvent::WindowEvent {
+            event: tauri::WindowEvent::CloseRequested { api, .. },
+            label,
+            ..
+        } = &event
+        {
+            if label == "main" {
+                let close_to_tray = app
+                    .state::<AppState>()
+                    .db
+                    .get_setting("close_to_tray")
+                    .ok()
+                    .flatten()
+                    .map(|v| v == "true")
+                    .unwrap_or(true);
+
+                if close_to_tray {
+                    api.prevent_close();
+                    if let Some(w) = app.get_webview_window("main") {
+                        let _ = w.hide();
                     }
                 }
             }
+        }
 
-            #[cfg(target_os = "macos")]
-            if let tauri::RunEvent::Reopen { .. } = &event {
-                reveal_main_window(app);
-            }
+        #[cfg(target_os = "macos")]
+        if let tauri::RunEvent::Reopen { .. } = &event {
+            crate::safe_eprintln!("[window] Handling macOS Dock reopen");
+            reveal_main_window(app);
+        }
 
-            // Handle files opened via Finder "Open With"
-            #[cfg(target_os = "macos")]
-            if let tauri::RunEvent::Opened { urls } = &event {
-                reveal_main_window(app);
-                let file_paths: Vec<String> = urls
-                    .iter()
-                    .filter_map(|url| {
-                        if url.scheme() == "file" {
-                            url.to_file_path()
-                                .ok()
-                                .map(|p| p.to_string_lossy().into_owned())
-                        } else {
-                            None
-                        }
-                    })
-                    .collect();
+        // On macOS, the deep-link plugin converts RunEvent::Opened
+        // (including Finder file URLs) to deep-link://new-url. Do not
+        // dispatch or reveal for the same OS event again here.
 
-                if let Some(params) = open_params_for_file_paths(file_paths) {
-                    let _ = emit_open_params(app, params);
-                }
-
-                for url in urls {
-                    if url.scheme() == "cull" {
-                        match parse_deep_link(url.as_str()) {
-                            Ok(params) => { let _ = emit_open_params(app, params); }
-                            Err(e) => crate::safe_eprintln!("[deep-link] Deep link rejected: {}", e),
-                        }
+        // Handle drag-and-drop from Finder
+        if let tauri::RunEvent::WindowEvent {
+            event: tauri::WindowEvent::DragDrop(ref drag_event),
+            ..
+        } = event
+        {
+            match drag_event {
+                tauri::DragDropEvent::Enter { paths, .. } => {
+                    if !open_params_for_drag_drop_paths(paths).is_empty() {
+                        let _ = app.emit("drag-hover", true);
                     }
                 }
-            }
-
-            // Handle drag-and-drop from Finder
-            if let tauri::RunEvent::WindowEvent {
-                event: tauri::WindowEvent::DragDrop(ref drag_event),
-                ..
-            } = event
-            {
-                match drag_event {
-                    tauri::DragDropEvent::Enter { paths, .. } => {
-                        if !open_params_for_drag_drop_paths(paths).is_empty() {
-                            let _ = app.emit("drag-hover", true);
-                        }
-                    }
-                    tauri::DragDropEvent::Leave => {
-                        let _ = app.emit("drag-hover", false);
-                    }
-                    tauri::DragDropEvent::Drop { paths, position } => {
-                        let _ = app.emit("drag-hover", false);
-
-                        let scale_factor = app
-                            .get_webview_window("main")
-                            .and_then(|window| window.scale_factor().ok())
-                            .unwrap_or(1.0);
-                        let logical_position = (position.x / scale_factor, position.y / scale_factor);
-
-                        for params in open_params_for_drag_drop_paths_at(paths, Some(logical_position)) {
-                            let _ = emit_open_params(app, params);
-                        }
-                    }
-                    _ => {}
+                tauri::DragDropEvent::Leave => {
+                    let _ = app.emit("drag-hover", false);
                 }
-            }
+                tauri::DragDropEvent::Drop { paths, position } => {
+                    let _ = app.emit("drag-hover", false);
 
-            if let tauri::RunEvent::WindowEvent {
-                event:
-                    tauri::WindowEvent::Destroyed | tauri::WindowEvent::Focused(_),
-                ..
-            } = &event
-            {
-                let _ = menu::refresh_window_menu(app);
-            }
+                    let scale_factor = app
+                        .get_webview_window("main")
+                        .and_then(|window| window.scale_factor().ok())
+                        .unwrap_or(1.0);
+                    let logical_position = (position.x / scale_factor, position.y / scale_factor);
 
-            drop(event);
-        });
+                    for params in open_params_for_drag_drop_paths_at(paths, Some(logical_position))
+                    {
+                        let _ = emit_open_params(app, params);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        if let tauri::RunEvent::WindowEvent {
+            event: tauri::WindowEvent::Destroyed | tauri::WindowEvent::Focused(_),
+            ..
+        } = &event
+        {
+            let _ = menu::refresh_window_menu(app);
+        }
+
+        drop(event);
+    });
 }

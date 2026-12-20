@@ -13,6 +13,9 @@ use tauri::{AppHandle, State, Window};
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
 
+#[path = "today_policy.rs"]
+mod policy;
+
 #[derive(Clone, Serialize)]
 pub struct Item {
     pub id: String,
@@ -20,6 +23,7 @@ pub struct Item {
     pub modified: u64,
     pub video: bool,
     pub generated: bool,
+    pub codex_project: bool,
     pub thread: Option<String>,
     pub title: Option<String>,
 }
@@ -65,7 +69,7 @@ pub async fn today_folder(
     )
     .map_err(|e| e.to_string())
 }
-fn inspect(path: &Path) -> Option<(String, u64, bool)> {
+fn inspect_with_metadata(path: &Path) -> Option<(String, u64, bool, fs::Metadata)> {
     let video = match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
         "mp4" | "mov" => true,
         "png" | "jpg" | "jpeg" | "webp" => false,
@@ -79,8 +83,20 @@ fn inspect(path: &Path) -> Option<(String, u64, bool)> {
     let id = hex::encode(Sha256::digest(
         format!("{}:{}:{}", path.display(), meta.len(), time.as_nanos()).as_bytes(),
     ));
-    Some((id, time.as_millis() as u64, video))
+    Some((id, time.as_millis() as u64, video, meta))
 }
+
+fn inspect(path: &Path) -> Option<(String, u64, bool)> {
+    inspect_with_metadata(path).map(|(id, modified, video, _)| (id, modified, video))
+}
+
+fn checked_source(item: &Item, changed: &str) -> Result<fs::Metadata, String> {
+    match inspect_with_metadata(&item.path) {
+        Some((id, _, _, meta)) if id == item.id => Ok(meta),
+        _ => Err(changed.into()),
+    }
+}
+
 #[path = "today_chats.rs"]
 mod chats;
 use chats::{related, Related};
@@ -95,15 +111,16 @@ pub async fn today_related(review: State<'_, Review>, id: String) -> Result<Vec<
         .map(|i| i.path.clone())
         .ok_or("Unknown file")?;
     let home = dirs::home_dir().ok_or("No home directory")?;
-    tauri::async_runtime::spawn_blocking(move || related(&home, &path).unwrap_or_default())
+    tauri::async_runtime::spawn_blocking(move || related(&home, &path).map_err(|e| e.to_string()))
         .await
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?
 }
 
 fn scan(home: &Path, folders: Vec<PathBuf>, quick: bool) -> Feed {
     let codex = home.join(".codex");
     let generated = codex.join("generated_images");
-    let mut projects = home.join("Documents/Codex");
+    let project_root = home.join("Documents/Codex");
+    let mut projects = project_root.clone();
     if quick {
         projects.push(chrono::Local::now().format("%Y-%m-%d").to_string());
     }
@@ -167,6 +184,7 @@ fn scan(home: &Path, folders: Vec<PathBuf>, quick: bool) -> Feed {
                     modified,
                     video,
                     generated: rel.is_some(),
+                    codex_project: path.starts_with(&project_root),
                     title,
                     thread,
                 },
@@ -225,9 +243,12 @@ pub async fn today_chat(
         .open_url(format!("codex://threads/{thread}"), None::<&str>)
         .map_err(|e| e.to_string())
 }
-fn render(item: &Item, to: &Path, poster: bool) -> Result<(), String> {
-    if !matches!(inspect(&item.path),Some((id,_,_)) if id==item.id) {
-        return Err("Source changed. Refresh Today.".into());
+fn render(item: &Item, to: &Path, poster: bool, playback_audio: bool) -> Result<(), String> {
+    let metadata = checked_source(item, "Source changed. Refresh Today.")?;
+    // Check again immediately before opening the source, in case File Provider
+    // evicted it after the first metadata check.
+    if policy::source_is_dataless(&metadata) {
+        return Err("File is in the cloud. Today won’t download it automatically.".into());
     }
     if !item.video {
         use image::ImageDecoder;
@@ -269,7 +290,6 @@ fn render(item: &Item, to: &Path, poster: bool) -> Result<(), String> {
     .args([
         "-map",
         "0:v:0",
-        "-an",
         "-sn",
         "-dn",
         "-map_metadata",
@@ -277,6 +297,11 @@ fn render(item: &Item, to: &Path, poster: bool) -> Result<(), String> {
         "-map_chapters",
         "-1",
     ]);
+    if playback_audio {
+        cmd.args(["-map", "0:a:0?", "-c:a", "aac", "-b:a", "160k", "-ac", "2"]);
+    } else {
+        cmd.arg("-an");
+    }
     if poster {
         cmd.args(["-frames:v", "1", "-vf", "scale=480:-2"]);
     } else {
@@ -299,40 +324,44 @@ fn render(item: &Item, to: &Path, poster: bool) -> Result<(), String> {
     }
     Ok(())
 }
-// Looking up a chat must work without materializing an iCloud original.
-fn cloud_only(metadata: &fs::Metadata) -> bool {
-    #[cfg(target_os = "macos")]
-    {
-        use std::os::macos::fs::MetadataExt;
-        const SF_DATALESS: u32 = 0x4000_0000;
-        metadata.st_flags() & SF_DATALESS != 0
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = metadata;
-        false
-    }
-}
 fn preview(data: &Path, item: &Item, poster: bool) -> Result<PathBuf, String> {
-    if !matches!(inspect(&item.path),Some((id,_,_)) if id==item.id) {
-        return Err("File no longer matches the selection. Refresh Today.".into());
+    preview_for_playback(data, item, poster, false)
+}
+
+fn preview_for_playback(
+    data: &Path,
+    item: &Item,
+    poster: bool,
+    playback_audio: bool,
+) -> Result<PathBuf, String> {
+    if playback_audio && (!item.video || poster) {
+        return Err("Playback only accepts videos.".into());
     }
+    let metadata = checked_source(item, "File no longer matches the selection. Refresh Today.")?;
     let dir = data.join("generated/today");
-    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let ext = if item.video && !poster { "mp4" } else { "jpg" };
-    let dest = dir.join(format!("{}-{}.{ext}", item.id, poster));
+    let dest = if playback_audio {
+        dir.join(format!("playback-{}.mp4", item.id))
+    } else {
+        dir.join(format!("{}-{}.{ext}", item.id, poster))
+    };
     if dest.is_symlink() {
         return Err("Invalid preview".into());
     }
-    if !dest.exists() {
-        if cloud_only(&item.path.symlink_metadata().map_err(|e| e.to_string())?) {
-            return Err("File is in iCloud. Download in Finder for playback.".into());
-        }
-        let temp = dir.join(format!("{}.{ext}", uuid::Uuid::new_v4()));
-        render(item, &temp, poster)?;
-        fs::rename(temp, &dest).map_err(|e| e.to_string())?;
+    // The local artifact remains usable when its source is dataless or the disk is full.
+    if dest.is_file() {
+        return Ok(dest);
     }
-    Ok(dest)
+    // Only fresh rendering opens the source and writes a new cache.
+    policy::admit_render(data, &item.path, &metadata, item.video, poster)?;
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let temp = dir.join(format!("{}.{ext}", uuid::Uuid::new_v4()));
+    let result = render(item, &temp, poster, playback_audio)
+        .and_then(|_| fs::rename(&temp, &dest).map_err(|e| e.to_string()));
+    if result.is_err() {
+        let _ = fs::remove_file(temp);
+    }
+    result.map(|_| dest)
 }
 #[tauri::command]
 pub async fn today_preview(
@@ -340,6 +369,7 @@ pub async fn today_preview(
     review: State<'_, Review>,
     id: String,
     poster: bool,
+    playback_audio: Option<bool>,
 ) -> Result<PathBuf, String> {
     let item = review
         .files
@@ -349,10 +379,78 @@ pub async fn today_preview(
         .cloned()
         .ok_or("Missing source")?;
     let data = state.app_data_dir.clone();
-    tauri::async_runtime::spawn_blocking(move || preview(&data, &item, poster))
-        .await
-        .map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || {
+        preview_for_playback(&data, &item, poster, playback_audio.unwrap_or(false))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DownloadState {
+    Ready,
+    Waiting,
+}
+
+#[cfg(target_os = "macos")]
+fn request_icloud_download(path: &Path) -> Result<(), String> {
+    use objc2_foundation::{NSFileManager, NSString, NSURL};
+    let text = path
+        .to_str()
+        .ok_or("This file’s location cannot be handed to iCloud.")?;
+    let url = NSURL::fileURLWithPath_isDirectory(&NSString::from_str(text), false);
+    let manager = NSFileManager::defaultManager();
+    if !manager.isUbiquitousItemAtURL(&url) {
+        return Err(
+            "macOS doesn’t recognize this file as an iCloud item. Open it in Finder to download."
+                .into(),
+        );
+    }
+    manager
+        .startDownloadingUbiquitousItemAtURL_error(&url)
+        .map_err(|_| {
+            "iCloud couldn’t start the download. Try again or open the file in Finder.".into()
+        })
+}
+
+#[tauri::command]
+pub async fn today_download(
+    state: State<'_, AppState>,
+    review: State<'_, Review>,
+    id: String,
+    request: bool,
+) -> Result<DownloadState, String> {
+    let item = review
+        .files
+        .lock()
+        .unwrap()
+        .get(&id)
+        .cloned()
+        .ok_or("File changed. Refresh Today and select it again.")?;
+    let data = state.app_data_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let metadata = checked_source(&item, "File changed. Refresh Today and select it again.")?;
+        if !policy::source_is_dataless(&metadata) {
+            return Ok(DownloadState::Ready);
+        }
+        if request {
+            #[cfg(target_os = "macos")]
+            {
+                policy::admit_download(&data, &item.path, &metadata, item.video)?;
+                request_icloud_download(&item.path)?;
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                let _ = data;
+                return Err("Download this file through your cloud provider.".into());
+            }
+        }
+        Ok(DownloadState::Waiting)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 #[derive(Serialize)]
 pub struct Draft {
     key: String,
@@ -378,18 +476,26 @@ pub async fn today_prepare(
         let key = uuid::Uuid::new_v4().to_string();
         let dir = data.join("generated/handoffs").join(&key);
         fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        let mut paths = vec![];
-        for (n, item) in items.iter().enumerate() {
-            let source = preview(&data, item, false)?;
-            let dest = dir.join(format!(
-                "{:03}.{}",
-                n + 1,
-                if item.video { "mp4" } else { "jpg" }
-            ));
-            fs::copy(source, &dest).map_err(|e| e.to_string())?;
-            paths.push(dest);
+        let result = (|| {
+            let mut paths = vec![];
+            for (n, item) in items.iter().enumerate() {
+                let source = preview(&data, item, false)?;
+                let bytes = fs::metadata(&source).map_err(|e| e.to_string())?.len();
+                policy::require_disk_space(&dir, bytes)?;
+                let dest = dir.join(format!(
+                    "{:03}.{}",
+                    n + 1,
+                    if item.video { "mp4" } else { "jpg" }
+                ));
+                fs::copy(source, &dest).map_err(|e| e.to_string())?;
+                paths.push(dest);
+            }
+            Ok(Draft { key, paths })
+        })();
+        if result.is_err() {
+            let _ = fs::remove_dir_all(dir);
         }
-        Ok(Draft { key, paths })
+        result
     })
     .await
     .map_err(|e| e.to_string())??;
@@ -467,6 +573,11 @@ mod tests {
         assert_eq!(feed.items.len(), 2);
         let still = feed.items.iter().find(|i| !i.video).unwrap();
         assert_eq!(still.thread.as_ref(), Some(&id));
+        assert!(still.generated && !still.codex_project);
+        assert!(feed
+            .items
+            .iter()
+            .any(|i| i.video && i.codex_project && !i.generated));
         assert!(feed
             .items
             .iter()
@@ -486,8 +597,13 @@ mod tests {
         image::RgbImage::new(8, 8).save(&path).unwrap();
         let feed = scan(&home, vec![], false);
         let item = &feed.items[0];
+        let cached = home
+            .join("generated/today")
+            .join(format!("{}-false.jpg", item.id));
+        fs::create_dir_all(cached.parent().unwrap()).unwrap();
+        fs::write(&cached, b"existing cache").unwrap();
         let copy = preview(&home, item, false).unwrap();
-        assert_eq!(copy.extension().unwrap(), "jpg");
+        assert_eq!(copy, cached);
         fs::write(path, b"changed").unwrap();
         assert!(preview(&home, item, false).is_err());
     }

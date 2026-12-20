@@ -148,7 +148,7 @@ fn references(home: &Path, root: &Path, rollout: &Path) -> Option<Arc<References
         return None;
     }
     let meta = path.metadata().ok()?;
-    if !meta.is_file() || cloud_only(&meta) {
+    if !meta.is_file() || policy::source_is_dataless(&meta) {
         return None;
     }
     let modified = meta.modified().ok()?;
@@ -198,7 +198,7 @@ fn digest(path: &Path) -> Option<String> {
     if !meta.is_file() || meta.len() > 128 * 1024 * 1024 {
         return None;
     }
-    if cloud_only(&meta) {
+    if policy::source_is_dataless(&meta) {
         return None;
     }
     let mut hash = Sha256::new();

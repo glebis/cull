@@ -10,6 +10,7 @@
         cropImage,
         getImagesByIds,
         getImageFileBytes,
+        getRafSensorPreview,
         getGenerationRun,
         getImageHistogram,
         isRawFormat,
@@ -17,6 +18,7 @@
         listPdfPages,
     } from '$lib/api';
     import type { Detection, GenerationRun, ImageHistogram, ImageWithFile, MediaAsset, PdfPage } from '$lib/api';
+    import { parseRafSensorPreview } from '$lib/raf-sensor-preview';
     import { focusImagePath } from '$lib/transform-results';
     import {
         clientToImagePoint,
@@ -57,6 +59,13 @@
 
     let image = $derived($focusedImage);
     let isRaw = $derived(isRawFormat(image?.image.format ?? ''));
+    let isRaf = $derived(image?.image.format.toLowerCase() === 'raf');
+    let rafPreview = $state<{ id: string; path: string; src: string; width: number; height: number } | null>(null);
+    let activeRaf = $derived(rafPreview && rafPreview.id === image?.image.id && rafPreview.path === image?.path
+        ? rafPreview : null);
+    let rafError = $state<{ id: string; path: string; message: string } | null>(null);
+    let activeRafError = $derived(rafError && rafError.id === image?.image.id && rafError.path === image?.path
+        ? rafError.message : null);
     let sourceLoadFailed = $state(false);
     let mediaAsset = $state<MediaAsset | null>(null);
     let pdfPages = $state<PdfPage[]>([]);
@@ -66,7 +75,7 @@
     let pdfLookupSeq = 0;
     let isPdf = $derived(image?.image.format.toLowerCase() === 'pdf');
     let filename = $derived(image?.path.split('/').pop() ?? '');
-    let dimensions = $derived(image ? `${image.image.width}x${image.image.height}` : '');
+    let dimensions = $derived(image ? `${activeRaf?.width ?? image.image.width}x${activeRaf?.height ?? image.image.height}` : '');
     let pdfDimensionLabel = $derived(
         isPdf && pdfPages.length > 0
             ? (() => {
@@ -97,7 +106,7 @@
     let activeBlobUrl = '';
     let blobRequestSeq = 0;
     let displayPath = $derived(chooseLoupeDisplayPath(image, previewPath));
-    let src = $derived(blobSrc || (displayPath ? convertFileSrc(displayPath) : ''));
+    let src = $derived(activeRaf?.src || blobSrc || (displayPath ? convertFileSrc(displayPath) : ''));
     let format = $derived(image?.image.format ?? '');
     let rating = $derived(image?.selection?.star_rating ?? 0);
     let decision = $derived(image?.selection?.decision ?? 'undecided');
@@ -105,7 +114,7 @@
         image
             ? computeLoupeNaturalScale(
                 { width: loupeViewportWidth, height: loupeViewportHeight },
-                { width: image.image.width, height: image.image.height },
+                { width: activeRaf?.width ?? image.image.width, height: activeRaf?.height ?? image.image.height },
                 $loupeScale,
             )
             : 1
@@ -115,7 +124,7 @@
         image
             ? computeLoupeFitSize(
                 { width: loupeViewportWidth, height: loupeViewportHeight },
-                { width: image.image.width, height: image.image.height },
+                { width: activeRaf?.width ?? image.image.width, height: activeRaf?.height ?? image.image.height },
             )
             : { width: 0, height: 0 }
     );
@@ -297,6 +306,36 @@
 
         return () => {
             revoked = true;
+        };
+    });
+
+    $effect(() => {
+        const id = image?.image.id;
+        const path = image?.path;
+        if (!isRaf || !id || !path) return;
+        let cancelled = false;
+        let url: string | null = null;
+        rafError = null;
+        // Don't start a full RAW decode for every image during fast keyboard culling.
+        const timer = setTimeout(async () => {
+            try {
+                const payload = await getRafSensorPreview(id);
+                if (cancelled) return;
+                const { width, height, image: blob } = parseRafSensorPreview(payload);
+                url = URL.createObjectURL(blob);
+                rafPreview = { id, path, src: url, width, height };
+                if (loupeViewSize.mode === 'natural') {
+                    applyLoupeNaturalScale(loupeViewSize.scale);
+                }
+            } catch (error) {
+                if (!cancelled) rafError = { id, path, message: String(error) };
+            }
+        }, 120);
+        return () => {
+            cancelled = true;
+            clearTimeout(timer);
+            if (url) URL.revokeObjectURL(url);
+            rafPreview = null;
         };
     });
 
@@ -568,7 +607,7 @@
 
     function currentImageSize() {
         if (!image) return null;
-        return { width: image.image.width, height: image.image.height };
+        return { width: activeRaf?.width ?? image.image.width, height: activeRaf?.height ?? image.image.height };
     }
 
     function applyLoupeNaturalScale(naturalScale: number, resetPan = false) {
@@ -608,6 +647,13 @@
     function handleImageError() {
         const current = image;
         if (!current) return;
+
+        if (activeRaf) {
+            URL.revokeObjectURL(activeRaf.src);
+            rafPreview = null;
+            rafError = { id: current.image.id, path: current.path, message: 'Cannot display the sensor render' };
+            return;
+        }
 
         const currentPath = chooseLoupeImagePathWithPdf(current, isRaw, sourceLoadFailed, isPdf, pdfPages, pdfPageIndex);
         const thumbnailWasShown = !!current.thumbnail_path && currentPath === current.thumbnail_path;
@@ -649,7 +695,7 @@
 
         if (intent.type === 'zoom') {
             e.preventDefault();
-            const imageSize = { width: image.image.width, height: image.image.height };
+            const imageSize = { width: activeRaf?.width ?? image.image.width, height: activeRaf?.height ?? image.image.height };
             const viewport = currentLoupeViewport();
             const rect = (imageFrameEl ?? loupeEl)?.getBoundingClientRect() ?? surfaceRect;
             const next = computeLoupeFocalZoom(
@@ -680,7 +726,7 @@
                     panY: $loupePanY - intent.deltaY,
                 },
                 viewport,
-                { width: image.image.width, height: image.image.height },
+                { width: activeRaf?.width ?? image.image.width, height: activeRaf?.height ?? image.image.height },
             );
             applyLoupeTransform(next);
             resetWheelSwipe();
@@ -738,7 +784,7 @@
         }
 
         const viewport = currentLoupeViewport();
-        const imageSize = { width: image.image.width, height: image.image.height };
+        const imageSize = { width: activeRaf?.width ?? image.image.width, height: activeRaf?.height ?? image.image.height };
         const scale = computeLoupeActualSizeScale(viewport, imageSize);
         loupeViewSize = { mode: 'natural', scale: 1 };
         applyLoupeTransform(clampLoupePan(
@@ -792,7 +838,7 @@
                 panY: panStartY + (e.clientY - dragStartY),
             },
             { width: rect.width, height: rect.height },
-            { width: image.image.width, height: image.image.height },
+            { width: activeRaf?.width ?? image.image.width, height: activeRaf?.height ?? image.image.height },
         );
         applyLoupeTransform(next);
     }
@@ -1209,6 +1255,12 @@
         <span class="dim">{infoDimensions}</span>
         <span class="sep">|</span>
         <span class="fmt">{format}</span>
+        {#if isRaf}
+            <span class="sep">|</span>
+            <span class="source" role="status" title={activeRafError ?? undefined}>
+                {activeRaf ? 'RAW sensor' : activeRafError ? (src ? 'Embedded preview · RAW unavailable' : 'RAW unavailable') : 'Rendering RAW…'}
+            </span>
+        {/if}
         {#if sourceDisplay}
             <span class="sep">|</span>
             <span class="source">{sourceDisplay}</span>

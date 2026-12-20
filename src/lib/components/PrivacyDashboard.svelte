@@ -15,6 +15,7 @@
     let agentLogOpen = $state(true);
     let potentialOpen = $state(false);
     let loading = $state(true);
+    let loadError = $state(false);
 
     // Count of failed-auth attempts surfaced from the agent access log.
     const authFailedCount = $derived(
@@ -80,21 +81,29 @@
         },
     };
 
-    onMount(async () => {
+    async function loadPrivacy(){
+        loading = true;
+        loadError = false;
         try {
             const [status, log, mcp] = await Promise.all([
                 getDataFlowStatus(),
                 getApiAuditLog(20),
                 getMcpAuditLog(30),
             ]);
+            if(!Array.isArray(status)||!Array.isArray(log)||!Array.isArray(mcp)){
+                throw new Error('Privacy data was incomplete');
+            }
             flowStatus = status;
             auditLog = log;
             mcpAudit = mcp;
         } catch (e) {
+            loadError = true;
             console.error('Privacy dashboard load error:', e);
+        } finally {
+            loading = false;
         }
-        loading = false;
-    });
+    }
+    onMount(()=>{void loadPrivacy()});
 
     function formatBytes(bytes: number | null): string {
         if (bytes == null) return '—';
@@ -170,7 +179,10 @@
     <p class="privacy-note">{PROVIDER_TERMS_NOTICE}</p>
 
     {#if loading}
-        <p class="loading">Loading...</p>
+        <p class="loading">Loading privacy activity…</p>
+    {:else if loadError}
+        <p role="status">Couldn’t load privacy activity. Try again to see what Cull has shared.</p>
+        <button onclick={()=>void loadPrivacy()}>Retry</button>
     {:else}
         <div class="flow-section">
             <h4 class="subsection-header">Data Flow Status</h4>

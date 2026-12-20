@@ -13,6 +13,11 @@ impl CullMcp {
             return format!("Error: {}", e);
         }
 
+        // This is a read of the currently visible view, not a Display action.
+        if let Err(error) = crate::require_visible_main_window(&self.app_handle) {
+            return format!("Error: {error}");
+        }
+
         let state = self.app_handle.state::<AppState>();
         let request_id = format!("req_{}", uuid::Uuid::new_v4().simple());
         let snapshot_id = format!("snap_{}", uuid::Uuid::new_v4().simple());
@@ -29,9 +34,6 @@ impl CullMcp {
             "clipboard": params.clipboard.unwrap_or(false),
             "capture_reason": "mcp",
         });
-
-        // A snapshot of a hidden tray window cannot succeed, so reveal it first.
-        crate::reveal_main_window(&self.app_handle);
 
         if let Err(e) = self.app_handle.emit("agent-view-snapshot:request", payload) {
             state.agent_snapshot_requests.lock().remove(&request_id);

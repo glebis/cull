@@ -4,9 +4,11 @@ export function dayKey(date: Date) {
     return [date.getFullYear(), String(date.getMonth()+1).padStart(2,'0'), String(date.getDate()).padStart(2,'0')].join('-');
 }
 
-export function visible(items: TodayItem[], day: string, search: string, generated: boolean) {
+export type MediaScope = 'all' | 'videos' | 'codex-images' | 'generated';
+
+export function visible(items: TodayItem[], day: string, search: string, scope: MediaScope) {
     return items.filter(i => (!day || dayKey(new Date(i.modified)) === day)
-        && (!generated || i.generated)
+        && (scope === 'all' || (scope === 'videos' ? i.video : !i.video && (i.generated || (scope === 'codex-images' && i.codex_project))))
         && [i.title ?? '', i.path].join(' ').toLowerCase().includes(search.trim().toLowerCase()));
 }
 
@@ -17,6 +19,7 @@ const words = [
 ];
 const simple = {
     today:['today','show me everything we generated today','сегодня','покажи всё за сегодня'],
+    playlist:['play all','play all picks','включи все выбранное','включи все выбранное видео'],
     undo:['undo','отмени','отмена'], pause:['pause','пауза'], resume:['play','продолжить'],
     back:['back two seconds','назад на две секунды'], prepare:['prepare share','подготовь к отправке'],
     chat:['open chat','открой чат']
@@ -32,9 +35,9 @@ export function parseAction(raw: string, ids: string[]): Action | null {
     }
     const note=raw.trim().match(/^(?:note|заметка)[,:]?\s+(.+)$/i);
     if(note) return {kind:'note', text:note[1]};
-    const match=line.match(/^(keep|оставь|drop|убери|open|открой|play|включи|first|сначала|put)\s+(.+)$/);
+    const match=line.match(/^(keep|оставь|drop|убери|open|select|открой|выдели|play|включи|first|сначала|put)\s+(.+)$/);
     if(!match) return null;
-    const kinds = {keep:'keep',оставь:'keep',drop:'drop',убери:'drop',open:'open',открой:'open',
+    const kinds = {keep:'keep',оставь:'keep',drop:'drop',убери:'drop',open:'open',select:'open',открой:'open',выдели:'open',
         play:'play',включи:'play',first:'first',сначала:'first',put:'first'} as const;
     const kind = kinds[match[1] as keyof typeof kinds];
     if(match[1]==='put' && !match[2].endsWith(' first')) return null;

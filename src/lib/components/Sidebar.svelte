@@ -256,12 +256,6 @@
         }
     }
 
-    // A running monitor forces the section open — a background capture that the
-    // user cannot see the state of is worse than the space it costs.
-    let clipboardCollapsed = $derived(
-        isSectionCollapsed($sidebarSectionsCollapsed, 'clipboard') && !clipboardStatus?.running
-    );
-
     // The RECENT rail: rows re-resolve their names from the live lists at
     // render (renames follow automatically), and dead targets are pruned when
     // browse counts refresh.
@@ -984,23 +978,6 @@
         }
     }
 
-    // The footer chip opens quick controls; "Details" reveals the full
-    // section (which stays the place for folder/publish management).
-    function revealClipboardSection() {
-        sidebarSectionsCollapsed.update(set => {
-            const next = new Set(set);
-            next.delete('clipboard');
-            return next;
-        });
-        clipboardPopoverOpen = false;
-        queueMicrotask(() => {
-            const reduce = typeof window !== 'undefined'
-                && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-            document.querySelector('.clipboard-monitor')
-                ?.scrollIntoView({ block: 'nearest', behavior: reduce ? 'auto' : 'smooth' });
-        });
-    }
-
     $effect(() => {
         if (!clipboardPopoverOpen) return;
         const onPointerDown = (e: PointerEvent) => {
@@ -1405,7 +1382,7 @@
     {#if $activeSession}
         <div class="section">
             <div class="section-header">
-                <span>CANVASES</span>
+                <span>Canvases</span>
                 <button class="section-action" onclick={async () => {
                     if ($activeSession) {
                         const canvas = await createCanvas($activeSession.id, 'New Canvas', 'manual');
@@ -1461,7 +1438,7 @@
 
     {#if matchingCanvases.length > 0}
     <div class="section">
-        <div class="section-header">CANVASES</div>
+        <div class="section-header">Canvases</div>
         {#each matchingCanvases as canvas (canvas.id)}
             <button
                 class="section-item"
@@ -1477,7 +1454,7 @@
 
     {#if recentScopeRows.length > 0}
     <div class="section recent-rail">
-        <div class="section-header">RECENT</div>
+        <div class="section-header">Recent</div>
         {#each recentScopeRows as scopeRow (scopeRow.kind + ':' + scopeRow.id)}
             <button
                 class="section-item recent-scope"
@@ -1500,7 +1477,7 @@
     {/if}
 
     <div class="section">
-        <div class="section-header">LIBRARY</div>
+        <div class="section-header">Library</div>
         <button
             class="section-item"
             class:active={allImagesActive}
@@ -1610,14 +1587,10 @@
 
     <div class="section">
         <div class="section-header">
-            COLLECTIONS
+            Collections
             <button class="new-collection-btn" onclick={handleNewCollection} title="New Collection" aria-label="New collection">+</button>
         </div>
-        {#if $collections.length === 0}
-            <div class="section-empty">No collections yet — the + above creates one.</div>
-        {:else if displayCollections.length === 0}
-            <div class="section-empty">All collections are empty — hidden while "Hide empty" is on.</div>
-        {:else}
+        {#if displayCollections.length > 0}
             {#each displayCollections as [id, name, count]}
                 {@const pinned = $pinnedCollections.includes(id)}
                 <div
@@ -1663,7 +1636,7 @@
         {/if}
     </div>
 
-    {#if $smartCollections.length > 0}
+    {#if visibleSmartCollections.length > 0}
     {@const smartCollapsed = isSectionCollapsed($sidebarSectionsCollapsed, 'smart')}
     <div class="section">
         <button
@@ -1687,19 +1660,14 @@
                     <span class="count">{formatSidebarCount(sc.image_count)}</span>
                 </button>
             {/each}
-            {#if visibleSmartCollections.length === 0}
-                <!-- imageview-1i2k.9: teach the next action instead of
-                     vanishing — empty built-ins hide, the section stays. -->
-                <div class="section-empty">No smart collections match yet — apply a grid filter, then Save Collection in the search bar.</div>
-            {/if}
         {/if}
     </div>
     {/if}
 
-    <div class="section">
-        <div class="section-header">FILTERS</div>
+    <details class="section quiet-filters">
+        <summary>Filters{($minSizeFilter > 0 || $showMissing || $activeDetectedClass)?' · active':''}</summary>
         <div class="filter-row">
-            <span class="filter-label">Min size</span>
+            <span class="filter-label">Minimum image size</span>
             <div class="filter-presets">
                 {#each SIZE_PRESETS as preset}
                     <button
@@ -1719,7 +1687,7 @@
             Hide empty folders &amp; collections
         </label>
         {#if visibleDetectedClasses.length > 0}
-            <div class="detected-header">DETECTED OBJECTS</div>
+            <div class="detected-header">Detected objects</div>
             {#each visibleDetectedClasses as [cls, count]}
                 <button
                     class="section-item detected-class"
@@ -1732,103 +1700,9 @@
                 </button>
             {/each}
         {/if}
-    </div>
+    </details>
 
-    <div class="section clipboard-monitor">
-        <button
-            class="folders-toggle"
-            onclick={() => toggleSection('clipboard')}
-            aria-expanded={!clipboardCollapsed}
-        >
-            <span class="toggle-arrow">{clipboardCollapsed ? '▸' : '▾'}</span>
-            <span class="folders-toggle-label">Clipboard Monitor</span>
-            {#if clipboardStatus?.running}
-                <span class="count running-dot" title="Monitor running" role="img" aria-label="Monitor running"></span>
-            {/if}
-        </button>
-        {#if !clipboardCollapsed}
-        {#if clipboardStatus}
-            <div class="clipboard-status" class:running={clipboardStatus.running}>
-                <div class="clipboard-status-row">
-                    <span class="clipboard-status-dot" aria-hidden="true"></span>
-                    <span class="clipboard-status-label">
-                        {clipboardStatus.running ? 'Running' : 'Stopped'}
-                    </span>
-                    <span class="clipboard-status-count">
-                        {clipboardStatus.captured_count} captured
-                    </span>
-                </div>
-                <div class="clipboard-status-row muted">
-                    <span class="clipboard-status-folder" title={clipboardStatus.capture_dir}>
-                        {clipboardStatus.capture_dir.split('/').pop() || clipboardStatus.capture_dir}
-                    </span>
-                    {#if clipboardStatus.collection_name}
-                        <span class="clipboard-status-sep">·</span>
-                        <span class="clipboard-status-collection" title={clipboardStatus.collection_name}>
-                            {clipboardStatus.collection_name}
-                        </span>
-                    {/if}
-                </div>
-                {#if clipboardStatus.access_status !== 'supported'}
-                    <div class="clipboard-status-warning" title={clipboardStatus.access_status}>
-                        Access: {clipboardStatus.access_status}
-                    </div>
-                {/if}
-            </div>
-        {/if}
-        <button
-            class="section-item clipboard-primary"
-            class:active={clipboardStatus?.running}
-            onclick={handleToggleClipboardMonitor}
-            disabled={clipboardMoving || clipboardPublishing}
-            aria-pressed={clipboardStatus?.running ?? false}
-        >
-            <span class="icon">{clipboardStatus?.running ? '■' : '▶'}</span>
-            {clipboardStatus?.running ? 'Stop Monitor' : 'Monitor Clipboard'}
-        </button>
-        <label class="clipboard-option">
-            <input
-                type="checkbox"
-                checked={clipboardStatus?.capture_existing_on_start ?? false}
-                onchange={handleClipboardCaptureExistingChange}
-                disabled={clipboardMoving || clipboardPublishing}
-            />
-            <span>Capture current image on start</span>
-        </label>
-        {#if clipboardStatus}
-            <div class="section-actions">
-                <button
-                    class="section-item compact"
-                    onclick={handleMoveClipboardCaptureFolder}
-                    disabled={clipboardMoving}
-                >
-                    <span class="icon">↔</span>
-                    {clipboardMoving ? 'Moving...' : 'Move Folder'}
-                </button>
-                <button
-                    class="section-item compact"
-                    onclick={handlePublishClipboardCollection}
-                    disabled={!clipboardStatus.collection_id || clipboardPublishing}
-                >
-                    <span class="icon">↗</span>
-                    {clipboardPublishing ? 'Publishing...' : 'Publish'}
-                </button>
-            </div>
-            {#if clipboardPublishResult}
-                <button
-                    class="publish-url"
-                    onclick={copyPublishUrl}
-                    title={`Copy link: ${clipboardPublishResult.url}`}
-                >
-                    <span class="publish-url-host">
-                        {publishHost(clipboardPublishResult.url)}
-                    </span>
-                    <span class="publish-url-copy" aria-hidden="true">⧉</span>
-                </button>
-            {/if}
-        {/if}
-        {/if}
-    </div>
+
     </div>
 
     {#if collectionPreview}
@@ -1921,28 +1795,95 @@
         {/if}
         {#if clipboardPopoverOpen}
             <div
-                class="clipboard-popover"
+                class="clipboard-popover cull-surface-enter"
                 role="dialog"
                 aria-label="Clipboard monitor"
                 tabindex="-1"
                 onkeydown={(e: KeyboardEvent) => { if (e.key === 'Escape') { e.stopPropagation(); clipboardPopoverOpen = false; } }}
             >
-                <div class="clipboard-popover-status">
-                    <span class="chip-dot" class:live={clipboardStatus?.running}></span>
-                    {clipboardStatus?.running ? 'Monitor running' : 'Monitor off'}
+        {#if clipboardStatus}
+            <div class="clipboard-status" class:running={clipboardStatus.running}>
+                <div class="clipboard-status-row">
+                    <span class="clipboard-status-dot" aria-hidden="true"></span>
+                    <span class="clipboard-status-label">
+                        {clipboardStatus.running ? 'Capturing' : 'Not capturing'}
+                    </span>
+                    <span class="clipboard-status-count">
+                        {clipboardStatus.captured_count} captured
+                    </span>
                 </div>
-                {#if clipboardStatus?.collection_name}
-                    <div class="section-meta">Collection: {clipboardStatus.collection_name} · {clipboardStatus.captured_count}</div>
+                <div class="clipboard-status-row muted">
+                    <span class="clipboard-status-folder" title={clipboardStatus.capture_dir}>
+                        {clipboardStatus.capture_dir.split('/').pop() || clipboardStatus.capture_dir}
+                    </span>
+                    {#if clipboardStatus.collection_name}
+                        <span class="clipboard-status-sep">·</span>
+                        <span class="clipboard-status-collection" title={clipboardStatus.collection_name}>
+                            {clipboardStatus.collection_name}
+                        </span>
+                    {/if}
+                </div>
+                {#if clipboardStatus.access_status !== 'supported'}
+                    <div class="clipboard-status-warning" title={clipboardStatus.access_status}>
+                        Access: {clipboardStatus.access_status}
+                    </div>
                 {/if}
+            </div>
+        {/if}
+        <button
+            class="section-item clipboard-primary"
+            class:active={clipboardStatus?.running}
+            onclick={handleToggleClipboardMonitor}
+            disabled={clipboardMoving || clipboardPublishing}
+            aria-pressed={clipboardStatus?.running ?? false}
+        >
+            <span class="icon">{clipboardStatus?.running ? '■' : '▶'}</span>
+            {clipboardStatus?.running ? 'Stop capture' : 'Start capture'}
+        </button>
+                <details class="clipboard-options">
+                    <summary>Capture settings</summary>
+        <label class="clipboard-option">
+            <input
+                type="checkbox"
+                checked={clipboardStatus?.capture_existing_on_start ?? false}
+                onchange={handleClipboardCaptureExistingChange}
+                disabled={clipboardMoving || clipboardPublishing}
+            />
+            <span>Capture current image on start</span>
+        </label>
+        {#if clipboardStatus}
+            <div class="section-actions">
                 <button
                     class="section-item compact"
-                    onclick={handleToggleClipboardMonitor}
-                    disabled={clipboardMoving || clipboardPublishing}
-                    aria-pressed={clipboardStatus?.running ?? false}
+                    onclick={handleMoveClipboardCaptureFolder}
+                    disabled={clipboardMoving}
                 >
-                    {clipboardStatus?.running ? 'Stop Monitor' : 'Monitor Clipboard'}
+
+                    {clipboardMoving ? 'Moving...' : 'Move Folder'}
                 </button>
-                <button class="section-item compact" onclick={revealClipboardSection}>Details</button>
+                <button
+                    class="section-item compact"
+                    onclick={handlePublishClipboardCollection}
+                    disabled={!clipboardStatus.collection_id || clipboardPublishing}
+                >
+
+                    {clipboardPublishing ? 'Publishing...' : 'Publish'}
+                </button>
+            </div>
+            {#if clipboardPublishResult}
+                <button
+                    class="publish-url"
+                    onclick={copyPublishUrl}
+                    title={`Copy link: ${clipboardPublishResult.url}`}
+                >
+                    <span class="publish-url-host">
+                        {publishHost(clipboardPublishResult.url)}
+                    </span>
+                    <span class="publish-url-copy" aria-hidden="true">⧉</span>
+                </button>
+            {/if}
+        {/if}
+                </details>
             </div>
         {/if}
         <button
@@ -1953,7 +1894,7 @@
             title="Clipboard monitor"
         >
             <span class="chip-dot" aria-hidden="true"></span>
-            Clipboard
+            {clipboardStatus?.running ? `Clipboard · ${clipboardStatus.captured_count} captured` : 'Clipboard'}
         </button>
         <button
             class="import-btn"
@@ -1989,6 +1930,9 @@
 {/if}
 
 <style>
+    .quiet-filters summary,.clipboard-options summary {cursor:pointer;color:var(--text);padding:6px 0}
+    .quiet-filters[open] summary {margin-bottom:6px}
+    .clipboard-options {margin-top:6px}
     .sidebar {
         width: 220px;
         background: var(--surface);
@@ -2063,14 +2007,6 @@
         grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
         gap: 4px;
         padding-top: 4px;
-    }
-    .section-meta {
-        color: var(--text-secondary);
-        font-size: 10px;
-        overflow: hidden;
-        padding: 2px 8px;
-        text-overflow: ellipsis;
-        white-space: nowrap;
     }
     .clipboard-status {
         background: var(--surface);
@@ -2251,13 +2187,6 @@
     }
     /* imageview-1i2k.4: CSS-drawn dot, same geometric family as the pin —
        no text-glyph dialects. */
-    .running-dot {
-        align-self: center;
-        background: var(--green);
-        border-radius: 50%;
-        height: 6px;
-        width: 6px;
-    }
     .folder-row {
         display: flex;
         align-items: center;
@@ -2309,7 +2238,6 @@
         font-weight: 600;
         letter-spacing: 0.05em;
         text-align: left;
-        text-transform: uppercase;
     }
     .folder-label {
         min-width: 0;
@@ -2477,8 +2405,7 @@
         height: 6px;
         width: 6px;
     }
-    .clipboard-chip.running .chip-dot,
-    .chip-dot.live {
+    .clipboard-chip.running .chip-dot {
         background: var(--green);
     }
     .clipboard-popover {
@@ -2495,13 +2422,6 @@
         position: absolute;
         right: var(--spacing);
         z-index: var(--z-panel);
-    }
-    .clipboard-popover-status {
-        align-items: center;
-        color: var(--text);
-        display: flex;
-        font-size: 11px;
-        gap: 6px;
     }
     .import-result {
         font-size: 10px;

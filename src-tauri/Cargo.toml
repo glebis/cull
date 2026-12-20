@@ -18,6 +18,13 @@ codegen-units = 1
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
+# Keep sensor decoding and display encoding practical in local debug builds.
+[profile.dev.package.image]
+opt-level = 3
+
+[profile.dev.package.rsraw-sys]
+opt-level = 3
+
 [lib]
 # The `_lib` suffix may seem redundant but it is necessary
 # to make the lib name unique and wouldn't conflict with the bin name.
@@ -51,7 +58,7 @@ ndarray = "0.17"
 reqwest = { version = "0.13", features = ["stream", "json"] }
 futures-util = "0.3"
 base64 = "0.23"
-tokio = { version = "1", features = ["time", "net", "io-util", "io-std", "rt", "rt-multi-thread", "macros", "process"] }
+tokio = { version = "1", features = ["time", "net", "io-util", "io-std", "rt", "rt-multi-thread", "macros", "process", "sync"] }
 tauri-plugin-single-instance = "2"
 tauri-plugin-updater = "2"
 tauri-plugin-process = "2"
