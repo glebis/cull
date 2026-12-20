@@ -878,6 +878,7 @@ const MOCK_HANDLERS: Record<string, (...args: any[]) => any> = {
   },
   today_download: (_: any, args: {id:string;request:boolean}) => {
     const w=window as any;
+    if(!new URLSearchParams(location.search).has('todayCloud') || !['b','red'].includes(args.id) || w.__CULL_CLOUD_READY__) return 'ready';
     if(args.request){
       w.__CULL_CLOUD_REQUESTS__=(w.__CULL_CLOUD_REQUESTS__??0)+1;
       if(new URLSearchParams(location.search).has('changedFile')) throw new Error('File changed. Refresh Today and select it again.');

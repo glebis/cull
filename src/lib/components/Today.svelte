@@ -43,7 +43,7 @@
     let fromPicks=$state(false);
     let cloudJob=$state<{id:string;polling:boolean;message:string}>();
     let cloudGeneration=0;
-    let sharePending=$state(false), shareIssue=$state('');
+    let sharePending=$state(false), shareIssue=$state(''), shareProgress=$state('');
     let request=0;
     let scanJob:Promise<void>|undefined;
     let openGeneration=0;
@@ -213,26 +213,39 @@
             if(token===request)previewPending=false;
         }
     }
+    async function ensureLocal(id:string,start:boolean,current:()=>boolean,waiting:()=>void){
+        const deadline=Date.now()+90_000;
+        // The native command rechecks the file and only requests missing originals.
+        let state=await todayDownload(id,start);
+        if(!current())return false;
+        const requested=state==='waiting';
+        if(requested)waiting();
+        while(state==='waiting' && Date.now()<deadline){
+            await new Promise<void>(resolve=>setTimeout(resolve,1500));
+            if(!current())return false;
+            state=await todayDownload(id,false);
+            if(!current())return false;
+        }
+        if(state!=='ready')return false;
+        const item=index.get(id);
+        if(requested||item?.cloud){
+            if(item)item.cloud=false;
+            refreshPoster(id);
+        }
+        return true;
+    }
     async function downloadFile(id:string, start=true) {
         if(cloudJob?.polling)return;
         const token=++cloudGeneration;
         cloudJob={id,polling:true,message:start?'Requesting download…':'Checking iCloud…'};
         const stillHere=()=>dialog.open && token===cloudGeneration;
-        const deadline=Date.now()+90_000;
         try{
-            let state=await todayDownload(id,start);
-            if(!stillHere())return;
-            while(state==='waiting' && Date.now()<deadline){
+            const ready=await ensureLocal(id,start,stillHere,()=>{
                 cloudJob={id,polling:true,message:'Waiting for iCloud…'};
-                await new Promise<void>(resolve=>setTimeout(resolve,1500));
-                if(!stillHere())return;
-                state=await todayDownload(id,false);
-                if(!stillHere())return;
-            }
-            if(state==='ready'){
+            });
+            if(!stillHere())return;
+            if(ready){
                 cloudJob=undefined;
-                const item=index.get(id);if(item)item.cloud=false;
-                refreshPoster(id);
                 if(active===id && showPreview)await inspect(id,false,fromPicks);
                 else status='The downloaded file is ready to preview.';
             }else{
@@ -419,17 +432,28 @@
             return;
         }
         sharePending=true;
-        const ids=[...picks], set=name;
-        const sameCollection=()=>dialog.open&&set===name&&JSON.stringify(ids)===JSON.stringify(picks);
+        const ids=[...picks], set=name, generation=openGeneration;
+        const sameCollection=()=>dialog.open&&generation===openGeneration&&set===name&&JSON.stringify(ids)===JSON.stringify(picks);
+        let file='';
         try{
+            if(ids.length>100)throw new Error('Select up to 100 files.');
+            for(const [n,id] of ids.entries()){
+                if(!sameCollection())return;
+                file=base(index.get(id)?.path??'')||('Pick '+(n+1));
+                shareProgress='Checking files…';
+                const ready=await ensureLocal(id,true,sameCollection,()=>{
+                    shareProgress=`Downloading ${file} from iCloud (${n+1}/${ids.length})…`;
+                });
+                if(!sameCollection())return;
+                if(!ready)throw new Error('Still waiting for iCloud. Try again when the download finishes.');
+            }
+            file='';
+            shareProgress='Creating review copies…';
             const result=await todayPrepare(ids);
             if(sameCollection()){draft=result;player?.pause()}
         }catch(e){
             if(sameCollection()){
-                const message=String(e);
-                shareIssue=message.includes('File is in the cloud')
-                    ? 'A pick is in iCloud. Open it from Picks and download it, then try again.'
-                    : message;
+                shareIssue=file ? file+' — '+String(e) : String(e);
             }
         }finally{sharePending=false}
 
@@ -801,17 +825,15 @@
             {/each}
         </section>
         {:else if picksOpen}
-        <section class="inspector cull-surface-enter" aria-label="Picks and sharing">
-            <h3>Picks · {picks.length}</h3>
-            {#if !picks.length}<p>Use Keep on a file to add it here.</p>{/if}
-            <select aria-label="Active collection" value={name} onchange={e=>selectSet(e.currentTarget.value)}>
+        <section class="inspector picks-panel" aria-label="Picks and sharing">
+            <div class="picks-header">
+            <select disabled={sharePending} aria-label="Active collection" value={name} onchange={e=>selectSet(e.currentTarget.value)}>
                 {#each Object.keys(sets) as set}<option>{set}</option>{/each}
             </select>
-            <details>
-                <summary>New collection</summary>
-                <input aria-label="Collection name" placeholder="Collection name" bind:value={newName}/>
-                <button disabled={!newName.trim()} onclick={()=>selectSet(newName.trim())}>Create</button>
-            </details>
+            <span>{picks.length} {picks.length===1?'file':'files'}</span>
+            </div>
+            <div class="picks-list">
+            {#if !picks.length}<p>Use Keep on a file to add it here.</p>{/if}
             {#each picks as id,n (id)}
                 {@const item=index.get(id)}
                 <div class="pick-row">
@@ -827,26 +849,47 @@
                 </div>
             {/each}
             {#if pickedVideos.length}<button class="play-picks" type="button" disabled={busy||playlistPending} onclick={()=>void playPickedVideos()}>▶ Play all videos · {pickedVideos.length}</button>{/if}
-            {#if picks.length}<button class="share" disabled={busy} onclick={()=>run(prepare)}>{sharePending?'Preparing review copies…':'Prepare share'}</button>{/if}
-            {#if shareIssue}<p role="alert">{shareIssue}</p>
-            {:else if sharePending}<p role="status">Creating review copies. Videos can take a moment.</p>
-            {:else if missingPicks && historyLoaded}<p>{missingPicks} {missingPicks===1?'pick is':'picks are'} unavailable.</p>{/if}
-            {#if draft}<p>Review the copies before sharing. Videos are muted. Notes and chat links stay here.</p>{/if}
+            <details>
+                <summary>New collection</summary>
+                <input aria-label="Collection name" placeholder="Collection name" bind:value={newName}/>
+                <button disabled={!newName.trim()} onclick={()=>selectSet(newName.trim())}>Create</button>
+            </details>
+            {#if history.length}
+                <details>
+                    <summary>Share history</summary>
+                    {#each history as h}
+                        <p>{h.at} · {h.set} · Picker opened <button onclick={()=>run(()=>revealItemInDir(h.path))}>Show copies</button></p>
+                    {/each}
+                </details>
+            {/if}
             {#if draft}
-                {#each draft.paths as path}
-                    <p>{base(path)}</p>
-                    {#if path.endsWith('.mp4')}<video controls muted src={url(path)} aria-label={base(path)}></video>
-                    {:else}<img src={url(path)} alt={base(path)}/>{/if}
-                {/each}
-                <button disabled={busy} onclick={()=>run(async()=>{
+                <details>
+                    <summary>Preview copies</summary>
+                    <p>Notes and chat links stay private.</p>
+                    {#each draft.paths as path}
+                        {#if path.endsWith('.mp4')}<video controls preload="metadata" src={url(path)} aria-label={base(path)}></video>
+                        {:else}<img src={url(path)} alt={base(path)}/>{/if}
+                    {/each}
+                </details>
+            {/if}
+            </div>
+            {#if picks.length}
+            <footer class="share-actions">
+                {#if shareIssue}<p role="alert">{shareIssue}</p>
+                {:else if sharePending}<p role="status">{shareProgress}</p>
+                {:else if missingPicks && historyLoaded}<p>{missingPicks} {missingPicks===1?'pick is':'picks are'} unavailable.</p>
+                {:else if draft}<p>{#if pickedVideos.length}{pickedVideos.length} {pickedVideos.length===1?'video':'videos'} · Audio kept when available{/if}{#if picks.length>pickedVideos.length}{pickedVideos.length?' · ':''}{picks.length-pickedVideos.length} {picks.length-pickedVideos.length===1?'image':'images'}{/if}</p>{/if}
+                {#if !draft}
+                    <button class="share" disabled={busy||cloudJob?.polling} onclick={()=>run(prepare)}>{sharePending?'Preparing…':'Prepare share'}</button>
+                {:else}
+                <button class="share" disabled={busy} onclick={()=>run(async()=>{
                     const copy=draft!, set=name;
                     await todayShare(copy.key);
                     history=[{set,at:new Date().toLocaleString('en-GB'),path:copy.paths[0]},...history];save();
                 })}>Open share sheet · {draft.paths.length}</button>
+                {/if}
+            </footer>
             {/if}
-            {#each history as h}
-                <p>{h.at} · {h.set} · Picker opened <button onclick={()=>run(()=>revealItemInDir(h.path))}>Show copies</button></p>
-            {/each}
         </section>
         {/if}
         {/if}
@@ -905,13 +948,11 @@
     .pick-row {display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;gap:2px;margin:4px 0}
     .pick-open {display:grid;grid-template-columns:52px minmax(0,1fr) auto;align-items:center;gap:7px;min-width:0;text-align:left;padding:4px 2px}
     .pick-name {min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-    .pick-poster,.pick-missing {height:35px;margin:0;padding:0;overflow:hidden}
-    .pick-poster img {height:35px;object-fit:cover}
     .pick-poster span,.pick-missing {font-size:9px;text-align:center;line-height:1.15}
-    .pick-missing {display:grid;place-items:center}
+    .pick-missing {display:grid;place-items:center;height:40px}
     .end {margin-left:auto}
     .icon {display:grid;place-items:center;width:34px;height:34px;padding:0}
-    .icon:where([type=submit]),.share {background:var(--surface);color:var(--blue)}
+    .icon:where([type=submit]) {background:var(--surface);color:var(--blue)}
     button,input,select {background:transparent;color:var(--text);border:0;border-radius:var(--radius);font:inherit;padding:6px 8px;max-width:100%}
     button,select,summary {cursor:pointer}
     button:hover:not(:disabled),select:hover:not(:disabled) {background:color-mix(in srgb,var(--text) 10%,var(--surface))}
@@ -971,7 +1012,19 @@
     .related-link svg {margin-top:3px;color:var(--text-secondary)}
     .related-link:hover:not(:disabled),.related-link:focus-visible {background:color-mix(in srgb,var(--text) 7%,var(--surface))}
     .related-link:focus-visible {outline-offset:-2px}
-    .share {margin-top:12px}
+    .picks-panel {display:flex;flex-direction:column;min-height:0;gap:12px}
+    .picks-header {display:flex;align-items:center;justify-content:space-between;gap:8px}
+    .picks-header select {min-width:0;font-weight:600;padding-inline:0}
+    .picks-header span {white-space:nowrap;color:var(--text-caption)}
+    .picks-list {overflow:auto;min-height:0;flex:1}
+    .picks-list details {padding:8px 0}
+    .picks-list details img,.picks-list details video {margin-top:8px}
+    .poster.pick-poster {height:40px;padding:0;margin:0;background:var(--bg)}
+    .poster.pick-poster img {height:40px;object-fit:contain}
+    .share-actions {border-top:1px solid var(--border);padding-top:12px}
+    .share-actions p {margin:0 0 8px;overflow-wrap:anywhere}
+    .share-actions .share {width:100%;padding:9px;background:var(--blue);color:var(--bg);font-weight:600}
+    .share-actions .share:hover:not(:disabled) {background:color-mix(in srgb,var(--blue) 85%,var(--text))}
     .file-line {display:flex;align-items:baseline;gap:6px;justify-content:space-between}
     .filename {color:var(--text);font-weight:600}
     .viewing {color:var(--text);font-size:11px;flex-shrink:0}

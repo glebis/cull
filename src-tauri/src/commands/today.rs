@@ -361,6 +361,7 @@ fn system_poster(path: &Path, to: &Path) -> Option<()> {
         .ok()
 }
 
+#[cfg(test)]
 fn preview(data: &Path, item: &Item, poster: bool) -> Result<PathBuf, String> {
     preview_for_playback(data, item, poster, false)
 }
@@ -652,7 +653,8 @@ pub async fn today_prepare(
         let result = (|| {
             let mut paths = vec![];
             for (n, item) in items.iter().enumerate() {
-                let source = preview(&data, item, false)?;
+                // Use the audio-capable playback cache, never a muted inspector clip.
+                let source = preview_for_playback(&data, item, false, item.video)?;
                 let bytes = fs::metadata(&source).map_err(|e| e.to_string())?.len();
                 policy::require_disk_space(&dir, bytes)?;
                 let dest = dir.join(format!(
@@ -693,6 +695,26 @@ pub async fn today_share(
         .get(&key)
         .cloned()
         .ok_or("Prepare a new review")?;
+    // Validate the representation with AppKit, but hand the picker file URLs
+    // for every item. Mixing providers and URLs omits movies from its summary.
+    #[cfg(target_os = "macos")]
+    for path in paths
+        .iter()
+        .filter(|p| p.extension().is_some_and(|e| e == "mp4"))
+    {
+        use objc2::AllocAnyThread;
+        use objc2_foundation::{NSItemProvider, NSString, NSURL};
+        let url = NSURL::from_file_path(path).ok_or("Invalid video path.")?;
+        // SAFETY: url is a non-null file URL for a locally generated copy.
+        let provider =
+            unsafe { NSItemProvider::initWithContentsOfURL(NSItemProvider::alloc(), Some(&url)) }
+                .ok_or("Could not prepare the video for sharing.")?;
+        if !provider.hasItemConformingToTypeIdentifier(&NSString::from_str("public.movie")) {
+            return Err(
+                "macOS couldn't identify the shared video. Prepare the share again.".into(),
+            );
+        }
+    }
     super::files::share_paths(app, window.label().to_string(), paths)
 }
 

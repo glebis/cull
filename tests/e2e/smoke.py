@@ -2360,9 +2360,26 @@ def test_today_picks_previews_share_feedback(page: Page) -> None:
     dialog.get_by_role("button",name="Picks 1").click()
     picks.get_by_role("button",name="Prepare share").click()
     expect(picks.get_by_role("status")).to_contain_text("Creating review copies")
-    expect(picks.get_by_role("alert")).to_contain_text("A pick is in iCloud.")
+    expect(picks.get_by_role("alert")).to_contain_text("File is in the cloud.")
     expect(picks.get_by_role("button",name="Open share sheet",exact=False)).to_have_count(0)
 
+
+
+    page.goto(URL+"?todayCloud=1")
+    page.evaluate("localStorage.removeItem('cull.today.v1')")
+    page.get_by_role("button",name="Today Media review").click()
+    for n in (1,2):
+        dialog.get_by_role("button", name=f"Keep {n}",exact=True).click()
+    dialog.get_by_role("button",name="Picks 2").click()
+    assert page.evaluate("window.__CULL_CLOUD_REQUESTS__ || 0") == 0
+    picks.get_by_role("button",name="Prepare share").click()
+    expect(picks.get_by_role("status")).to_contain_text("Downloading b.png")
+    share = picks.get_by_role("button", name="Open share sheet · 2")
+    expect(share).to_be_in_viewport()
+    assert page.evaluate("window.__CULL_CLOUD_REQUESTS__") == 1
+    assert picks.locator(".pick-row").first.bounding_box()["height"] < 65
+    expect(picks.get_by_text("Preview copies")).to_be_visible()
+    page.keyboard.press("Escape")
 
 
 def test_today_fullscreen_navigation(page: Page) -> None:
