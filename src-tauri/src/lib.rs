@@ -415,6 +415,7 @@ pub fn run() {
             // Persist job lifecycle rows so interrupted jobs are reported as
             // failed on the next start.
             let jobs = crate::services::jobs::JobRegistry::with_db(db.clone());
+            app.manage(commands::today::Review::default());
             app.manage(AppState {
                 db,
                 app_data_dir,
@@ -848,6 +849,12 @@ pub fn run() {
             commands::files::rename_folder,
             commands::files::create_subfolder,
             commands::files::share_images,
+            commands::today::today_folder,
+            commands::today::today_scan,
+            commands::today::today_chat,
+            commands::today::today_preview,
+            commands::today::today_prepare,
+            commands::today::today_share,
             commands::files::open_images_with_application,
             commands::files::resolve_image_original_path,
             commands::files::list_open_with_applications,

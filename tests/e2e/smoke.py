@@ -1988,6 +1988,26 @@ def test_selection_archive_restore(page: Page) -> None:
     expect_focused_state(page, ", Shortlisted,")
 
 
+def test_today(page: Page) -> None:
+    page.goto(URL)
+    page.get_by_role("button", name="Today Media review").click(timeout=10000)
+    dialog = page.get_by_role("dialog", name="Today media review")
+    expect(dialog.get_by_role("button", name="Open chat for 1 Test a")).to_be_visible()
+    command = dialog.get_by_label("Media command")
+    for action in ["Keep 1 and 2", "Put 2 first"]:
+        command.fill(action)
+        command.press("Enter")
+    expect(dialog.get_by_text("1. b.png", exact=True)).to_be_visible()
+    dialog.get_by_role("button", name="Undo").click()
+    expect(dialog.get_by_text("1. a.png", exact=True)).to_be_visible()
+    dialog.get_by_role("button", name="Prepare share").click()
+    expect(dialog.get_by_text("Open share sheet · 2")).to_be_visible()
+    dialog.get_by_role("button", name="Remove pick 1").click()
+    expect(dialog.get_by_text("Open share sheet · 2")).to_have_count(0)
+    page.keyboard.press("Escape")
+    expect(dialog).not_to_be_visible()
+
+
 def main() -> int:
     SHOTS.mkdir(parents=True, exist_ok=True)
     with sync_playwright() as p:
@@ -2013,6 +2033,7 @@ def main() -> int:
         page.on("pageerror", lambda error: page_errors.append(getattr(error, "stack", None) or str(error)))
 
         smoke = Smoke(page, page_errors, only=os.environ.get("CULL_E2E_ONLY", ""))
+        smoke.step("Today media review", lambda: test_today(page))
         smoke.step("S01 view switching", lambda: test_view_switching(page))
         smoke.step("S01c compare layout bounded by status bar", lambda: test_compare_statusbar_does_not_resize_layout(page))
         smoke.step("S01d compare Shift+. image-only mode", lambda: test_compare_shift_period_cycles_to_image_only(page))

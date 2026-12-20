@@ -436,6 +436,7 @@
 
     function handleWindowKeydown(event: KeyboardEvent) {
         if (previewDisplayWindow) return;
+        if (document.querySelector("dialog[data-today][open]")) return;
         handleKeydown(event);
     }
 

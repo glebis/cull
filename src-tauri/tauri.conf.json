@@ -27,6 +27,7 @@
         "script-src": "'self' blob:",
         "connect-src": "'self' ipc: http://ipc.localhost",
         "font-src": "'self' data:",
+        "media-src": "'self' asset: http://asset.localhost",
         "img-src": "'self' asset: http://asset.localhost blob: data:",
         "object-src": "'none'",
         "base-uri": "'none'",

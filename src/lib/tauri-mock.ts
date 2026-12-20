@@ -851,6 +851,13 @@ const MOCK_HANDLERS: Record<string, (...args: any[]) => any> = {
     const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360"><rect width="640" height="360" fill="#0c0c12"/><text x="320" y="180" text-anchor="middle" fill="#e0e0e0">${args.imageId}</text></svg>`;
     return { bytes: Array.from(new TextEncoder().encode(svg)), mime_type: 'image/svg+xml' };
   },
+  today_scan: () => ({folders:[],skipped:0,items:['a','b'].map(id=>({
+    id,path:'/mock/'+id+'.png',modified:Date.now(),video:false,generated:true,thread:id,title:'Test '+id
+  }))}),
+  today_chat: () => undefined,
+  today_preview: () => '/mock/thumb.jpg',
+  today_prepare: () => ({key:'test',paths:['/mock/001.jpg','/mock/002.jpg']}),
+  today_share: () => undefined,
   stop_dictation: () => undefined,
 
   // Selection Mode (browser-only stand-in for the native selection commands;

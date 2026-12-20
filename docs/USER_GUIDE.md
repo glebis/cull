@@ -239,3 +239,19 @@ By default, Cull is local-first:
 - The MCP HTTP server is disabled unless explicitly enabled.
 
 See [Privacy & Data Flow](PRIVACY.md) for provider-specific details.
+
+## Today media review
+
+Choose **Today** in the sidebar. While open, this view checks local Codex generated images, Documents/Codex and folders you add every 30 seconds. Use **Sources** to manage extra folders. The date comes from file modification time in your local timezone. The scan covers JPEG, PNG, WebP, MP4 and MOV. It skips hidden subfolders, node_modules, target, build and dist. Folder results can include inputs and intermediate files. Overlapping roots show a given path once. Copies at different paths appear separately.
+
+**Codex images only** filters to the local generated_images directory. A matching folder ID in the local session index provides a title and an **Open chat** button for the desktop app. This view does not read conversation bodies or fetch cloud conversations. A moved or archived chat may no longer open.
+
+**Speak** starts macOS dictation. Tap again to finish, or hold Option+Space. Choose EN or RU. macOS can use network recognition when on-device speech is unavailable. Escape cancels listening. Type the same command and press Enter to use the keyboard or computer control. Numbers refer to the current grid. If it changes during dictation, review the text before running it.
+
+- “Keep 2 and 5” or “Оставь 2 и 5” adds picks to the active collection.
+- “Put 5 first”, “Drop 2” and “Undo” change the order or membership.
+- “Open 3”, “Open chat”, “Play 4”, “Pause” and “Back two seconds” control review.
+- “Note, use this moment” adds a private note to the open file at the current playhead.
+- “Prepare share” creates numbered review copies for up to 100 picks. Review them and choose **Open share sheet** to select a destination.
+
+Today sets, notes and picker history are saved locally in the webview, separately from library collections and ratings. Moving or editing a source can leave an unavailable pick. Remove it and select the new version. Video requires a local FFmpeg installation with libx264 at a standard Homebrew or system path. First playback renders a full muted copy and can take time. Portrait orientation is preserved by the normal decoder path. Inspect the result before sending. JPEG conversion flattens transparency. Private fields are excluded from the new files, but visible content remains. Preview files and each handoff stay under generated/today and generated/handoffs in app data. Picker history records opening the picker, not delivery.

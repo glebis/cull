@@ -37,7 +37,7 @@ unsafe impl Sync for DictationSession {}
 
 static SESSION: Mutex<Option<DictationSession>> = Mutex::new(None);
 
-pub fn start_dictation_native(app: &AppHandle, locale: &str) -> Result<(), String> {
+pub fn start_dictation_native(app: &AppHandle, locale: &str, today: bool) -> Result<(), String> {
     let mut session_guard = SESSION.lock().map_err(|e| e.to_string())?;
     if session_guard.is_some() {
         return Err("Dictation already in progress".to_string());
@@ -109,16 +109,28 @@ pub fn start_dictation_native(app: &AppHandle, locale: &str) -> Result<(), Strin
                 move |result: *mut SFSpeechRecognitionResult, error: *mut NSError| {
                     if let Some(err) = error.as_ref() {
                         let desc = err.localizedDescription().to_string();
-                        let _ =
-                            app_handle.emit("dictation-error", DictationError { message: desc });
+                        let _ = app_handle.emit(
+                            if today {
+                                "today-dictation-error"
+                            } else {
+                                "dictation-error"
+                            },
+                            DictationError { message: desc },
+                        );
                         return;
                     }
                     if let Some(res) = result.as_ref() {
                         let is_final = res.isFinal();
                         let transcription = res.bestTranscription();
                         let text = transcription.formattedString().to_string();
-                        let _ =
-                            app_handle.emit("dictation-result", DictationResult { text, is_final });
+                        let _ = app_handle.emit(
+                            if today {
+                                "today-dictation-result"
+                            } else {
+                                "dictation-result"
+                            },
+                            DictationResult { text, is_final },
+                        );
                     }
                 },
             );
@@ -127,7 +139,14 @@ pub fn start_dictation_native(app: &AppHandle, locale: &str) -> Result<(), Strin
 
         engine.startAndReturnError().map_err(|e| e.to_string())?;
 
-        let _ = app.emit("dictation-started", ());
+        let _ = app.emit(
+            if today {
+                "today-dictation-started"
+            } else {
+                "dictation-started"
+            },
+            (),
+        );
 
         *session_guard = Some(DictationSession {
             engine,

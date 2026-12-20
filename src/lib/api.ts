@@ -488,8 +488,8 @@ export async function sendToWindow(windowName: string, event: string, payload: u
     return invoke<string>('send_to_window', { windowName, event, payload });
 }
 
-export async function startDictation(locale?: string | null): Promise<void> {
-    return invoke<void>('start_dictation', { locale: locale ?? null });
+export async function startDictation(locale?: string | null,today=false): Promise<void> {
+    return invoke<void>('start_dictation', { today, locale: locale ?? null });
 }
 
 export async function stopDictation(): Promise<void> {
@@ -2324,3 +2324,16 @@ export async function uninstallPlugin(pluginId: string): Promise<void> {
 export async function listInstalledPluginInfo(): Promise<InstalledPluginInfo[]> {
     return invoke('list_installed_plugin_info');
 }
+
+export type TodayItem = {
+    id: string; path: string; modified: number; video: boolean; generated: boolean;
+    thread: string | null; title: string | null;
+};
+export type TodayFeed = { items: TodayItem[]; folders: string[]; skipped: number };
+export type TodayDraft = { key: string; paths: string[] };
+export const todayScan = () => invoke<TodayFeed>('today_scan');
+export const todayFolder = (remove: string | null) => invoke<void>('today_folder', { remove });
+export const todayChat = (id: string) => invoke<void>('today_chat', { id });
+export const todayPreview = (id: string, poster: boolean) => invoke<string>('today_preview', { id, poster });
+export const todayPrepare = (ids: string[]) => invoke<TodayDraft>('today_prepare', { ids });
+export const todayShare = (key: string) => invoke<void>('today_share', { key });

@@ -1,0 +1,52 @@
+import type { TodayItem } from './api';
+
+export function dayKey(date: Date) {
+    return [date.getFullYear(), String(date.getMonth()+1).padStart(2,'0'), String(date.getDate()).padStart(2,'0')].join('-');
+}
+
+export function visible(items: TodayItem[], day: string, search: string, generated: boolean) {
+    return items.filter(i => (!day || dayKey(new Date(i.modified)) === day)
+        && (!generated || i.generated)
+        && [i.title ?? '', i.path].join(' ').toLowerCase().includes(search.trim().toLowerCase()));
+}
+
+const words = [
+    ['one','один','первый'], ['two','два','второй'], ['three','три','третий'],
+    ['four','четыре'], ['five','пять'], ['six','шесть'], ['seven','семь'],
+    ['eight','восемь'], ['nine','девять'], ['ten','десять']
+];
+const simple = {
+    today:['today','show me everything we generated today','сегодня','покажи всё за сегодня'],
+    undo:['undo','отмени','отмена'], pause:['pause','пауза'], resume:['play','продолжить'],
+    back:['back two seconds','назад на две секунды'], prepare:['prepare share','подготовь к отправке'],
+    chat:['open chat','открой чат']
+};
+type Simple = keyof typeof simple;
+type Action = {kind:Simple} | {kind:'note'; text:string} |
+    {kind:'keep'|'drop'|'first'|'open'|'play'; ids:string[]};
+
+export function parseAction(raw: string, ids: string[]): Action | null {
+    const line=raw.trim().replace(/[.!?]+$/,'').toLowerCase();
+    for(const [kind, phrases] of Object.entries(simple)) {
+        if(phrases.includes(line)) return {kind:kind as Simple};
+    }
+    const note=raw.trim().match(/^(?:note|заметка)[,:]?\s+(.+)$/i);
+    if(note) return {kind:'note', text:note[1]};
+    const match=line.match(/^(keep|оставь|drop|убери|open|открой|play|включи|first|сначала|put)\s+(.+)$/);
+    if(!match) return null;
+    const kinds = {keep:'keep',оставь:'keep',drop:'drop',убери:'drop',open:'open',открой:'open',
+        play:'play',включи:'play',first:'first',сначала:'first',put:'first'} as const;
+    const kind = kinds[match[1] as keyof typeof kinds];
+    if(match[1]==='put' && !match[2].endsWith(' first')) return null;
+    const args=match[1]==='put'?match[2].slice(0,-6):match[2];
+    const tokens=args.split(/(?:,\s*(?:(?:and|и)\s+)?|\s+(?:and|и)\s+|\s+)/);
+    if(tokens.length>1 && kind!=='keep' && kind!=='drop') return null;
+    const numbers=tokens.map(t=>/^\d+$/.test(t)?Number(t)-1:words.findIndex(group=>group.includes(t)));
+    if(numbers.some(n=>!ids[n])) return null;
+    return {kind,ids:[...new Set(numbers.map(n=>ids[n]))]};
+}
+
+export function changeSet(before:string[], kind:'keep'|'drop'|'first', ids:string[]) {
+    const rest=before.filter(id=>!ids.includes(id));
+    return kind==='keep'?[...new Set([...before,...ids])]:kind==='drop'?rest:[...ids,...rest];
+}

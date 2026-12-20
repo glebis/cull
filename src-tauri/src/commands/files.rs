@@ -1437,7 +1437,11 @@ fn list_applications_for_path(_path: &Path) -> Result<Vec<OpenWithApplication>, 
 }
 
 #[cfg(target_os = "macos")]
-fn share_paths(app: AppHandle, window_label: String, paths: Vec<PathBuf>) -> Result<(), String> {
+pub(super) fn share_paths(
+    app: AppHandle,
+    window_label: String,
+    paths: Vec<PathBuf>,
+) -> Result<(), String> {
     if objc2::MainThreadMarker::new().is_some() {
         return show_share_picker_on_main(&app, &window_label, &paths);
     }
@@ -1497,7 +1501,11 @@ fn show_share_picker_on_main(
 }
 
 #[cfg(not(target_os = "macos"))]
-fn share_paths(_app: AppHandle, _window_label: String, _paths: Vec<PathBuf>) -> Result<(), String> {
+pub(super) fn share_paths(
+    _app: AppHandle,
+    _window_label: String,
+    _paths: Vec<PathBuf>,
+) -> Result<(), String> {
     Err("System sharing is currently available on macOS only".to_string())
 }
 

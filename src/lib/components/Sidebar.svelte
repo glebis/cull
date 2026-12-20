@@ -1,4 +1,5 @@
 <script lang="ts">
+    import Today from "./Today.svelte";
     import { convertFileSrc } from '@tauri-apps/api/core';
     import { open } from '@tauri-apps/plugin-dialog';
     import { listen, type UnlistenFn } from '@tauri-apps/api/event';
@@ -1398,6 +1399,7 @@
 <aside class="sidebar" aria-label="Library sidebar">
     <div class="sidebar-scroll">
         <SessionSwitcher />
+        <Today />
         <DevicesSection onimportfolder={handleImportFolder} onrevealfolder={revealFolder} oncopypath={copyFolderPath} />
 
     {#if $activeSession}

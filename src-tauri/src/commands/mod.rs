@@ -35,6 +35,7 @@ pub mod sessions;
 pub mod smart_collections;
 pub mod static_publishing;
 pub mod tags;
+pub mod today;
 pub mod transform;
 pub mod undo;
 pub mod vision;
