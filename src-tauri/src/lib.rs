@@ -935,6 +935,7 @@ pub fn run() {
             commands::today::today_scan,
             commands::today::today_chat,
             commands::today::today_related,
+            commands::today::today_duration,
             commands::today::today_preview,
             commands::today::today_download,
             commands::today::today_prepare,

@@ -53,3 +53,12 @@ export function changeSet(before:string[], kind:'keep'|'drop'|'first', ids:strin
     const rest=before.filter(id=>!ids.includes(id));
     return kind==='keep'?[...new Set([...before,...ids])]:kind==='drop'?rest:[...ids,...rest];
 }
+
+export function clipDuration(seconds: number | null): string {
+    if (!seconds || !Number.isFinite(seconds) || seconds < 0) return '';
+    const total = Math.max(1, Math.round(seconds));
+    const hours = Math.floor(total / 3600);
+    const minutes = Math.floor(total / 60) % 60;
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return (hours ? hours + ':' + pad(minutes) : minutes) + ':' + pad(total % 60);
+}

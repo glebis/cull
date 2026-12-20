@@ -863,7 +863,15 @@ const MOCK_HANDLERS: Record<string, (...args: any[]) => any> = {
       ]
     : [{id:'project',title:'Project thread',evidence:'folder'}],
   today_chat: () => undefined,
-  today_preview: (_: any, args: {id:string;playbackAudio?:boolean}) => {
+  today_duration: (_: any, args: {id:string}) => {
+    if(args.id==='red' && new URLSearchParams(location.search).has('todayCloud') && !(window as any).__CULL_CLOUD_READY__) return null;
+    return args.id==='clip' ? 56 : 1.2;
+  },
+  today_preview: (_: any, args: {id:string;playbackAudio?:boolean;poster:boolean}) => {
+    if(args.id==='red' && new URLSearchParams(location.search).has('todayCloud')){
+      if(!(window as any).__CULL_CLOUD_READY__) throw new Error('File is in the cloud.');
+      if(!args.poster) return '/__playlist/red.mp4';
+    }
     if(args.playbackAudio && new URLSearchParams(location.search).has('todayPlaylist')) return '/__playlist/'+args.id+'.mp4';
     if(new URLSearchParams(location.search).has('todayCloud') && args.id==='b' && !(window as any).__CULL_CLOUD_READY__) throw new Error('File is in the cloud.');
     return '/mock/thumb.jpg';

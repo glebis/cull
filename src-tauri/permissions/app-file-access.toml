@@ -33,6 +33,7 @@ commands.allow = [
   "today_scan",
   "today_chat",
   "today_related",
+  "today_duration",
   "today_preview",
   "today_download",
   "today_prepare",

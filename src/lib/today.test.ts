@@ -1,5 +1,5 @@
 import {describe,it,expect} from 'vitest';
-import {parseAction,dayKey,changeSet,visible} from './today';
+import {clipDuration,parseAction,dayKey,changeSet,visible} from './today';
 import type {TodayItem} from './api';
 
 describe('Today',()=>{
@@ -36,4 +36,9 @@ describe('Today',()=>{
         expect(changeSet(ids,'drop',['b'])).toEqual(['a','c']);
         expect(ids).toEqual(['a','b','c']);
     });
+});
+
+it('formats video lengths independently of the modification time',()=>{
+    expect([null,NaN,Infinity,-1,0,0.2,56,59.9,3605].map(clipDuration))
+        .toEqual(['','','','','','0:01','0:56','1:00','1:00:05']);
 });

@@ -3,9 +3,9 @@
     import { convertFileSrc } from '@tauri-apps/api/core';
     import { listen, type UnlistenFn } from '@tauri-apps/api/event';
     import { openPath, revealItemInDir } from '@tauri-apps/plugin-opener';
-    import { todayScan,todayPreview,todayPlayback,todayDownload,todayPrepare,todayShare,todayChat,todayFolder,startDictation,stopDictation,
+    import { todayDuration,todayScan,todayPreview,todayPlayback,todayDownload,todayPrepare,todayShare,todayChat,todayFolder,startDictation,stopDictation,
         type TodayFeed,type TodayDraft,todayRelated,type RelatedChat } from '../api';
-    import { changeSet,dayKey,visible,parseAction,type MediaScope } from '../today';
+    import { clipDuration,changeSet,dayKey,visible,parseAction,type MediaScope } from '../today';
     import type { TodayItem } from '../api';
     import ReviewDatePicker from './ReviewDatePicker.svelte';
     import ActionMenu,{type ActionMenuItem} from './ActionMenu.svelte';
@@ -32,7 +32,7 @@
     let history=$state<{set:string;at:string;path:string}[]>([]);
     let notes=$state<Record<string,{at:number;text:string}[]>>({});
     let undo=$state<string[][]>([]);
-    let picksOpen=$state(false), commandsOpen=$state(false), previewIssue=$state<'cloud'|'space'|'other'>();
+    let picksOpen=$state(false), previewIssue=$state<'cloud'|'space'|'other'>();
     let previewPending=$state(false);
     let fromPicks=$state(false);
     let cloudJob=$state<{id:string;polling:boolean;message:string}>();
@@ -115,7 +115,7 @@
         }catch{ /* The review can still open without saved preferences. */ }
         const generation=++openGeneration;
         day=dayKey(new Date()); search='';scope='all'; active='';source='';draft=undefined;
-        picksOpen=false;commandsOpen=false;fromPicks=false;shareIssue='';limit=48;status='';historyLoaded=false;scanFailed=false;
+        picksOpen=false;fromPicks=false;shareIssue='';limit=48;status='';historyLoaded=false;scanFailed=false;
         feed={items:[],folders:[],skipped:0};
         dialog.showModal();
         if(scanJob)await scanJob;
@@ -181,6 +181,7 @@
         try{
             const path=await todayPreview(id,false);
             if(!dialog.open||token!==request)return;
+            if(failedPosters.has(id))refreshPoster(id);
             source=url(path);status=item.video?'Muted review copy':'Review copy';
             await tick();
             if(play&&token===request)await player?.play();
@@ -208,6 +209,7 @@
             }
             if(state==='ready'){
                 cloudJob=undefined;
+                refreshPoster(id);
                 if(active===id && showPreview)await inspect(id,false,fromPicks);
                 else status='The downloaded file is ready to preview.';
             }else{
@@ -326,7 +328,7 @@
         switch(a.kind){
             case 'today':day=dayKey(new Date());search='';scope='all';await refresh();break;
             case 'keep':case 'drop':case 'first':change(changeSet(picks,a.kind,a.ids));break;
-            case 'undo': {const prev=undo.pop();if(prev){sets[name]=prev;draft=undefined;save();status='Undone'}else status='Nothing to undo';break}
+            case 'undo': undoPick();break;
             case 'playlist':await playPickedVideos();break;
             case 'play':case 'open':stopPlaylist();await inspect(a.ids[0],a.kind==='play');break;
             case 'chat': {
@@ -349,14 +351,35 @@
                 status='Private note saved';save();break;
         }
     }
+    function undoPick(){
+        const previous=undo.pop();
+        if(!previous){status='Nothing to undo';return}
+        sets[name]=previous;draft=undefined;shareIssue='';save();
+        status='Undid last change to '+name;
+    }
     function shortcut(e:KeyboardEvent){
         if(!dialog?.open)return;
-        if(e.key==='Escape'&&commandsOpen&&!recording&&!finishing){e.preventDefault();commandsOpen=false;return}
+        if((e.metaKey||e.ctrlKey)&&!e.altKey&&!e.shiftKey&&(e.code==='KeyZ'||e.key.toLowerCase()==='z')){
+            const target=e.target;
+            if(target instanceof HTMLElement && (target.isContentEditable || target.matches('textarea,input:not(.command)') ||
+                (target instanceof HTMLInputElement && target.value)))return;
+            e.preventDefault();
+            if(!busy&&!sharePending&&!e.repeat)undoPick();
+            return;
+        }
         if(e.key==='Escape'&&playlist&&!recording&&!finishing){e.preventDefault();returnToPicks();return}
         if(e.key==='Escape'&&(recording||finishing)){e.preventDefault();resetMic();input='';status='Cancelled'}
         if(e.altKey&&e.code==='Space'){e.preventDefault();if(!e.repeat&&!recording&&!busy&&!finishing){holding=true;void mic()}}
     }
     // Render only cards near the viewport. Bound parallel native decodes.
+    const failedPosters=new Set<string>();
+    let revisions=$state<Record<string,number>>({});
+    let durations=$state<Record<string,string>>({});
+    let durationQueue=Promise.resolve();
+    function refreshPoster(id:string){
+        failedPosters.delete(id);
+        revisions[id]=(revisions[id]??0)+1;
+    }
     let pending=Promise.resolve();
     function poster(node:HTMLDivElement,id:string){
         let alive=true;
@@ -365,16 +388,24 @@
         const observer=new IntersectionObserver(entries=>{
             if(!entries.some(e=>e.isIntersecting))return;
             observer.disconnect();
+            if(index.get(id)?.video && !durations[id]){
+                durationQueue=durationQueue.then(async()=>{
+                    if(!alive||!dialog.open||durations[id])return;
+                    const length=clipDuration(await todayDuration(id).catch(()=>null));
+                    if(alive&&length)durations[id]=length;
+                });
+            }
             pending=pending.then(async()=>{
                 if(!alive||!dialog.open)return;
                 try{
                     const p=await todayPreview(id,true);
                     if(!alive)return;
-                    img.onload=()=>{img.hidden=false;label.hidden=true};
-                    img.onerror=()=>{img.hidden=true;label.hidden=false;label.textContent='No preview'};
+                    img.onload=()=>{failedPosters.delete(id);img.hidden=false;label.hidden=true};
+                    img.onerror=()=>{failedPosters.add(id);img.hidden=true;label.hidden=false;label.textContent='No preview'};
                     img.src=url(p);
                 }catch(e){
                     if(!alive)return;
+                    failedPosters.add(id);
                     const reason=issueFor(e);
                     label.textContent=reason==='cloud'?'In iCloud':reason==='space'?'Low disk space':'No preview';
                 }
@@ -412,7 +443,8 @@
     </header>
     <details class="sources">
         <summary>Sources{feed.folders.length?' · '+feed.folders.length+' added':''}{feed.skipped?' · '+feed.skipped+' unavailable':''}</summary>
-        <p>Codex-generated images, local Codex projects, and folders you add. Dates reflect when files changed. For the selected file, chat matching checks local file references; a same-folder suggestion is not proof of origin.</p>
+        <p><strong>Codex images</strong> ~/.codex/generated_images</p>
+        <p><strong>Codex projects</strong> ~/Documents/Codex</p>
         {#each feed.folders as path}
             <p>{path} <button disabled={busy||scanning} onclick={()=>run(async()=>{await todayFolder(path);await refresh()})}>Stop watching</button></p>
         {/each}
@@ -425,16 +457,7 @@
         <button class="icon" type="submit" aria-label="Run command" title="Run command (Enter)" disabled={busy||recording||finishing||!input.trim()}>
             <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="currentColor"><path d="M5 2.5a.7.7 0 0 0-1 .6v9.8a.7.7 0 0 0 1 .6l7.2-4.9a.7.7 0 0 0 0-1.2L5 2.5Z"/></svg>
         </button>
-        <button type="button" aria-expanded={commandsOpen} onclick={()=>commandsOpen=!commandsOpen}>Commands</button>
-        <button type="button" disabled={!undo.length||busy} onclick={()=>{input='undo';void run(()=>execute([]))}}>Undo</button>
     </form>
-    {#if commandsOpen}
-        <div class="examples cull-surface-enter" aria-label="Command examples">
-            {#each ['Open 1','Keep 2 and 5','Play 3','Put 5 first','Play all picks','Prepare share'] as example}
-                <button onclick={()=>{input=example;commandsOpen=false;dialog.querySelector<HTMLInputElement>('.command')?.focus()}}>{example}</button>
-            {/each}
-        </div>
-    {/if}
     <div class="feed-status" role="status">
         {#if historyLoaded || feed.items.length}<strong>{items.length} files</strong>{/if}
         {#if scanning}<span>{historyLoaded?'Refreshing files…':feed.items.length?'Showing recent files · checking other dates…':'Scanning files…'}</span>
@@ -468,12 +491,17 @@
             <div class="grid">
                 {#each grid as item,n (item.id)}
                     <article class:selected={active===item.id}>
-                        <button class="card" aria-current={active===item.id?true:undefined} title={item.path} aria-label={'Open '+(n+1)+' '+base(item.path)} onclick={()=>void inspect(item.id)}
+                        <button class="card" aria-describedby={durations[item.id]?'duration-'+item.id:undefined} aria-current={active===item.id?true:undefined} title={item.path} aria-label={'Open '+(n+1)+' '+base(item.path)} onclick={()=>void inspect(item.id)}
                             oncontextmenu={e=>openMenu(e,item)}
                             onkeydown={e=>{if(e.key==='ContextMenu'||(e.shiftKey&&e.key==='F10'))openMenu(e,item)}}>
-                            <div class="poster" use:poster={item.id}><img alt="" hidden/><span>Waiting for preview…</span></div>
+                            {#key revisions[item.id]}
+                                <div class="poster" use:poster={item.id}>
+                                    <img alt="" hidden/><span>Waiting for preview…</span>
+                                    {#if item.video && durations[item.id]}<span class="duration" id={'duration-'+item.id}>{durations[item.id]}</span>{/if}
+                                </div>
+                            {/key}
                             <span class="file-line"><span class="filename">{base(item.path)}</span>{#if active===item.id}<span class="viewing">Viewing</span>{/if}</span>
-                            <span class="metadata"><strong>{n+1}</strong> {item.video?'Clip':item.generated?'Generated':item.codex_project?'Codex project':'Folder'} · {time(item.modified)}</span>
+                            <span class="metadata"><strong>{n+1}</strong> <span title="Last modified">{item.video?'Modified':item.generated?'Generated ·':item.codex_project?'Codex project ·':'Folder ·'} {time(item.modified)}</span></span>
                         </button>
                         <button class="keep" aria-pressed={picks.includes(item.id)} aria-label={'Keep '+(n+1)} onclick={()=>change(changeSet(picks,picks.includes(item.id)?'drop':'keep',[item.id]))}>{picks.includes(item.id)?'Kept':'Keep'}</button>
                         {#if item.thread}<button class="chat" title={item.title??''} aria-label={'Open chat for '+(n+1)+' '+item.title} onclick={()=>run(()=>todayChat(item.id))}>Chat ↗</button>{/if}
@@ -524,7 +552,7 @@
             {:else if related.length}
                 <details class="related-chats" open={hasFileMatch}>
                     <summary>{hasFileMatch?'File matches':'Related chats'}{related.length>1?' · '+related.length:''}</summary>
-                    {#if !hasFileMatch}<p class="related-context">Same project folder. Origin not verified.</p>{/if}
+                    {#if !hasFileMatch}<p class="related-context">These chats share the project folder. None links to this file.</p>{/if}
                     <ul class="related-list" role="list">
                         {#each related as chat (chat.id)}
                             {@const title = chat.title || 'Untitled chat'}
@@ -566,9 +594,10 @@
                 <div class="pick-row">
                     <button class="pick-open" disabled={!item||busy} title={base(item?.path??'Unavailable')} onclick={()=>run(()=>inspect(id,false,true))}>
                         {#if item}
-                            <div class="poster pick-poster" use:poster={id}><img alt="" hidden/><span aria-hidden="true">Preview</span></div>
+                            {#key revisions[id]}<div class="poster pick-poster" use:poster={id}><img alt="" hidden/><span aria-hidden="true">Preview</span></div>{/key}
                         {:else}<span class="pick-missing" aria-hidden="true">—</span>{/if}
                         <span class="pick-name">{n+1}. {base(item?.path??'Unavailable')}</span>
+                        {#if durations[id]}<span>{durations[id]}</span>{/if}
                     </button>
                     <button disabled={!n||sharePending} aria-label={'Move pick '+(n+1)+' up'} title="Move up" onclick={()=>{const next=[...picks];next.splice(n,1);next.splice(n-1,0,id);change(next)}}>↑</button>
                     <button disabled={sharePending} aria-label={'Remove pick '+(n+1)} title="Remove from Picks" onclick={()=>change(picks.filter(i=>i!==id))}>×</button>
@@ -629,7 +658,7 @@
     .playlist-stage video {max-height:100%;height:100%;min-height:0;object-fit:contain}
     .playlist-stage video[hidden] {display:none}
     .pick-row {display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;gap:2px;margin:4px 0}
-    .pick-open {display:grid;grid-template-columns:52px minmax(0,1fr);align-items:center;gap:7px;min-width:0;text-align:left;padding:4px 2px}
+    .pick-open {display:grid;grid-template-columns:52px minmax(0,1fr) auto;align-items:center;gap:7px;min-width:0;text-align:left;padding:4px 2px}
     .pick-name {min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
     .pick-poster,.pick-missing {height:35px;margin:0;padding:0;overflow:hidden}
     .pick-poster img {height:35px;object-fit:cover}
@@ -657,12 +686,14 @@
     article.selected {background:color-mix(in srgb,var(--blue) 12%,var(--surface))}
     .card {display:block;width:100%;text-align:left;padding:2px 4px 4px}
     img,video {display:block;width:100%;object-fit:contain;max-height:36vh}
-    .poster {height:140px;margin-bottom:8px;background:var(--surface);border-radius:3px;display:grid;place-items:center;padding:0 6px}
+    .poster {position:relative;height:140px;margin-bottom:8px;background:var(--surface);border-radius:3px;display:grid;place-items:center;padding:0 6px}
     .poster img {height:100%;max-height:140px}
     .poster [hidden] {display:none}
     .poster span {color:var(--text-caption);font-size:12px}
     .preview-title {overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
-    .examples {display:flex;flex-wrap:wrap;gap:4px;color:var(--text-caption)}
+    .poster .duration {position:absolute;bottom:6px;right:6px;padding:2px 5px;border-radius:var(--radius);background:color-mix(in srgb,var(--bg) 88%,transparent);color:var(--text);font-variant-numeric:tabular-nums;font-weight:600}
+    .sources p {display:flex;gap:12px;flex-wrap:wrap;align-items:center}
+    .sources strong {color:var(--text);font-weight:500}
     .sources p,.inspector details {margin:8px 0}
     .related-chats {overflow:visible}
     .related-context {font-size:12px;margin:4px 0 6px}

@@ -363,6 +363,81 @@ fn preview_for_playback(
     }
     result.map(|_| dest)
 }
+async fn read_seconds(mut command: tokio::process::Command) -> Option<f64> {
+    let output = tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        command
+            .kill_on_drop(true)
+            .stderr(std::process::Stdio::null())
+            .output(),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    std::str::from_utf8(&output.stdout)
+        .ok()?
+        .trim()
+        .parse::<f64>()
+        .ok()
+        .filter(|seconds| seconds.is_finite() && *seconds > 0.0)
+}
+
+async fn clip_seconds(path: &Path, dataless: bool) -> Option<f64> {
+    // Spotlight can have an indexed duration even when the file is offloaded.
+    // Never open a cloud placeholder with the media decoder.
+    if dataless {
+        #[cfg(target_os = "macos")]
+        {
+            let mut mdls = tokio::process::Command::new("/usr/bin/mdls");
+            mdls.args(["-raw", "-name", "kMDItemDurationSeconds"])
+                .arg(path);
+            return read_seconds(mdls).await;
+        }
+        #[cfg(not(target_os = "macos"))]
+        return None;
+    }
+    let bin = [
+        "/opt/homebrew/bin/ffprobe",
+        "/usr/local/bin/ffprobe",
+        "/usr/bin/ffprobe",
+    ]
+    .into_iter()
+    .find(|p| Path::new(p).is_file())?;
+    let mut probe = tokio::process::Command::new(bin);
+    probe
+        .args([
+            "-v",
+            "error",
+            "-protocol_whitelist",
+            "file",
+            "-f",
+            "mov",
+            "-show_entries",
+            "format=duration",
+            "-of",
+            "csv=p=0",
+        ])
+        .arg(path);
+    read_seconds(probe).await
+}
+
+#[tauri::command]
+pub async fn today_duration(review: State<'_, Review>, id: String) -> Result<Option<f64>, String> {
+    let item = review
+        .files
+        .lock()
+        .map_err(|_| "Review unavailable")?
+        .get(&id)
+        .filter(|item| item.video)
+        .cloned()
+        .ok_or("Missing video")?;
+    let meta = checked_source(&item, "Source changed")?;
+    Ok(clip_seconds(&item.path, policy::source_is_dataless(&meta)).await)
+}
+
 #[tauri::command]
 pub async fn today_preview(
     state: State<'_, AppState>,
@@ -526,6 +601,23 @@ pub async fn today_share(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn duration_reads_local_clip_when_ffprobe_is_installed() {
+        if ![
+            "/opt/homebrew/bin/ffprobe",
+            "/usr/local/bin/ffprobe",
+            "/usr/bin/ffprobe",
+        ]
+        .iter()
+        .any(|p| Path::new(p).is_file())
+        {
+            return;
+        }
+        let path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/e2e/fixtures/playlist-red.mp4");
+        assert_eq!(clip_seconds(&path, false).await, Some(1.2));
+    }
     #[test]
     fn related_matches_nearest_project_only() {
         let t = tempfile::tempdir().unwrap();
