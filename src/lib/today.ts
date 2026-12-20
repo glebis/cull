@@ -6,10 +6,15 @@ export function dayKey(date: Date) {
 
 export type MediaScope = 'all' | 'videos' | 'codex-images' | 'generated';
 
-export function visible(items: TodayItem[], day: string, search: string, scope: MediaScope) {
-    return items.filter(i => (!day || dayKey(new Date(i.modified)) === day)
-        && (scope === 'all' || (scope === 'videos' ? i.video : !i.video && (i.generated || (scope === 'codex-images' && i.codex_project))))
-        && [i.title ?? '', i.path].join(' ').toLowerCase().includes(search.trim().toLowerCase()));
+export function visible(items: TodayItem[], day: string, search: string, scope: MediaScope, rangeEnd = '') {
+    return items.filter(i => {
+        if (day) {
+            const key = dayKey(new Date(i.modified));
+            if (!(key >= day && key <= (rangeEnd || day))) return false;
+        }
+        return (scope === 'all' || (scope === 'videos' ? i.video : !i.video && (i.generated || (scope === 'codex-images' && i.codex_project))))
+        && [i.title ?? '', i.path].join(' ').toLowerCase().includes(search.trim().toLowerCase());
+    });
 }
 
 const words = [

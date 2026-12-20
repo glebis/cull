@@ -851,8 +851,8 @@ const MOCK_HANDLERS: Record<string, (...args: any[]) => any> = {
     const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360"><rect width="640" height="360" fill="#0c0c12"/><text x="320" y="180" text-anchor="middle" fill="#e0e0e0">${args.imageId}</text></svg>`;
     return { bytes: Array.from(new TextEncoder().encode(svg)), mime_type: 'image/svg+xml' };
   },
-  today_scan: () => ({folders:[],skipped:0,items:(new URLSearchParams(location.search).has('todayFinder')?['a','b','clip','red','blue','f']:new URLSearchParams(location.search).has('todayPlaylist')?['a','red','blue']:new URLSearchParams(location.search).has('todayEvidence')?['a','b','clip']:['a','b']).map(id=>({
-    id,cloud:id==='clip'&&new URLSearchParams(location.search).has('cachedCloud'),path:'/mock/'+id+(['clip','red','blue'].includes(id)?'.mp4':'.png'),modified:Date.now(),video:['clip','red','blue'].includes(id),generated:id==='a',codex_project:id!=='a',thread:id==='a'?id:null,title:'Test '+id
+  today_scan: () => ({folders:[],skipped:0,items:(new URLSearchParams(location.search).has('todayDateRange')?['a','b','f','clip']:new URLSearchParams(location.search).has('todayFinder')?['a','b','clip','red','blue','f']:new URLSearchParams(location.search).has('todayPlaylist')?['a','red','blue']:new URLSearchParams(location.search).has('todayEvidence')?['a','b','clip']:['a','b']).map(id=>({
+    id,cloud:id==='clip'&&new URLSearchParams(location.search).has('cachedCloud'),path:'/mock/'+id+(['clip','red','blue'].includes(id)?'.mp4':'.png'),modified:new URLSearchParams(location.search).has('todayDateRange') ? (()=>{const d=new Date();d.setHours(id==='a'?23:0,id==='a'?59:0,0,0);d.setDate(d.getDate()+(['f','b','a','clip'].indexOf(id)-2));return d.getTime()})() : Date.now(),video:['clip','red','blue'].includes(id),generated:id==='a',codex_project:id!=='a',thread:id==='a'?id:null,title:'Test '+id
   }))}),
   today_related: () => new URLSearchParams(location.search).has('todayEvidence')
     ? [{id:'verified',title:'Fixture delivery',evidence:'verified'}, {id:'linked',title:'Fixture reply',evidence:'reply'}]

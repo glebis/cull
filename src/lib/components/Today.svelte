@@ -13,7 +13,7 @@
 
     let dialog: HTMLDialogElement;
     let feed=$state<TodayFeed>({items:[],folders:[],skipped:0});
-    let day=$state(dayKey(new Date())), search=$state('');
+    let day=$state(dayKey(new Date())), rangeEnd=$state(''), search=$state('');
     let scope=$state<MediaScope>('all');
     let menu=$state<{x:number;y:number;item:TodayItem;opener:HTMLElement}>();
     let status=$state(''), input=$state(''), busy=$state(false), limit=$state(48);
@@ -56,7 +56,7 @@
     const base=(s:string)=>s.split('/').pop();
     const url=(s:string)=>convertFileSrc(s);
     const time=(ts:number)=>new Date(ts).toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit'});
-    let items=$derived(visible(feed.items,day,search,scope));
+    let items=$derived(visible(feed.items,day,search,scope,rangeEnd));
     let index=$derived(new Map(feed.items.map(i=>[i.id,i])));
     let current=$derived(index.get(active));
     let picks=$derived(sets[name]??[]);
@@ -132,7 +132,7 @@
             if(previous)({name,sets,history,notes,locale}=previous);
         }catch{ /* The review can still open without saved preferences. */ }
         const generation=++openGeneration;
-        day=dayKey(new Date()); search='';scope='all'; active='';source='';draft=undefined;clearSelection();cardFocus='';
+        day=dayKey(new Date());rangeEnd=''; search='';scope='all'; active='';source='';draft=undefined;clearSelection();cardFocus='';
         picksOpen=false;fromPicks=false;shareIssue='';limit=48;status='';historyLoaded=false;scanFailed=false;
         feed={items:[],folders:[],skipped:0};
         dialog.showModal();
@@ -436,7 +436,7 @@
         if(!a){status='Unrecognized command or hidden number. Nothing changed.';return}
         input='';
         switch(a.kind){
-            case 'today':day=dayKey(new Date());search='';scope='all';await refresh();break;
+            case 'today':day=dayKey(new Date());rangeEnd='';search='';scope='all';await refresh();break;
             case 'keep':case 'drop':case 'first':change(changeSet(picks,a.kind,a.ids));break;
             case 'undo': undoPick();break;
             case 'playlist':await playPickedVideos();break;
@@ -586,7 +586,7 @@
     <header>
         <h2>Today</h2>
         <div class="browse-tools">
-        <ReviewDatePicker value={day} onchange={next=>{day=next;limit=48}}/>
+        <ReviewDatePicker value={day} end={rangeEnd} onchange={(next,last)=>{day=next;rangeEnd=last;limit=48}}/>
         <div class="media-filters" role="group" aria-label="Media filters">
             {#each filters as filter (filter.key)}
                 <button class="icon filter-icon" type="button" aria-label={filter.label} title={filter.label} aria-pressed={scope===filter.key} onclick={()=>toggleFilter(filter.key)}>
@@ -694,7 +694,7 @@
             </div>
             {#if !items.length&&!scanning&&(historyLoaded||scanFailed)}
                 <p>{scope==='generated'?'No Codex-generated images match.':scope==='codex-images'?'No Codex images match.':scope==='videos'?'No videos match.':'No media matches.'}</p>
-                {#if day}<button onclick={()=>{day='';limit=48}}>Show all dates</button>{/if}
+                {#if day}<button onclick={()=>{day='';rangeEnd='';limit=48}}>Show all dates</button>{/if}
                 {#if scope!=='all'}<button onclick={()=>{scope='all';limit=48}}>Show all media</button>{/if}
                 {#if search}<button onclick={()=>{search='';limit=48}}>Clear search</button>{/if}
             {/if}

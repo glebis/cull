@@ -2007,7 +2007,7 @@ def test_today(page: Page) -> None:
     command.press("Enter")
     expect(dialog.get_by_role("button", name="Open 2 b.png")).to_have_attribute("aria-current", "true")
     expect(dialog.get_by_role("button", name="Keep 2")).to_have_attribute("aria-pressed", "false")
-    expect(dialog.get_by_text("Review copy", exact=True)).to_be_visible()
+    expect(dialog.get_by_role("region", name="File preview").locator("img")).to_be_visible()
     dialog.get_by_role("button", name="View full screen").click()
     expanded = dialog.get_by_role("button", name="Exit full screen")
     expect(expanded).to_be_visible()
@@ -2108,6 +2108,51 @@ def test_today_video_evidence(page: Page) -> None:
     expect(dialog.get_by_role("button", name=re.compile("^Open [0-9]+ clip.mp4$"))).to_have_count(0)
     expect(dialog.get_by_role("button", name=re.compile("^Open [0-9]+ [ab].png$"))).to_have_count(2)
 
+
+
+def test_today_date_range(page):
+    page.goto(URL+"?todayDateRange=1")
+    page.get_by_role("button", name="Today Media review").click()
+    dialog = page.get_by_role("dialog", name="Today media review")
+    date = dialog.get_by_role("button", name=re.compile("Review date:"))
+    calendar = dialog.get_by_role("dialog", name="Choose review date")
+    files = lambda n: expect(dialog.get_by_text(f"{n} files", exact=True)).to_be_visible()
+
+    date.click()
+    today = calendar.locator("[aria-current=date]")
+    expect(today).to_be_focused()
+    calendar.get_by_role("button", name="Date range").click()
+    today.click()
+    expect(calendar.get_by_text("Choose the other date")).to_be_visible()
+    page.keyboard.press("ArrowLeft")
+    page.keyboard.press("Enter")
+    expect(calendar).not_to_be_visible()
+    files(2)
+
+    date.click()
+    expect(calendar.locator(".day[aria-pressed=true]")).to_have_count(2)
+    page.screenshot(path=str(SHOTS / "today-date-range.png"), animations="disabled")
+    calendar.get_by_role("button", name="Next month").click()
+    calendar.get_by_role("button", name="Previous month").click()
+    page.keyboard.press("Escape")
+    files(2)
+
+    date.click()
+    calendar.get_by_role("button", name="Today").click()
+    date.click()
+    page.keyboard.press("ArrowLeft")
+    page.keyboard.press("ArrowLeft")
+    page.keyboard.press("Shift+Enter")
+    files(3)
+    date.click()
+    calendar.get_by_role("button", name="Today").click()
+    date.click()
+    page.keyboard.press("ArrowRight")
+    calendar.locator('[data-day][tabindex="0"]').click(modifiers=["Shift"])
+    files(2)
+    date.click()
+    calendar.get_by_role("button", name="All dates").click()
+    files(4)
 
 
 def test_today_finder_selection(page: Page) -> None:
@@ -2499,6 +2544,7 @@ def main() -> int:
         smoke.step("Today related chats layout and keyboard", lambda: test_today_chat_list(page))
         smoke.step("Today video filter and file evidence", lambda: test_today_video_evidence(page))
         smoke.step("Today source filter, calendar and file menu", lambda: test_today_filters(page))
+        smoke.step("Today inclusive calendar ranges", lambda: test_today_date_range(page))
         smoke.step("Today Finder-style mouse and keyboard selection", lambda: test_today_finder_selection(page))
         smoke.step("Today cloud preview recovery", lambda: test_today_cloud_recovery(page))
         smoke.step("Today Picks previews and share feedback", lambda: test_today_picks_previews_share_feedback(page))
