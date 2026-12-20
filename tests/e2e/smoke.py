@@ -2376,9 +2376,19 @@ def test_today_fullscreen_navigation(page: Page) -> None:
         page.evaluate("localStorage.removeItem('cull.today.v1')")
         page.get_by_role("button", name="Today Media review").click()
         dialog = page.get_by_role("dialog", name="Today media review")
+        # Exercise the desktop fallback when the native Fullscreen API is unavailable.
+        page.evaluate("Element.prototype.requestFullscreen = undefined")
+        def assert_fills_window(media):
+            assert media.evaluate("""el => {
+                const r = el.getBoundingClientRect();
+                return Math.abs(r.left) < 1 && Math.abs(r.top) < 1 &&
+                    Math.abs(r.width - innerWidth) < 1 && Math.abs(r.height - innerHeight) < 1;
+            }"""), "Expanded media must cover the viewport, including the grid"
+
         dialog.get_by_role("button", name="Open 1 a.png").press("Space")
         stage = dialog.locator(".media-stage.expanded")
         expect(stage.locator("img")).to_be_visible()
+        assert_fills_window(stage.locator("img"))
         keep = stage.get_by_role("button", name="Keep in Picks")
         expect(keep).to_have_attribute("aria-pressed", "false")
         page.keyboard.down("Space")
@@ -2396,6 +2406,7 @@ def test_today_fullscreen_navigation(page: Page) -> None:
         page.keyboard.press("ArrowRight")
         video = stage.get_by_label("Review clip")
         expect(video).to_have_attribute("src", "/__playlist/red.mp4")
+        assert_fills_window(video)
         video.evaluate("v => v.play()")
         video.focus()
         page.keyboard.press("Space")

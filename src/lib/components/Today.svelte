@@ -711,7 +711,7 @@
             {#if limit<items.length}<button onclick={()=>limit+=48}>Show more</button>{/if}
         </section>
         {#if showPreview && current}
-        <section class="inspector cull-surface-enter" aria-label="File preview" aria-busy={previewPending}>
+        <section class="inspector" class:reviewing={expanded} aria-label="File preview" aria-busy={previewPending}>
             <h3 class="preview-title" title={base(current.path)}>{base(current.path)}</h3>
             <div class="media-stage" class:expanded bind:this={stage} tabindex="-1"
                 onfullscreenchange={()=>{if(expanded && !document.fullscreenElement)finishPreview()}}>
@@ -934,6 +934,8 @@
     .file-path {font-size:11px;user-select:text;line-height:1.6}
     .image-preview {display:block;position:relative;width:100%;padding:0;cursor:zoom-in}
     .image-preview span,.poster .cloud-mark {position:absolute;top:6px;right:6px;background:var(--bg);color:var(--text);border-radius:var(--radius);padding:4px 6px;display:grid;place-items:center}
+    /* A transformed or scrolling inspector can trap the fixed preview in WebKit. */
+    .inspector.reviewing {overflow:visible}
     .media-stage {position:relative;outline:none}
     .media-stage.expanded {position:fixed;inset:0;z-index:10;height:100%;width:100%;background:var(--bg);display:flex;flex-direction:column;align-items:center;justify-content:center}
     .expanded .image-preview {height:100%;cursor:zoom-out;background:var(--bg)}
