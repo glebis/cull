@@ -2100,6 +2100,8 @@ def test_today_video_evidence(page: Page) -> None:
     card.click()
     preview = dialog.get_by_role("region", name="File preview")
     expect(preview.get_by_text("File matches · 2", exact=True)).to_be_visible()
+    preview.get_by_role("button", name="Context & regenerate", exact=True).first.click()
+    expect(preview.locator("textarea").first).to_have_value(re.compile("Make a new cover with blue lettering"))
     expect(preview.get_by_text("Checksum matches", exact=True)).to_be_visible()
     expect(preview.get_by_text("File linked in reply", exact=True)).to_be_visible()
     expect(preview.get_by_text("Same project folder.", exact=False)).to_have_count(0)
@@ -2169,6 +2171,9 @@ def test_today_finder_selection(page: Page) -> None:
     expect(buttons.nth(0)).to_have_attribute("aria-pressed","true")
     buttons.nth(3).click(modifiers=["Meta"])
     expect(dialog.get_by_text("2 selected",exact=True)).to_be_visible()
+    page.keyboard.press("Meta+c")
+    page.wait_for_function("window.__CULL_FINDER_FILES__?.length === 2")
+    assert len(set(page.evaluate("window.__CULL_FINDER_FILES__"))) == 2
     expect(buttons.nth(3)).not_to_have_attribute("aria-current","true")
     expect(dialog.get_by_role("button",name="Picks 0")).to_be_visible()
     buttons.nth(3).click(modifiers=["Meta"])

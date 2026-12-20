@@ -933,6 +933,8 @@ pub fn run() {
             commands::files::share_images,
             commands::today::today_folder,
             commands::today::today_scan,
+            commands::today::today_copy_files,
+            commands::today::today_context,
             commands::today::today_chat,
             commands::today::today_related,
             commands::today::today_duration,

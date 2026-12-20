@@ -2333,12 +2333,14 @@ export type TodayItem = {
     id: string; path: string; modified: number; video: boolean; cloud?: boolean; generated: boolean; codex_project: boolean;
     thread: string | null; title: string | null;
 };
-export type TodayFeed = { items: TodayItem[]; folders: string[]; skipped: number };
+export const todayCopyFiles = (ids:string[]) => invoke<void>('today_copy_files',{ids});
+export type TodayFeed = { projects_unavailable?:boolean; items: TodayItem[]; folders: string[]; skipped: number };
 export type TodayDraft = { key: string; paths: string[] };
 export const todayScan = (quick=false) => invoke<TodayFeed>('today_scan',{quick});
 export const todayFolder = (remove: string | null) => invoke<void>('today_folder', { remove });
 export type RelatedChat = {id:string;title:string;evidence:'folder'|'reference'|'reply'|'verified'};
 export const todayRelated = (id:string) => invoke<RelatedChat[]>('today_related',{id});
+export const todayContext = (id:string, relatedId:string|null=null) => invoke<string|null>('today_context',{id,relatedId});
 export const todayChat = (id: string, relatedId:string|null=null) => invoke<void>('today_chat', { id,relatedId });
 export const todayDuration = (id: string) => invoke<number|null>('today_duration', { id });
 export const todayPreview = (id: string, poster: boolean) => invoke<string>('today_preview', { id, poster });

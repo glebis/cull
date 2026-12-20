@@ -33,6 +33,7 @@ pub struct Feed {
     items: Vec<Item>,
     folders: Vec<PathBuf>,
     skipped: usize,
+    projects_unavailable: bool,
 }
 #[derive(Default)]
 pub struct Review {
@@ -137,11 +138,15 @@ fn scan(home: &Path, folders: Vec<PathBuf>, quick: bool) -> Feed {
     }
     let mut found = HashMap::new();
     let mut skipped = 0;
+    let mut projects_unavailable = false;
     for root in [&generated, &projects]
         .into_iter()
         .chain(folders.iter().filter(|_| !quick))
     {
-        if !root.exists() {
+        if let Err(error) = fs::read_dir(root) {
+            if root == &projects && !quick && error.kind() != std::io::ErrorKind::NotFound {
+                projects_unavailable = true;
+            }
             skipped += 1;
             continue;
         }
@@ -195,6 +200,7 @@ fn scan(home: &Path, folders: Vec<PathBuf>, quick: bool) -> Feed {
         items,
         folders,
         skipped,
+        projects_unavailable,
     }
 }
 #[tauri::command]
@@ -216,12 +222,49 @@ pub async fn today_scan(
     Ok(feed)
 }
 #[tauri::command]
-pub async fn today_chat(
-    related_id: Option<String>,
-    app: AppHandle,
+pub fn today_copy_files(review: State<'_, Review>, ids: Vec<String>) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        use objc2::runtime::ProtocolObject;
+        use objc2_app_kit::{NSPasteboard, NSPasteboardWriting};
+        use objc2_foundation::{NSArray, NSURL};
+        if ids.is_empty() {
+            return Err("Select files first.".into());
+        }
+        let files = review.files.lock().unwrap();
+        let urls = ids
+            .iter()
+            .map(|id| {
+                let item = files
+                    .get(id)
+                    .ok_or("Refresh Today and select the files again.")?;
+                checked_source(item, "A selected file changed. Refresh Today.")?;
+                let url = NSURL::from_file_path(&item.path).ok_or("Invalid file path.")?;
+                Ok(ProtocolObject::<dyn NSPasteboardWriting>::from_retained(
+                    url,
+                ))
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        drop(files);
+        let board = NSPasteboard::generalPasteboard();
+        board.clearContents();
+        if !board.writeObjects(&NSArray::from_retained_slice(&urls)) {
+            return Err("Couldn’t copy files for Finder.".into());
+        }
+        Ok(())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (review, ids);
+        Err("Finder integration requires macOS.".into())
+    }
+}
+
+async fn matched_thread(
     review: State<'_, Review>,
     id: String,
-) -> Result<(), String> {
+    related_id: Option<String>,
+) -> Result<String, String> {
     let thread = if let Some(candidate) = related_id {
         today_related(review, id)
             .await?
@@ -237,6 +280,37 @@ pub async fn today_chat(
             .and_then(|i| i.thread.clone())
     }
     .ok_or("No linked local thread")?;
+    Ok(thread)
+}
+
+#[tauri::command]
+pub async fn today_context(
+    review: State<'_, Review>,
+    id: String,
+    related_id: Option<String>,
+) -> Result<Option<String>, String> {
+    let path = review
+        .files
+        .lock()
+        .unwrap()
+        .get(&id)
+        .map(|i| i.path.clone())
+        .ok_or("Unknown file")?;
+    let thread = matched_thread(review, id, related_id).await?;
+    let home = dirs::home_dir().ok_or("Home directory unavailable")?;
+    tauri::async_runtime::spawn_blocking(move || chats::request_for(&home, &path, &thread))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn today_chat(
+    related_id: Option<String>,
+    app: AppHandle,
+    review: State<'_, Review>,
+    id: String,
+) -> Result<(), String> {
+    let thread = matched_thread(review, id, related_id).await?;
     app.opener()
         .open_url(format!("codex://threads/{thread}"), None::<&str>)
         .map_err(|e| e.to_string())
@@ -823,6 +897,32 @@ mod tests {
         assert_eq!(result.len(), 1);
         assert_eq!(result[0].title, "project/sub");
     }
+    #[test]
+    fn default_projects_resolve_six_saved_ids_across_restarts_without_added_folders() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().canonicalize().unwrap();
+        let root = home.join("Documents/Codex");
+        for i in 0..6 {
+            let dir = root.join(format!("2026-12-20/project-{i}"));
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(
+                dir.join(if i % 2 == 0 { "still.png" } else { "clip.mp4" }),
+                b"media",
+            )
+            .unwrap();
+        }
+        let first = scan(&home, vec![], false);
+        assert_eq!(first.items.len(), 6);
+        let next = scan(&home, vec![], false);
+        assert!(!next.projects_unavailable);
+        for pick in first.items {
+            assert!(next
+                .items
+                .iter()
+                .any(|item| item.id == pick.id && item.codex_project));
+        }
+    }
+
     #[test]
     fn only_known_generated_folders_link_to_chats() {
         let temp = tempfile::tempdir().unwrap();

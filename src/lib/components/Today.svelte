@@ -4,7 +4,7 @@
     import { convertFileSrc } from '@tauri-apps/api/core';
     import { listen, type UnlistenFn } from '@tauri-apps/api/event';
     import { openPath, revealItemInDir } from '@tauri-apps/plugin-opener';
-    import { todayDuration,todayScan,todayPreview,todayPlayback,todayDownload,todayPrepare,todayShare,todayChat,todayFolder,startDictation,stopDictation,
+    import { todayContext,todayCopyFiles,todayDuration,todayScan,todayPreview,todayPlayback,todayDownload,todayPrepare,todayShare,todayChat,todayFolder,startDictation,stopDictation,
         type TodayFeed,type TodayDraft,todayRelated,type RelatedChat } from '../api';
     import { clipDuration,changeSet,dayKey,visible,parseAction,type MediaScope } from '../today';
     import type { TodayItem } from '../api';
@@ -45,6 +45,24 @@
     let cloudGeneration=0;
     let sharePending=$state(false), shareIssue=$state(''), shareProgress=$state('');
     let request=0;
+    let contextThread=$state<string|null>(), contextText=$state(''), regeneration=$state('');
+    function resetContext(){
+        contextThread=undefined;contextText='';regeneration='';
+    }
+    async function showContext(thread:string|null){
+        if(!current)return;
+        if(contextThread===thread){resetContext();return}
+        const item=current, token=request;
+        const text=await todayContext(item.id,thread);
+        if(token!==request||!dialog.open)return;
+        contextThread=thread;
+        contextText=text??'';
+        regeneration='Regenerate '+JSON.stringify(item.path)+' using the original brief in this conversation. Save a new version alongside it and leave the original intact.'+(text?'\n\nRequest for reference:\n'+text:'');
+    }
+    async function copyFiles(ids:string[]){
+        await todayCopyFiles(ids);
+        status='In Finder, press ⌥⌘V to move or ⌘V to copy.';
+    }
     let scanJob:Promise<void>|undefined;
     let openGeneration=0;
     let historyLoaded=$state(false), scanFailed=$state(false);
@@ -154,7 +172,7 @@
         listeners=[];
     }
     function close(){
-        collapsePreview();stopPlaylist();request++;openGeneration++;cloudGeneration++;cloudJob=undefined;clearInterval(timer);menu=undefined;resetMic();player?.pause(); source='';active='';draft=undefined;
+        resetContext();collapsePreview();stopPlaylist();request++;openGeneration++;cloudGeneration++;cloudJob=undefined;clearInterval(timer);menu=undefined;resetMic();player?.pause(); source='';active='';draft=undefined;
     }
     onDestroy(close);
     async function mic(){
@@ -193,6 +211,7 @@
         const item=index.get(id);
         if(!item){status='This file is no longer in the list. Refresh and try again.';return}
         const token=++request;
+        resetContext();
         active=id;fromPicks=fromCollection;picksOpen=false;source='';related=[];previewPending=true;previewIssue=undefined;
         checkingChats=!item.generated;chatCheckFailed=false;
         if(!item.generated)void todayRelated(id)
@@ -301,6 +320,11 @@
         if(e.altKey)return;
         if(e.key==='ContextMenu'||(e.shiftKey&&e.key==='F10')){openMenu(e,item);return}
         const command=e.metaKey||e.ctrlKey;
+        if(command&&!e.shiftKey&&e.key.toLowerCase()==='c'){
+            e.preventDefault();e.stopPropagation();
+            if(!e.repeat)void run(()=>copyFiles(selectionSet.has(item.id)?selectedItems.map(i=>i.id):[item.id]));
+            return;
+        }
         if(command&&e.key.toLowerCase()==='a'){
             e.preventDefault();e.stopPropagation();selection=items.map(row=>row.id);selectionAnchor=item.id;return;
         }
@@ -354,7 +378,8 @@
             {id:'preview',label:'Preview in Cull',action:()=>inspect(item.id)},
             {id:'finder',label:'Reveal in Finder',action:()=>run(()=>revealItemInDir(item.path))},
             {id:'open',label:'Open with Default App',action:()=>run(()=>openPath(item.path))},
-            {id:'path',label:'Copy Path',separatorBefore:true,action:()=>copy(item.path,'Path copied')},
+            {id:'files',label:'Copy for Finder',separatorBefore:true,action:()=>run(()=>copyFiles(selectionSet.has(item.id)?selectedItems.map(i=>i.id):[item.id]))},
+            {id:'path',label:'Copy Path',action:()=>copy(item.path,'Path copied')},
             {id:'filename',label:'Copy Filename',action:()=>copy(base(item.path)??item.path,'Filename copied')},
             {id:'chat',label:'Open Codex Chat',hidden:!item.thread,action:()=>run(()=>todayChat(item.id))},
             {id:'keep-selected',label:'Add '+selectedItems.length+' to Picks',hidden:selectedItems.length<2,separatorBefore:true,action:keepSelection},
@@ -670,12 +695,14 @@
             <strong role="status">{selectedItems.length} selected</strong>
             <button type="button" onclick={keepSelection}>Add to Picks</button>
             {#if selectedVideos.length}<button type="button" onclick={()=>void playSelectedVideos()}>Play selected</button>{/if}
+            <button type="button" disabled={busy} title="Copy files (⌘C), then move in Finder with ⌥⌘V" onclick={()=>run(()=>copyFiles(selectedItems.map(i=>i.id)))}>Copy for Finder</button>
             <button type="button" class="quiet-action" onclick={clearSelection}>Clear</button>
         </div>
     {/if}
     <div class="feed-status" role="status">
         {#if historyLoaded || feed.items.length}<strong>{items.length} files</strong>{/if}
-        {#if scanning}<span>{historyLoaded?'Refreshing files…':feed.items.length?'Showing recent files · checking other dates…':'Scanning files…'}</span>
+        {#if scanning}<span>{historyLoaded?'Refreshing files…':feed.items.length?'Showing recent files · checking other dates…':'Scanning files… Check for a macOS Documents prompt.'}</span>
+        {:else if feed.projects_unavailable}<span>Can’t read Documents/Codex. Check Documents access in System Settings → Privacy &amp; Security → Files and Folders.</span>
         {:else if scanFailed}<span>Couldn’t scan all sources. Try Refresh.</span>
         {:else if status}<span>{status}</span>{/if}
     </div>
@@ -784,7 +811,30 @@
                 <button onclick={()=>run(()=>revealItemInDir(current!.path))}>Reveal in Finder</button>
                 {#if fromPicks}<button type="button" onclick={()=>{picksOpen=true;player?.pause()}}>Back to Picks</button>{/if}
             </div>
-            {#if current.thread}<button class="chat" onclick={()=>run(()=>todayChat(active))}>Open in Codex ↗</button>{/if}
+            {#snippet contextAction(thread:string|null)}
+                <button class="chat" disabled={busy} aria-expanded={contextThread===thread}
+                    onclick={()=>run(()=>showContext(thread))}>Context &amp; regenerate</button>
+                {#if contextThread===thread}
+                    <div class="session-context">
+                        {#if contextText}<strong>Request from this turn</strong><p>{contextText}</p>
+                        {:else}<p>No request matched this file in the local session.</p>{/if}
+                        <label>Regeneration draft
+                            <textarea rows="4" bind:value={regeneration}></textarea>
+                        </label>
+                        <button class="chat" disabled={busy||!regeneration.trim()} onclick={()=>run(async()=>{
+                            const id=active;
+                            await navigator.clipboard.writeText(regeneration);
+                            status='Draft copied. Paste into Codex to review.';
+                            await todayChat(id,thread);
+                        })}>Copy draft &amp; open Codex ↗</button>
+                    </div>
+                {/if}
+            {/snippet}
+            {#if current.thread}
+                {#if current.title}<div class="related-title">{current.title}</div>{/if}
+                <button class="chat" onclick={()=>run(()=>todayChat(active))}>Open in Codex ↗</button>
+                {@render contextAction(null)}
+            {/if}
             {#if checkingChats}
                 <p class="related-context" role="status">Finding chats…</p>
             {:else if chatCheckFailed}
@@ -795,6 +845,7 @@
                     <span class="related-title" title={match.title??''}>{match.title || 'Untitled chat'}</span>
                     <span class="related-evidence">{evidenceText[match.evidence]}</span>
                     <button class="chat" disabled={busy} onclick={()=>run(()=>todayChat(active,match.id))}>Open in Codex ↗</button>
+                    {@render contextAction(match.id)}
                 </div>
             {:else if related.length}
                 <details class="related-chats" open={hasFileMatch}>
@@ -811,6 +862,7 @@
                                     </span>
                                     <svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9 9 3M4 3h5v5"/></svg>
                                 </button>
+                                {#if chat.evidence!=='folder'}{@render contextAction(chat.id)}{/if}
                             </li>
                         {/each}
                     </ul>
@@ -836,12 +888,13 @@
             {#if !picks.length}<p>Use Keep on a file to add it here.</p>{/if}
             {#each picks as id,n (id)}
                 {@const item=index.get(id)}
+                {@const pickLabel=item?base(item.path):scanning&&!historyLoaded?'Looking for file…':'Unavailable'}
                 <div class="pick-row">
-                    <button class="pick-open" disabled={!item||busy} title={base(item?.path??'Unavailable')} onclick={()=>run(()=>inspect(id,false,true))}>
+                    <button class="pick-open" disabled={!item||busy} title={pickLabel} onclick={()=>run(()=>inspect(id,false,true))}>
                         {#if item}
                             {#key revisions[id]}<div class="poster pick-poster" use:poster={id}><img alt="" hidden/><span aria-hidden="true">Preview</span></div>{/key}
                         {:else}<span class="pick-missing" aria-hidden="true">—</span>{/if}
-                        <span class="pick-name">{n+1}. {base(item?.path??'Unavailable')}</span>
+                        <span class="pick-name">{n+1}. {pickLabel}</span>
                         {#if durations[id]}<span>{durations[id]}</span>{/if}
                     </button>
                     <button disabled={!n||sharePending} aria-label={'Move pick '+(n+1)+' up'} title="Move up" onclick={()=>{const next=[...picks];next.splice(n,1);next.splice(n-1,0,id);change(next)}}>↑</button>
@@ -970,6 +1023,10 @@
     .inspector .file-actions {margin:10px 0 14px;padding-bottom:12px;border-bottom:1px solid var(--border);gap:8px}
     .file-actions button:not(.download-button),.inspector .chat {padding-inline:0}
     .inspector .chat {max-width:100%;margin-top:4px;text-align:left}
+    .session-context {margin:8px 0;padding:12px;background:var(--bg);border-radius:var(--radius)}
+    .session-context p {white-space:pre-wrap;overflow-wrap:anywhere;max-height:10rem;overflow:auto;user-select:text}
+    .session-context textarea {display:block;box-sizing:border-box;width:100%;margin-top:6px;padding:8px;resize:vertical;font:inherit;color:var(--text);background:var(--surface);border:1px solid var(--border);border-radius:var(--radius)}
+    .inspector .chat+.chat {margin-left:10px}
     .match {font-size:13px}
     .inspector details:last-of-type {border-top:1px solid var(--border);padding-top:12px;font-size:12px}
     .file-path {font-size:11px;user-select:text;line-height:1.6}

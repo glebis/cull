@@ -72,14 +72,16 @@ impl References {
         }
     }
     fn ingest(&mut self, root: &Path, line: &[u8]) {
+        if let Ok(event) = serde_json::from_slice(line) {
+            self.ingest_event(root, &event)
+        }
+    }
+    fn ingest_event(&mut self, root: &Path, event: &serde_json::Value) {
         static LINKS: LazyLock<regex::Regex> =
             LazyLock::new(|| regex::Regex::new(r"\]\(([^)\n]+)\)").unwrap());
         static CHECKSUM: LazyLock<regex::Regex> = LazyLock::new(|| {
             regex::Regex::new(r"(?:SHA2-256|SHA256)\(([^)\n]+)\)= ([0-9a-fA-F]{64})\b").unwrap()
         });
-        let Ok(event) = serde_json::from_slice::<serde_json::Value>(line) else {
-            return;
-        };
         if event["type"] != "response_item" {
             return;
         }
@@ -142,7 +144,7 @@ impl References {
     }
 }
 
-fn references(home: &Path, root: &Path, rollout: &Path) -> Option<Arc<References>> {
+fn local_rollout(home: &Path, rollout: &Path) -> Option<(PathBuf, fs::Metadata)> {
     let path = rollout.canonicalize().ok()?;
     if !path.starts_with(home.join(".codex/sessions")) || path.extension()? != "jsonl" {
         return None;
@@ -151,6 +153,11 @@ fn references(home: &Path, root: &Path, rollout: &Path) -> Option<Arc<References
     if !meta.is_file() || policy::source_is_dataless(&meta) {
         return None;
     }
+    Some((path, meta))
+}
+
+fn references(home: &Path, root: &Path, rollout: &Path) -> Option<Arc<References>> {
+    let (path, meta) = local_rollout(home, rollout)?;
     let modified = meta.modified().ok()?;
     if let Some(c) = CACHE.lock().ok()?.get(&path) {
         if c.modified == modified && c.size == meta.len() {
@@ -158,7 +165,28 @@ fn references(home: &Path, root: &Path, rollout: &Path) -> Option<Arc<References
         }
     }
     let mut result = References::default();
-    let mut reader = BufReader::with_capacity(65536, fs::File::open(&path).ok()?);
+    read_events(&path, |line| {
+        result.ingest(root, line);
+        true
+    })?;
+    let references = Arc::new(result);
+    let mut cache = CACHE.lock().ok()?;
+    if cache.len() >= 32 {
+        cache.clear()
+    }
+    cache.insert(
+        path,
+        Cached {
+            size: meta.len(),
+            modified,
+            references: references.clone(),
+        },
+    );
+    Some(references)
+}
+
+fn read_events(path: &Path, mut visit: impl FnMut(&[u8]) -> bool) -> Option<()> {
+    let mut reader = BufReader::with_capacity(65536, fs::File::open(path).ok()?);
     let mut buf = Vec::new();
     // Bound a record even when a session contains inline media.
     loop {
@@ -175,22 +203,69 @@ fn references(home: &Path, root: &Path, rollout: &Path) -> Option<Arc<References
             reader.skip_until(b'\n').ok()?;
             continue;
         }
-        result.ingest(root, &buf);
+        if !visit(&buf) {
+            break;
+        }
     }
-    let references = Arc::new(result);
-    let mut cache = CACHE.lock().ok()?;
-    if cache.len() >= 32 {
-        cache.clear()
-    }
-    cache.insert(
-        path,
-        Cached {
-            size: meta.len(),
-            modified,
-            references: references.clone(),
-        },
-    );
-    Some(references)
+    Some(())
+}
+
+// Only read request text for the file and chat the user explicitly opened.
+// Never use the session title or an unrelated later turn as a generation prompt.
+pub(super) fn request_for(home: &Path, path: &Path, thread: &str) -> Option<String> {
+    let db = Connection::open_with_flags(
+        home.join(".codex/state_5.sqlite"),
+        OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .ok()?;
+    let (root,log):(String,String)=db.query_row(
+        "SELECT cwd,rollout_path FROM threads WHERE id=?1 AND lower(trim(title)) NOT LIKE 'guardian review%'",
+        [thread], |row| Ok((row.get(0)?,row.get(1)?))).ok()?;
+    let (log, _) = local_rollout(home, Path::new(&log))?;
+    let mut request = None;
+    let mut found = None;
+    let mut best = Evidence::Folder;
+    let generated = home.join(".codex/generated_images").join(thread);
+    read_events(&log, |line| {
+        if let Ok(event) = serde_json::from_slice::<serde_json::Value>(line) {
+            let payload = &event["payload"];
+            if event["type"] == "event_msg" && payload["type"] == "user_message" {
+                request = payload["message"]
+                    .as_str()
+                    .map(|t| t.trim().chars().take(4000).collect::<String>())
+                    .filter(|t| !t.is_empty());
+                return true;
+            }
+            if path.starts_with(&generated)
+                && (payload["type"] == "image_generation_end"
+                    || payload["type"] == "image_generation_call")
+            {
+                let saved = payload["saved_path"]
+                    .as_str()
+                    .is_some_and(|p| Path::new(p) == path);
+                let matches_id = ["call_id", "id"]
+                    .iter()
+                    .filter_map(|k| payload[*k].as_str())
+                    .any(|id| path.file_stem().and_then(|v| v.to_str()) == Some(id));
+                if saved || matches_id {
+                    found = request.clone();
+                    return false;
+                }
+            }
+            if request.is_some() {
+                let mut refs = References::default();
+                refs.ingest_event(Path::new(&root), &event);
+                if let Some(&evidence) = refs.paths.get(path) {
+                    if evidence > best {
+                        best = evidence;
+                        found = request.clone();
+                    }
+                }
+            }
+        }
+        true
+    })?;
+    found
 }
 
 fn digest(path: &Path) -> Option<String> {
@@ -332,11 +407,13 @@ mod tests {
                 "out/final%20cut.mp4"
             };
             let reply = json!({"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"text":format!("[Watch]({target})")}]}});
+            let turn = json!({"type":"event_msg","payload":{"type":"user_message","message":"Make a short reel"}});
+            let later = json!({"type":"event_msg","payload":{"type":"user_message","message":"Unrelated follow-up"}});
             let output = json!({"type":"response_item","payload":{"type":"custom_tool_call_output","output":[{"text":format!("SHA2-256(final cut.mp4)= {hash}")}]}});
             fs::write(
                 &log,
                 if i == 0 {
-                    format!("{reply}\n{output}\n")
+                    format!("{turn}\n{reply}\n{output}\n{later}\n{reply}\n")
                 } else {
                     reply.to_string()
                 },
@@ -357,6 +434,11 @@ mod tests {
         let matches = related(&home, &video).unwrap();
         assert_eq!(matches.len(), 2);
         assert_eq!(matches[0].title, "delivery");
+        assert_eq!(
+            request_for(&home, &video, &matches[0].id).as_deref(),
+            Some("Make a short reel")
+        );
+        assert!(request_for(&home, &root.join("other.jpg"), &matches[0].id).is_none());
         assert_eq!(matches[0].evidence, Evidence::Verified);
         assert_eq!(matches[1].evidence, Evidence::Reply);
         let fallback = related(&home, &root.join("other/final cut.mp4")).unwrap();
