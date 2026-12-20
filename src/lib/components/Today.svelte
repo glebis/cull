@@ -1,5 +1,5 @@
 <script lang="ts">
-    import { clampFocusIndex, loupeStep } from '../keys-utils';
+    import { clampFocusIndex, loupeStep, LOUPE_TOGGLE_KEY } from '../keys-utils';
     import { onDestroy, tick } from 'svelte';
     import { convertFileSrc } from '@tauri-apps/api/core';
     import { listen, type UnlistenFn } from '@tauri-apps/api/event';
@@ -93,6 +93,9 @@
     function change(next:string[]){
         undo=[...undo.slice(-29),[...picks]];
         sets[name]=next; draft=undefined; shareIssue=''; status=next.length+' in '+name;save();
+    }
+    function togglePick(id:string){
+        change(changeSet(picks,picks.includes(id)?'drop':'keep',[id]));
     }
     async function run(task:()=>Promise<void>){
         if(busy)return;
@@ -343,7 +346,7 @@
             {id:'chat',label:'Open Codex Chat',hidden:!item.thread,action:()=>run(()=>todayChat(item.id))},
             {id:'keep-selected',label:'Add '+selectedItems.length+' to Picks',hidden:selectedItems.length<2,separatorBefore:true,action:keepSelection},
             {id:'keep',label:kept?'Remove from Picks':'Keep in Collection',separatorBefore:true,
-                action:()=>change(changeSet(picks,kept?'drop':'keep',[item.id]))},
+                action:()=>togglePick(item.id)},
         ];
     }
     function stopPlaylist(){
@@ -469,10 +472,16 @@
     }
     let expanded=$state(false);
     let stage=$state<HTMLDivElement>();
-    let sequence=$derived(fromPicks ? picks.filter(id=>index.has(id)) : items.map(item=>item.id));
+    // Keep the current clip and its neighbors reachable after removing a pick.
+    let reviewOrder=$state<string[]>([]);
+    let sequence=$derived(fromPicks ? reviewOrder : items.map(item=>item.id));
     let position=$derived(sequence.indexOf(active));
     function expandPreview(){
         if(!stage || expanded)return;
+        if(fromPicks){
+            reviewOrder=picks.filter(id=>index.has(id));
+            if(!reviewOrder.includes(active))reviewOrder.unshift(active);
+        }
         expanded=true;
         stage.focus({preventScroll:true});
         if(!document.fullscreenElement)void stage.requestFullscreen?.().catch(()=>{});
@@ -489,6 +498,11 @@
     }
     function previewKey(e:KeyboardEvent){
         if(!expanded || e.altKey || e.ctrlKey || e.metaKey)return;
+        if(e.key===LOUPE_TOGGLE_KEY && !e.shiftKey){
+            e.preventDefault();e.stopPropagation();
+            if(!e.repeat && current && !busy && !sharePending)togglePick(active);
+            return;
+        }
         const step=loupeStep(e.key);
         if(!step)return;
         // Handle before native video controls can seek or change volume.
@@ -512,20 +526,16 @@
             e.preventDefault();sourcesDisclosure.open=false;sourcesDisclosure.querySelector('summary')?.focus();return;
         }
         if(!dialog?.open)return;
-        if(expanded){
-            if(e.key==='Escape'||e.key==='f'||(e.code==='Space'&&!current?.video)){e.preventDefault();collapsePreview()}
-            else if(e.code==='Space'&&player&&e.target===stage){
-                e.preventDefault();
-                if(player.paused)void player.play().catch(()=>{});else player.pause();
-            }
-            return;
-        }
         if((e.metaKey||e.ctrlKey)&&!e.altKey&&!e.shiftKey&&(e.code==='KeyZ'||e.key.toLowerCase()==='z')){
             const target=e.target;
             if(target instanceof HTMLElement && (target.isContentEditable || target.matches('textarea,input:not(.command)') ||
                 (target instanceof HTMLInputElement && target.value)))return;
             e.preventDefault();
             if(!busy&&!sharePending&&!e.repeat)undoPick();
+            return;
+        }
+        if(expanded){
+            if(e.key==='Escape'||e.key==='f'){e.preventDefault();collapsePreview()}
             return;
         }
         if(e.key==='Escape'&&playlist&&!recording&&!finishing){e.preventDefault();returnToPicks();return}
@@ -687,7 +697,7 @@
                             <span class="file-line">{#if selectionSet.has(item.id)}<span class="selected-mark" aria-hidden="true">✓</span>{/if}<span class="filename">{base(item.path)}</span>{#if active===item.id}<span class="viewing">Viewing</span>{/if}</span>
                             <span class="metadata"><strong>{n+1}</strong> <span title="Last modified">{item.video?'Modified':item.generated?'Generated ·':item.codex_project?'Codex project ·':'Folder ·'} {time(item.modified)}</span></span>
                         </button>
-                        <button class="keep" tabindex={focusableCard===item.id?0:-1} aria-pressed={picks.includes(item.id)} aria-label={'Keep '+(n+1)} onclick={()=>change(changeSet(picks,picks.includes(item.id)?'drop':'keep',[item.id]))}>{picks.includes(item.id)?'Kept':'Keep'}</button>
+                        <button class="keep" tabindex={focusableCard===item.id?0:-1} aria-pressed={picks.includes(item.id)} aria-label={'Keep '+(n+1)} onclick={()=>togglePick(item.id)}>{picks.includes(item.id)?'Kept':'Keep'}</button>
                         {#if item.thread}<button class="chat" tabindex={focusableCard===item.id?0:-1} title={item.title??''} aria-label={'Open chat for '+(n+1)+' '+item.title} onclick={()=>run(()=>todayChat(item.id))}>Chat ↗</button>{/if}
                     </article>
                 {/each}
@@ -728,7 +738,14 @@
                     onclick={()=>expanded?collapsePreview():expandPreview()}>{expanded?'×':'⤢'}</button>
             {/if}
             {#if expanded}
-                <div class="stage-caption" aria-live="polite">{position+1} / {sequence.length} · {base(current.path)}</div>
+                <div class="stage-caption" aria-live="polite">
+                    <span>{position+1} / {sequence.length} · {base(current.path)}</span>
+                    <button class="keep" aria-pressed={picks.includes(active)} aria-keyshortcuts="Space"
+                        aria-label={'Keep in '+name} title={(picks.includes(active)?'Remove from ':'Add to ')+name+' (Space)'}
+                        disabled={busy||sharePending} onclick={()=>togglePick(active)}>
+                        {picks.includes(active)?'Kept':'Keep'} <kbd>Space</kbd>
+                    </button>
+                </div>
             {/if}
             </div>
             {#if source && current.cloud}<p class="related-context" role="status">{cloudJob?.id===active?cloudJob.message:'Cached preview · Original in iCloud'}</p>{/if}
@@ -924,7 +941,10 @@
     .media-stage video::-webkit-media-controls-fullscreen-button {display:none}
     .stage-toggle {position:absolute;top:6px;right:6px;background:var(--bg);color:var(--text);padding:4px 6px}
     .expanded .image-preview span,.expanded .stage-toggle {font-size:24px;right:16px;top:16px}
-    .stage-caption {position:absolute;left:16px;top:16px;max-width:70%;padding:5px 8px;border-radius:var(--radius);background:var(--bg);color:var(--text-caption);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:none}
+    .stage-caption {position:absolute;left:16px;top:16px;max-width:calc(100% - 88px);display:flex;align-items:center;gap:12px;padding:2px 6px 2px 10px;border-radius:var(--radius);background:var(--bg);color:var(--text-caption);font-size:12px;white-space:nowrap}
+    .stage-caption span {overflow:hidden;text-overflow:ellipsis}
+    .stage-caption .keep {flex:none;min-width:108px}
+    .stage-caption kbd {font:inherit;font-size:11px;color:var(--text-caption);margin-left:4px}
     .inspector input {background:var(--bg)}
     .grid {display:grid;grid-template-columns:repeat(auto-fill,minmax(min(150px,100%),1fr));gap:16px 14px;padding:2px 3px 4px;-webkit-user-select:none;user-select:none}
     article {min-width:0;padding:4px;border-radius:6px}

@@ -1,4 +1,4 @@
-import { clampFocusIndex, loupeStep } from './keys-utils';
+import { clampFocusIndex, loupeStep, LOUPE_TOGGLE_KEY } from './keys-utils';
 import { get } from 'svelte/store';
 import {
     images, selectedIds, focusedIndex, thumbnailSize, statusHint, viewMode,
@@ -784,7 +784,7 @@ function handleLoupeKeys(e: KeyboardEvent) {
         return;
     }
     switch (e.key) {
-        case ' ':
+        case LOUPE_TOGGLE_KEY:
             e.preventDefault();
             if (isSelectionModeActive()) {
                 toggleShortlistFocused();

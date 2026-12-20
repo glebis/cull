@@ -1,3 +1,5 @@
+export const LOUPE_TOGGLE_KEY = ' ';
+
 export function loupeStep(key: string): -1 | 0 | 1 {
     switch (key) {
         case 'ArrowLeft': case 'ArrowUp': case 'h': case 'k': return -1;
