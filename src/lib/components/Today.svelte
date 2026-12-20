@@ -20,6 +20,11 @@
     let checkingChats=$state(false), chatCheckFailed=$state(false);
     const evidenceText={verified:'Checksum matches',reply:'File linked in reply',reference:'Exact path mentioned',folder:''};
     let hasFileMatch=$derived(related.some(chat=>chat.evidence!=='folder'));
+    let cardFocus=$state(''), selectionAnchor=$state('');
+    let selection=$state<string[]>([]);
+    let gridElement=$state<HTMLDivElement>();
+    let sourcesDisclosure=$state<HTMLDetailsElement>();
+    let playlistFromGrid=$state(false);
     let active=$state(''), source=$state(''), player=$state<HTMLVideoElement>();
     let playlist=$state<{id:string;name:string}[]>();
     let playlistPosition=$state(0), playlistSrc=$state('');
@@ -60,6 +65,15 @@
         return item?.video?[{id,name:base(item.path)??'Video'}]:[];
     }));
     let grid=$derived(items.slice(0,limit));
+    let selectionSet=$derived(new Set(selection));
+    let selectedItems=$derived(items.filter(item=>selectionSet.has(item.id)));
+    let selectedVideos=$derived(selectedItems.filter(item=>item.video));
+    let focusableCard=$derived(grid.some(item=>item.id===cardFocus)?cardFocus:grid[0]?.id);
+    $effect(()=>{
+        const ids=new Set(items.map(item=>item.id));
+        if(selection.some(id=>!ids.has(id)))selection=selection.filter(id=>ids.has(id));
+        if(selectionAnchor&&!ids.has(selectionAnchor))selectionAnchor='';
+    });
     let showPreview=$derived(!picksOpen && !!current && (fromPicks || items.some(item=>item.id===active)));
     let frozen:string[]=[];
     let savedContext='';
@@ -117,7 +131,7 @@
             if(previous)({name,sets,history,notes,locale}=previous);
         }catch{ /* The review can still open without saved preferences. */ }
         const generation=++openGeneration;
-        day=dayKey(new Date()); search='';scope='all'; active='';source='';draft=undefined;
+        day=dayKey(new Date()); search='';scope='all'; active='';source='';draft=undefined;clearSelection();cardFocus='';
         picksOpen=false;fromPicks=false;shareIssue='';limit=48;status='';historyLoaded=false;scanFailed=false;
         feed={items:[],folders:[],skipped:0};
         dialog.showModal();
@@ -232,8 +246,85 @@
         {key:'generated', label:'Codex-generated only', icon:'M8 2c.4 3.5 2.5 5.6 6 6-3.5.4-5.6 2.5-6 6-.4-3.5-2.5-5.6-6-6 3.5-.4 5.6-2.5 6-6z'},
     ] as const;
     function toggleFilter(next:MediaScope){scope=scope===next?'all':next;limit=48;}
+    function clearSelection(){selection=[];selectionAnchor='';}
+    function chooseSingle(id:string){selection=[id];selectionAnchor=id;}
+    function toggleSelection(id:string){
+        selection=selectionSet.has(id)?selection.filter(other=>other!==id):[...selection,id];
+        selectionAnchor=id;
+    }
+    function chooseRange(id:string,fallback:string,add=false){
+        const ids=items.map(item=>item.id);
+        const anchor=ids.includes(selectionAnchor)?selectionAnchor:fallback;
+        const start=ids.indexOf(anchor), end=ids.indexOf(id);
+        if(start<0||end<0){chooseSingle(id);return}
+        selectionAnchor=anchor;
+        const range=ids.slice(Math.min(start,end),Math.max(start,end)+1);
+        selection=add?[...new Set([...selection,...range])]:range;
+    }
+    function cardClick(e:MouseEvent,item:TodayItem){
+        const fallback=cardFocus||active||item.id;
+        cardFocus=item.id;
+        if(e.shiftKey){chooseRange(item.id,fallback,e.metaKey||e.ctrlKey);return}
+        if(e.metaKey||e.ctrlKey){toggleSelection(item.id);return}
+        if(e.detail!==0||!selectionSet.has(item.id))chooseSingle(item.id);
+        void inspect(item.id);
+    }
+    function keepSelection(){
+        const ids=selectedItems.map(item=>item.id);
+        if(ids.length)change(changeSet(picks,'keep',ids));
+    }
+    async function moveGridFocus(id:string){
+        cardFocus=id;
+        await tick();
+        const card=gridElement?.querySelector<HTMLButtonElement>('[data-item-id="'+CSS.escape(id)+'"]');
+        card?.focus({preventScroll:true});
+        card?.scrollIntoView({block:'nearest',inline:'nearest'});
+    }
+    async function cardKey(e:KeyboardEvent,item:TodayItem,n:number){
+        if(e.altKey)return;
+        if(e.key==='ContextMenu'||(e.shiftKey&&e.key==='F10')){openMenu(e,item);return}
+        const command=e.metaKey||e.ctrlKey;
+        if(command&&e.key.toLowerCase()==='a'){
+            e.preventDefault();e.stopPropagation();selection=items.map(row=>row.id);selectionAnchor=item.id;return;
+        }
+        if(e.key==='Escape'&&!expanded&&!menu&&selection.length){
+            e.preventDefault();e.stopPropagation();clearSelection();return;
+        }
+        if(e.code==='Space'&&e.ctrlKey&&!e.metaKey){
+            e.preventDefault();e.stopPropagation();toggleSelection(item.id);return;
+        }
+        if(e.code==='Space'&&!command&&!item.video){
+            e.preventDefault();e.stopPropagation();
+            if(e.repeat)return;
+            if(active!==item.id||!showPreview||!source)await inspect(item.id);
+            await tick();
+            if(item.id===active&&source)expandImage();
+            return;
+        }
+        const lengths=gridElement?getComputedStyle(gridElement).gridTemplateColumns.split(' ').length:1;
+        const cols=Math.max(1,lengths);
+        let target=n;
+        switch(e.key){
+            case 'ArrowLeft':target=n-1;break;
+            case 'ArrowRight':target=n+1;break;
+            case 'ArrowUp':target=n-cols;break;
+            case 'ArrowDown':target=n+cols<grid.length?n+cols:(n<Math.floor((grid.length-1)/cols)*cols?grid.length-1:n);break;
+            case 'Home':target=0;break;
+            case 'End':target=grid.length-1;break;
+            default:return;
+        }
+        e.preventDefault();e.stopPropagation();
+        const next=grid[target];
+        if(!next)return;
+        if(e.shiftKey)chooseRange(next.id,item.id,command);
+        else if(!command)chooseSingle(next.id);
+        await moveGridFocus(next.id);
+    }
     function openMenu(event:MouseEvent|KeyboardEvent,item:TodayItem){
         event.preventDefault();
+        event.stopPropagation();
+        if(!selectionSet.has(item.id))chooseSingle(item.id);
+        cardFocus=item.id;
         const opener=event.currentTarget as HTMLElement;
         const rect=opener.getBoundingClientRect();
         const mouse=event instanceof MouseEvent && (event.clientX!==0||event.clientY!==0);
@@ -249,6 +340,7 @@
             {id:'path',label:'Copy Path',separatorBefore:true,action:()=>copy(item.path,'Path copied')},
             {id:'filename',label:'Copy Filename',action:()=>copy(base(item.path)??item.path,'Filename copied')},
             {id:'chat',label:'Open Codex Chat',hidden:!item.thread,action:()=>run(()=>todayChat(item.id))},
+            {id:'keep-selected',label:'Add '+selectedItems.length+' to Picks',hidden:selectedItems.length<2,separatorBefore:true,action:keepSelection},
             {id:'keep',label:kept?'Remove from Picks':'Keep in Collection',separatorBefore:true,
                 action:()=>change(changeSet(picks,kept?'drop':'keep',[item.id]))},
         ];
@@ -257,7 +349,11 @@
         playlistRun++;playlistPlayer?.pause();
         playlist=undefined;playlistSrc='';playlistError='';playlistHint='';
     }
-    function returnToPicks(){stopPlaylist();picksOpen=true;}
+    function returnToPicks(){
+        const backToGrid=playlistFromGrid;
+        stopPlaylist();picksOpen=!backToGrid;
+        if(backToGrid&&focusableCard)void moveGridFocus(focusableCard);
+    }
     function togglePicks(){
         if(playlist){returnToPicks();return}
         picksOpen=!picksOpen;if(picksOpen)player?.pause();
@@ -265,10 +361,16 @@
     async function playPickedVideos(){
         if(playlistPending)return;
         if(!pickedVideos.length){status='Keep a video before playing Picks.';return}
+        await playQueue(pickedVideos,false,missingPicks?'Unavailable picks aren’t in this playlist.':'');
+    }
+    async function playSelectedVideos(){
+        await playQueue(selectedVideos.map(item=>({id:item.id,name:base(item.path)??'Video'})),true,'');
+    }
+    async function playQueue(queue:{id:string;name:string}[],fromGrid:boolean,hint:string){
+        if(playlistPending||!queue.length)return;
         player?.pause();
-        const queue=pickedVideos.map(clip=>({...clip}));
-        playlist=queue;picksOpen=false;
-        playlistHint=missingPicks?'Unavailable picks aren’t in this playlist.':'';
+        playlist=queue.map(clip=>({...clip}));playlistFromGrid=fromGrid;picksOpen=false;
+        playlistHint=hint;
         await loadPlaylistClip(0);
     }
     async function loadPlaylistClip(position:number){
@@ -386,6 +488,9 @@
         else status='This file is no longer available.';
     }
     function shortcut(e:KeyboardEvent){
+        if(e.key==='Escape'&&sourcesDisclosure?.open&&sourcesDisclosure.contains(document.activeElement)){
+            e.preventDefault();sourcesDisclosure.open=false;sourcesDisclosure.querySelector('summary')?.focus();return;
+        }
         if(!dialog?.open)return;
         if(expanded){
             if(e.key==='Escape'||e.code==='Space'){e.preventDefault();collapseImage()}
@@ -456,8 +561,8 @@
 <dialog bind:this={dialog} data-today aria-label="Today media review" onclose={close}>
     <header>
         <h2>Today</h2>
+        <div class="browse-tools">
         <ReviewDatePicker value={day} onchange={next=>{day=next;limit=48}}/>
-        <input type="search" aria-label="Search folders or chat titles" placeholder="Folder or chat" bind:value={search}/>
         <div class="media-filters" role="group" aria-label="Media filters">
             {#each filters as filter (filter.key)}
                 <button class="icon filter-icon" type="button" aria-label={filter.label} title={filter.label} aria-pressed={scope===filter.key} onclick={()=>toggleFilter(filter.key)}>
@@ -465,6 +570,9 @@
                 </button>
             {/each}
         </div>
+        </div>
+        <input class="media-search" type="search" aria-label="Search folders or chat titles" placeholder="Folder or chat" bind:value={search}/>
+        <div class="window-tools">
         <button class="icon" type="button" aria-label="Refresh files" title="Refresh files" disabled={busy||scanning} onclick={()=>void refresh()}>
             <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M13.5 6A5.7 5.7 0 1 0 14 9"/><path d="M13.5 2.4V6H9.9"/></svg>
         </button>
@@ -474,16 +582,9 @@
                 <path d="m4 4 8 8m0-8-8 8"/>
             </svg>
         </button>
+        </div>
     </header>
-    <details class="sources">
-        <summary>Sources{feed.folders.length?' · '+feed.folders.length+' added':''}{feed.skipped?' · '+feed.skipped+' unavailable':''}</summary>
-        <p><strong>Codex images</strong> ~/.codex/generated_images</p>
-        <p><strong>Codex projects</strong> ~/Documents/Codex</p>
-        {#each feed.folders as path}
-            <p>{path} <button disabled={busy||scanning} onclick={()=>run(async()=>{await todayFolder(path);await refresh()})}>Stop watching</button></p>
-        {/each}
-        <button disabled={busy||scanning} onclick={()=>run(async()=>{await todayFolder(null);await refresh()})}>Add folder</button>
-    </details>
+    <div class="command-strip">
     <form onsubmit={e=>{e.preventDefault();void run(()=>execute(grid.map(i=>i.id)))}}>
         <button type="button" class:live={recording} disabled={finishing||busy} onclick={mic}>{recording?'Stop listening':finishing?'Finishing…':'Speak · ⌥ Space'}</button>
         <select aria-label="Speech language" bind:value={locale} onchange={save}><option value="en-US">EN</option><option value="ru-RU">RU</option></select>
@@ -492,17 +593,40 @@
             <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="currentColor"><path d="M5 2.5a.7.7 0 0 0-1 .6v9.8a.7.7 0 0 0 1 .6l7.2-4.9a.7.7 0 0 0 0-1.2L5 2.5Z"/></svg>
         </button>
     </form>
+    <details class="sources" bind:this={sourcesDisclosure}>
+        <summary>Sources</summary>
+        <div class="source-panel">
+        {#if feed.skipped}<p>{feed.skipped} unavailable</p>{/if}
+        <p><strong>Codex images</strong> ~/.codex/generated_images</p>
+        <p><strong>Codex projects</strong> ~/Documents/Codex</p>
+        {#each feed.folders as path}
+            <p>{path} <button disabled={busy||scanning} onclick={()=>run(async()=>{await todayFolder(path);await refresh()})}>Stop watching</button></p>
+        {/each}
+        <button disabled={busy||scanning} onclick={()=>run(async()=>{await todayFolder(null);await refresh()})}>Add folder</button>
+        </div>
+    </details>
+    </div>
+    <div class="activity-strip">
+    {#if selectedItems.length && !playlist}
+        <div class="selection-actions" role="group" aria-label="Selection actions">
+            <strong role="status">{selectedItems.length} selected</strong>
+            <button type="button" onclick={keepSelection}>Add to Picks</button>
+            {#if selectedVideos.length}<button type="button" onclick={()=>void playSelectedVideos()}>Play selected</button>{/if}
+            <button type="button" class="quiet-action" onclick={clearSelection}>Clear</button>
+        </div>
+    {/if}
     <div class="feed-status" role="status">
         {#if historyLoaded || feed.items.length}<strong>{items.length} files</strong>{/if}
         {#if scanning}<span>{historyLoaded?'Refreshing files…':feed.items.length?'Showing recent files · checking other dates…':'Scanning files…'}</span>
         {:else if scanFailed}<span>Couldn’t scan all sources. Try Refresh.</span>
         {:else if status}<span>{status}</span>{/if}
     </div>
+    </div>
     <div class="columns" class:with-inspector={!playlist&&(showPreview||picksOpen)}>
         {#if playlist}
             <section class="playlist" aria-label="Selected videos">
                 <div class="playlist-head">
-                    <button type="button" class="playlist-back" onclick={returnToPicks}>‹ Back to Picks</button>
+                    <button type="button" class="playlist-back" onclick={returnToPicks}>‹ {playlistFromGrid?'Back to grid':'Back to Picks'}</button>
                     <span role="status">Clip {playlistPosition+1} of {playlist.length} · {playlist[playlistPosition]?.name}</span>
                 </div>
                 <div class="playlist-stage">
@@ -522,21 +646,13 @@
             </section>
         {:else}
         <section aria-label="Numbered media">
-            <div class="grid">
+            <div class="grid" bind:this={gridElement}>
                 {#each grid as item,n (item.id)}
-                    <article class:selected={active===item.id}>
-                        <button class="card" aria-describedby={durations[item.id]?'duration-'+item.id:undefined} aria-current={active===item.id?true:undefined} title={item.path} aria-label={'Open '+(n+1)+' '+base(item.path)} onclick={()=>void inspect(item.id)}
-                            oncontextmenu={e=>openMenu(e,item)}
-                            onkeydown={async e=>{
-                                if(e.code==='Space'&&!e.altKey&&!item.video){
-                                    e.preventDefault();e.stopPropagation();
-                                    if(e.repeat)return;
-                                    if(active!==item.id||!showPreview||!source)await inspect(item.id);
-                                    await tick();
-                                    if(item.id===active&&source)expandImage();
-                                    return;
-                                }
-                                if(e.key==='ContextMenu'||(e.shiftKey&&e.key==='F10'))openMenu(e,item)}}>
+                    <article class:selected={selectionSet.has(item.id)}>
+                        <button class="card" data-item-id={item.id} tabindex={focusableCard===item.id?0:-1}
+                            aria-pressed={selectionSet.has(item.id)} aria-describedby={durations[item.id]?'duration-'+item.id:undefined}
+                            aria-current={active===item.id?true:undefined} title={item.path} aria-label={'Open '+(n+1)+' '+base(item.path)}
+                            onclick={e=>cardClick(e,item)} oncontextmenu={e=>openMenu(e,item)} onkeydown={e=>void cardKey(e,item,n)}>
                             {#key revisions[item.id]}
                                 <div class="poster" use:poster={item.id}>
                                     <img alt="" hidden/><span>Waiting for preview…</span>
@@ -544,11 +660,11 @@
                                     {#if item.video && durations[item.id]}<span class="duration" id={'duration-'+item.id}>{durations[item.id]}</span>{/if}
                                 </div>
                             {/key}
-                            <span class="file-line"><span class="filename">{base(item.path)}</span>{#if active===item.id}<span class="viewing">Viewing</span>{/if}</span>
+                            <span class="file-line">{#if selectionSet.has(item.id)}<span class="selected-mark" aria-hidden="true">✓</span>{/if}<span class="filename">{base(item.path)}</span>{#if active===item.id}<span class="viewing">Viewing</span>{/if}</span>
                             <span class="metadata"><strong>{n+1}</strong> <span title="Last modified">{item.video?'Modified':item.generated?'Generated ·':item.codex_project?'Codex project ·':'Folder ·'} {time(item.modified)}</span></span>
                         </button>
-                        <button class="keep" aria-pressed={picks.includes(item.id)} aria-label={'Keep '+(n+1)} onclick={()=>change(changeSet(picks,picks.includes(item.id)?'drop':'keep',[item.id]))}>{picks.includes(item.id)?'Kept':'Keep'}</button>
-                        {#if item.thread}<button class="chat" title={item.title??''} aria-label={'Open chat for '+(n+1)+' '+item.title} onclick={()=>run(()=>todayChat(item.id))}>Chat ↗</button>{/if}
+                        <button class="keep" tabindex={focusableCard===item.id?0:-1} aria-pressed={picks.includes(item.id)} aria-label={'Keep '+(n+1)} onclick={()=>change(changeSet(picks,picks.includes(item.id)?'drop':'keep',[item.id]))}>{picks.includes(item.id)?'Kept':'Keep'}</button>
+                        {#if item.thread}<button class="chat" tabindex={focusableCard===item.id?0:-1} title={item.title??''} aria-label={'Open chat for '+(n+1)+' '+item.title} onclick={()=>run(()=>todayChat(item.id))}>Chat ↗</button>{/if}
                     </article>
                 {/each}
             </div>
@@ -700,7 +816,29 @@
     dialog[open] {display:flex;flex-direction:column;gap:12px}
     header,form,.row {display:flex;align-items:center;gap:var(--spacing);flex-wrap:wrap}
     h2,h3 {font-weight:600;margin:8px 0}
-    h2 {margin-right:12px}
+    h2 {margin-right:4px}
+    header {gap:8px 12px}
+    .browse-tools,.window-tools {display:flex;align-items:center;gap:4px;flex-shrink:0}
+    .window-tools {margin-left:auto}
+    .media-search {flex:1 1 11rem;min-width:9rem;max-width:22rem}
+    .command-strip {display:flex;align-items:center;gap:8px 14px;flex-wrap:wrap}
+    .command-strip form {flex:0 1 44rem;min-width:min(100%,290px)}
+    .sources {position:relative;overflow:visible;margin-left:auto}
+    .sources summary {padding:5px 2px}
+    .source-panel {position:absolute;right:0;top:calc(100% + 6px);width:min(360px,calc(96vw - 32px));max-height:42vh;overflow:auto;z-index:5;background:var(--surface);padding:10px 12px;border-radius:6px;box-shadow:0 9px 24px #0007}
+    .activity-strip,.selection-actions {display:flex;align-items:center;gap:6px 12px;flex-wrap:wrap}
+    .activity-strip {justify-content:space-between;min-height:28px}
+    .activity-strip .feed-status {margin-left:auto}
+    .selection-actions button {color:var(--blue)}
+    .selection-actions .quiet-action {color:var(--text-secondary)}
+    .selected-mark {color:var(--blue);flex:none;font-weight:650}
+    .file-line .filename {flex:1}
+    .card:focus-visible {outline-offset:-1px}
+    @media(max-width:680px){
+        .media-search {flex:1 1 8rem;min-width:8rem}
+        .command-strip form {flex:1 1 100%}
+        .activity-strip .feed-status {margin-left:0}
+    }
     .media-filters {display:flex;align-items:center;gap:2px;flex-shrink:0}
     .filter-icon {color:var(--text-secondary)}
     .filter-icon[aria-pressed=true],.download-button {color:var(--blue);background:color-mix(in srgb,var(--blue) 15%,var(--surface));border-radius:3px}
@@ -750,7 +888,7 @@
     .image-preview.expanded img {height:100%;max-height:100%;object-fit:contain}
     .image-preview.expanded span {font-size:24px;right:16px;top:16px}
     .inspector input {background:var(--bg)}
-    .grid {display:grid;grid-template-columns:repeat(auto-fill,minmax(min(150px,100%),1fr));gap:16px 14px;padding:2px 3px 4px}
+    .grid {display:grid;grid-template-columns:repeat(auto-fill,minmax(min(150px,100%),1fr));gap:16px 14px;padding:2px 3px 4px;-webkit-user-select:none;user-select:none}
     article {min-width:0;padding:4px;border-radius:6px}
     article.selected {background:color-mix(in srgb,var(--blue) 12%,var(--surface))}
     .card {display:block;width:100%;text-align:left;padding:2px 4px 4px}
