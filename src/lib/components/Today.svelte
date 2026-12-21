@@ -247,15 +247,14 @@
     });
     let copyDraft=$state<string>();
     const copyValue=$derived(copyDraft??bothName);
-    function validateCopy(value:string){
-        return bothName && conflict ? collectionNameError(value,sets,JSON.parse(conflict).sets) : '';
+    const copyError=$derived(bothName && conflict ? collectionNameError(copyValue,sets,JSON.parse(conflict).sets) : '');
+    function editCopyName(value?:string){
+        copyDraft=value;
+        bothError='';
+        quitError='';
     }
-    const copyError=$derived(validateCopy(copyValue));
-    let inlineDraft=$state<string>();
-    const inlineValue=$derived(inlineDraft??bothName);
-    const inlineError=$derived(validateCopy(inlineValue));
     function saveInline(){
-        if(bothName && !inlineError && !quitDialog.open)save(true,true,inlineValue);
+        if(bothName && !copyError && !quitDialog.open)save(true,true,copyValue);
     }
     let savedCopy=$state('');
     let bothError=$state('');
@@ -280,7 +279,6 @@
             if(payload!==label || quitDialog.open || quitting)return;
             if(!unsaved){void finishQuit(true);return}
             quitError='';
-            copyDraft=inlineDraft;
             checkConflict();
             quitDialog.showModal();
             if(conflict!==undefined)cancelQuit.focus();
@@ -354,7 +352,7 @@
                 throw new Error('Picks changed in another window');
             }
             localStorage.setItem(key,next);
-            inlineDraft=undefined;
+            copyDraft=undefined;
             conflict=undefined;
             if(combined){
                 ({name,sets,history,notes,locale,pickPaths,marked}=combined);
@@ -401,7 +399,7 @@
     function selectSet(next:string){
         if(!next || Object.hasOwn(Object.prototype,next))return;
         if(!Object.hasOwn(sets,next)) sets[next]=[];
-        if(name!==next)inlineDraft=undefined;
+        if(name!==next)copyDraft=undefined;
         name=next; newName=''; undo=[]; draft=undefined; shareIssue=''; save();
     }
     function change(next:string[]){
@@ -1001,7 +999,15 @@
         }else finishPreview();
     }
     function previewKey(e:KeyboardEvent){
-        if(quitDialog?.open)return;
+        if(quitDialog?.open){
+            // Consume Escape before WebKit can forward it to the restored Picks input.
+            if(e.key==='Escape' && !e.isComposing){
+                e.preventDefault();
+                e.stopPropagation();
+                if(!e.repeat)void finishQuit(false);
+            }
+            return;
+        }
         if(dialog?.open && !menu && !playlist && !e.isComposing && !e.metaKey && !e.ctrlKey && !e.altKey &&
             (e.key==='>' || (e.shiftKey && (e.key==='.' || e.code==='Period'))) &&
             !(e.target instanceof HTMLElement && (e.target.isContentEditable || e.target.matches('input,textarea,select')))){
@@ -1139,13 +1145,13 @@
     {#if unsaved}
         <div class="save-warning" class:conflicted={conflict!==undefined}>
             {#if conflict!==undefined}
-                <span role="alert" id="inline-copy-feedback">{inlineError||bothError||(bothName?'Another window saved changes.':'Another window saved changes. Replacing will overwrite them.')}</span>
+                <span role="alert" id="inline-copy-feedback">{copyError||bothError||(bothName?'Another window saved changes.':'Another window saved changes. Replacing will overwrite them.')}</span>
                 {#if bothName}
                     <label class="copy-field">
                         New collection name
-                        <input value={inlineValue} autocomplete="off" spellcheck="false"
-                            aria-invalid={!!inlineError} aria-describedby="inline-copy-feedback"
-                            oninput={e=>{inlineDraft=e.currentTarget.value;bothError=''}}
+                        <input value={copyValue} autocomplete="off" spellcheck="false"
+                            aria-invalid={!!copyError} aria-describedby="inline-copy-feedback"
+                            oninput={e=>{editCopyName(e.currentTarget.value)}}
                             onkeydown={e=>{
                                 if(e.isComposing)return;
                                 if(e.key==='Enter'){
@@ -1153,14 +1159,14 @@
                                     if(!e.repeat)saveInline();
                                 }else if(e.key==='Escape'){
                                     e.preventDefault();
-                                    inlineDraft=undefined;bothError='';
+                                    editCopyName();
                                     e.currentTarget.blur();
                                 }
                             }}/>
                     </label>
                 {/if}
                 <div class="save-actions">
-                    {#if bothName}<button type="button" class="both" disabled={!!inlineError} onclick={saveInline}>Save Both</button>{/if}
+                    {#if bothName}<button type="button" class="both" disabled={!!copyError} onclick={saveInline}>Save Both</button>{/if}
                     <button type="button" onclick={()=>save(true)}>Replace saved</button>
                 </div>
             {:else}
@@ -1643,7 +1649,7 @@
             New collection name
             <input value={copyValue} disabled={quitting} autocomplete="off" spellcheck="false"
                 aria-invalid={!!copyError} aria-describedby="copy-feedback"
-                oninput={e=>{copyDraft=e.currentTarget.value;quitError=''}}
+                oninput={e=>{editCopyName(e.currentTarget.value)}}
                 onkeydown={e=>{
                     if(e.key==='Enter' && !e.isComposing){
                         e.preventDefault();
