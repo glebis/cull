@@ -19,12 +19,13 @@ describe('first-run onboarding (UX-03 + UX-04)', () => {
         });
 
         it('hints at drag-and-drop import', () => {
-            expect(grid.toLowerCase()).toContain('drag');
-            expect(grid.toLowerCase()).toContain('drop');
+            expect(grid).toContain('Or drop a folder here.');
+            expect(grid).toContain('aria-describedby="library-empty-hint"');
         });
 
-        it('mentions the agent/MCP import path', () => {
-            expect(grid).toContain('MCP');
+        it('keeps the first screen focused on local import rather than integration setup', () => {
+            expect(grid).toContain('No media imported');
+            expect(grid).not.toContain('Agents can import for you too');
         });
 
         it('no longer points users at the sidebar as the only path', () => {

@@ -7,6 +7,9 @@
     import ReferencedSourceToolbar from '$lib/components/ReferencedSourceToolbar.svelte';
     import StatusBar from '$lib/components/StatusBar.svelte';
     import Grid from '$lib/components/Grid.svelte';
+    import Today from '$lib/components/Today.svelte';
+    import RecentItems from '$lib/components/RecentItems.svelte';
+    import type { TodayItem } from '$lib/api';
     import Compare from '$lib/components/Compare.svelte';
     import Loupe from '$lib/components/Loupe.svelte';
     import Canvas from '$lib/components/Canvas.svelte';
@@ -111,6 +114,9 @@
     let reviewProposalId = $state<string | null>(null);
 
     let immersive = $derived($viewMode === 'loupe' || $viewMode === 'compare');
+    let todayReview:ReturnType<typeof Today>|undefined = $state();
+    function openToday(item?:TodayItem){ void todayReview?.show(item); }
+    async function loadRecent(){ return await todayReview?.recentItems() ?? []; }
     let noSidebar = $derived(immersive || !$sidebarVisible);
     let reviewProposal = $derived(agentProposals.find(p => p.id === reviewProposalId) ?? null);
     let agentCandidateCount = $derived(proposalCandidateIds().length);
@@ -1172,12 +1178,13 @@
     <PreviewDisplay />
 {:else}
     <UpdateBanner />
+    <Today bind:this={todayReview} />
     <div class="app-shell" class:no-sidebar={noSidebar} class:selection-active={!!$selectionRun} class:zen={$zenMode} class:agent-pinned={$agentPanelPinned && !$zenMode}>
         {#if !$zenMode}
             <TabBar />
         {/if}
         {#if !noSidebar && !$zenMode}
-            <Sidebar />
+            <Sidebar onToday={()=>openToday()} />
         {/if}
         <ImportBanner />
         {#if $selectionRun}
@@ -1189,6 +1196,9 @@
                     <CommandBar />
                 </div>
                 <ReferencedSourceToolbar />
+                {#if !$zenMode && !$selectionRun && !$activeSmartCollection && !$activeFolder && !$activeCollection && !$activeDetectedClass && !$minSizeFilter}
+                    <RecentItems {loadRecent} {openToday} />
+                {/if}
                 <Grid />
             </div>
         {:else if $viewMode === 'compare'}

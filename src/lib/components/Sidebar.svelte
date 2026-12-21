@@ -1,5 +1,4 @@
 <script lang="ts">
-    import Today from "./Today.svelte";
     import { convertFileSrc } from '@tauri-apps/api/core';
     import { open } from '@tauri-apps/plugin-dialog';
     import { listen, type UnlistenFn } from '@tauri-apps/api/event';
@@ -13,6 +12,7 @@
     import { onDestroy, onMount } from 'svelte';
     import { get } from 'svelte/store';
 
+    let { onToday }: {onToday:()=>void} = $props();
     let importing = $state(false);
     let importCurrent = $state(0);
     let importTotal = $state(0);
@@ -1376,7 +1376,7 @@
 <aside class="sidebar" aria-label="Library sidebar">
     <div class="sidebar-scroll">
         <SessionSwitcher />
-        <Today />
+        <button class="today-launch" onclick={onToday}>Today <span>Media review</span></button>
         <DevicesSection onimportfolder={handleImportFolder} onrevealfolder={revealFolder} oncopypath={copyFolderPath} />
 
     {#if $activeSession}
@@ -1947,6 +1947,9 @@
            the sidebar, secondary text uses the caption-bright variant. */
         --text-secondary: var(--text-caption);
     }
+    .today-launch {display:flex;justify-content:space-between;gap:8px;width:100%;padding:var(--spacing);font:inherit;color:var(--blue);background:var(--bg);border:0;cursor:pointer}
+    .today-launch:hover {background:var(--surface)}
+    .today-launch:focus-visible {outline:1px solid var(--blue);outline-offset:-1px}
     .sidebar-scroll {
         flex: 1 1 auto;
         min-height: 0;

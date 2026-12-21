@@ -128,7 +128,9 @@ function makeMockImage(i: number) {
 // snapshot covers the whole resolved scope instead of the visible page.
 function selectionFixtureImageCount(): number {
   if (typeof window === 'undefined') return 20;
-  const requested = Number(new URLSearchParams(window.location.search).get('selectionImages'));
+  const params = new URLSearchParams(window.location.search);
+  if (params.has('emptyLibrary')) return 0;
+  const requested = Number(params.get('selectionImages'));
   if (!Number.isFinite(requested) || requested < 1) return 20;
   return Math.min(Math.floor(requested), 500);
 }
@@ -851,9 +853,9 @@ const MOCK_HANDLERS: Record<string, (...args: any[]) => any> = {
     const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360"><rect width="640" height="360" fill="#0c0c12"/><text x="320" y="180" text-anchor="middle" fill="#e0e0e0">${args.imageId}</text></svg>`;
     return { bytes: Array.from(new TextEncoder().encode(svg)), mime_type: 'image/svg+xml' };
   },
-  today_scan: () => ({folders:[],skipped:0,items:(new URLSearchParams(location.search).get('todayCloudView')==='viewport'?[...Array.from({length:24},(_,n)=>'local-'+n),'near',...Array.from({length:20},(_,n)=>'middle-'+n),'far']:new URLSearchParams(location.search).has('todayCloudView')?['a','b','f','clip']:new URLSearchParams(location.search).has('todayDateRange')?['a','b','f','clip']:new URLSearchParams(location.search).has('todayFinder')?['a','b','clip','red','blue','f']:new URLSearchParams(location.search).has('todayPlaylist')?['a','red','blue']:new URLSearchParams(location.search).has('todayEvidence')?['a','b','clip']:['a','b']).map(id=>({
+  today_scan: () => { const count=window as Window & {__CULL_TODAY_SCANS__?:number}; count.__CULL_TODAY_SCANS__=(count.__CULL_TODAY_SCANS__??0)+1; return ({folders:[],skipped:0,items:(new URLSearchParams(location.search).get('todayCloudView')==='viewport'?[...Array.from({length:24},(_,n)=>'local-'+n),'near',...Array.from({length:20},(_,n)=>'middle-'+n),'far']:new URLSearchParams(location.search).has('todayCloudView')?['a','b','f','clip']:new URLSearchParams(location.search).has('todayDateRange')?['a','b','f','clip']:new URLSearchParams(location.search).has('todayFinder')?['a','b','clip','red','blue','f']:new URLSearchParams(location.search).has('todayPlaylist')?['a','red','blue']:new URLSearchParams(location.search).has('todayEvidence')?['a','b','clip']:['a','b']).map(id=>({
     id,size_bytes:2048,cloud:new URLSearchParams(location.search).has('todayCloudView')?id!=='a'&&!/^(local|middle)-/.test(id)&&!(window as any).__CULL_VIEW_READY__?.includes(id):id==='clip'&&new URLSearchParams(location.search).has('cachedCloud'),path:'/mock/'+id+(['clip','red','blue'].includes(id)?'.mp4':'.png'),modified:new URLSearchParams(location.search).has('todayDateRange') ? (()=>{const d=new Date();d.setHours(id==='a'?23:0,id==='a'?59:0,0,0);d.setDate(d.getDate()+(['f','b','a','clip'].indexOf(id)-2));return d.getTime()})() : Date.now(),video:['clip','red','blue'].includes(id),generated:id==='a',codex_project:id!=='a',thread:id==='a'?id:null,title:'Test '+id
-  }))}),
+  }))}) },
   today_related: (_:any,args:{id:string}) => new URLSearchParams(location.search).has('todayPlaylist') && args.id==='red'
     ? [{id:'red-chat',title:'Red clip',evidence:'reply'}]
     : new URLSearchParams(location.search).has('todayEvidence')

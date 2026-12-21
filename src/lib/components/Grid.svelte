@@ -523,19 +523,12 @@
             <div class="empty-hint">{scopeCopy.hint}</div>
         </div>
     {:else if libraryViewState === 'empty'}
-        <div class="empty">
-            <div class="empty-icon">&#9776;</div>
-            <div class="empty-text">Your library is empty</div>
-            <button
-                class="empty-import-btn"
-                onclick={importFolderFromEmptyState}
-                disabled={importingFromEmptyState}
-            >
-                {importingFromEmptyState ? 'Importing…' : '+ Import Folder'}
-            </button>
-            <div class="empty-hint">or drag &amp; drop a folder of images anywhere in this window</div>
-            <div class="empty-hint">Agents can import for you too — connect via the Cull MCP server</div>
-        </div>
+        <section class="empty library-empty" aria-labelledby="library-empty-heading">
+            <h2 id="library-empty-heading">No media imported</h2>
+            <button class="empty-import-btn" onclick={importFolderFromEmptyState} disabled={importingFromEmptyState}
+                aria-describedby="library-empty-hint">{importingFromEmptyState ? 'Importing…' : 'Import Folder'}</button>
+            <p id="library-empty-hint">Or drop a folder here.</p>
+        </section>
     {:else}
         <div class="grid-scroll" style="height: {totalHeight}px; position: relative;">
             {#if size <= GRID_OVERVIEW_MAX_SIZE}
@@ -591,6 +584,10 @@
         height: 100%;
         gap: 8px;
     }
+    .library-empty {min-height:180px;padding:var(--spacing);gap:10px;text-align:center}
+    .library-empty h2 {margin:0 0 6px;color:var(--text);font-size:18px;font-weight:600}
+    .library-empty p {margin:0;color:var(--text-caption);font-size:12px}
+    .library-empty .empty-import-btn:focus-visible {outline:2px solid var(--blue);outline-offset:3px}
     .load-error {
         display: flex;
         flex-direction: column;

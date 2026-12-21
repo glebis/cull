@@ -335,20 +335,39 @@
         if(!expanded&&!recording&&!finishing&&!busy&&!draft&&!document.hidden&&dialog.open)
             void refresh();
     }
-    async function show(){
+    let recentScan:Promise<TodayFeed>|undefined;
+    export async function recentItems(){
+        if(dialog.open){
+            if(scanJob)await scanJob;
+            return feed.items.slice(0,6);
+        }
+        // Keep the native review index in sync: don't run this scan alongside Today.
+        recentScan??=todayScan(true).finally(()=>{recentScan=undefined});
+        return (await recentScan).items.slice(0,6);
+    }
+    export async function show(item?:TodayItem){
+        if(dialog.open)return;
         try{
             const previous=JSON.parse(localStorage.getItem(key)??'null');
             if(previous)({name,sets,history,notes,locale,pickPaths={},marked=[]}=previous);
         }catch{ /* The review can still open without saved preferences. */ }
         const generation=++openGeneration;
-        day=dayKey(new Date());rangeEnd=''; search='';scope='all'; active='';source='';draft=undefined;clearSelection();cardFocus='';
+        day=dayKey(item?new Date(item.modified):new Date());rangeEnd=''; search='';scope='all'; active='';source='';draft=undefined;clearSelection();cardFocus='';
         detail='compact';picksOpen=false;fromPicks=false;deletionPanel=false;fromDeletion=false;shareIssue='';limit=48;status='';historyLoaded=false;scanFailed=false;
         feed={items:[],folders:[],skipped:0};
         dialog.showModal();
+        if(recentScan)await recentScan.catch(()=>{});
         if(scanJob)await scanJob;
         if(dialog.open && generation===openGeneration)await refresh(true);
+        if(item && dialog.open && generation===openGeneration){
+            if(!index.has(item.id))await refresh();
+            if(dialog.open && generation===openGeneration){
+                if(index.has(item.id))void inspect(item.id);
+                else status='This recent item is no longer available.';
+            }
+        }
         if(dialog.open && generation===openGeneration){
-            background();
+            if(!historyLoaded)background();
             timer=setInterval(background,30000);
         }
     }
@@ -969,7 +988,6 @@
 </script>
 
 <svelte:window onkeydowncapture={previewKey} onkeydown={shortcut} onkeyup={e=>{if(e.code==='Space'&&holding){holding=false;if(recording)void mic();else resetMic()}}} />
-<button class="launch" onclick={show}>Today <span>Media review</span></button>
 <dialog bind:this={dialog} data-today aria-label="Today media review" onclose={close}>
     <header>
         <h2>Today</h2>
@@ -1098,7 +1116,10 @@
                 {#each grid as item,n (item.id)}
                     <article class:selected={selectionSet.has(item.id)} use:trackCloudCard={item.cloud?item.id:undefined}>
                         <button class="card" data-item-id={item.id} tabindex={focusableCard===item.id?0:-1}
-                            aria-pressed={selectionSet.has(item.id)} aria-describedby={!minimal && durations[item.id]?'duration-'+item.id:undefined}
+                            aria-pressed={selectionSet.has(item.id)} aria-describedby={[
+                                item.cloud||cloudPosters[item.id]?'cloud-'+item.id:'',
+                                !minimal&&durations[item.id]?'duration-'+item.id:'',
+                            ].filter(Boolean).join(' ')||undefined}
                             aria-current={active===item.id?true:undefined} title={item.path} aria-label={'Open '+(n+1)+' '+base(item.path)}
                             onclick={e=>cardClick(e,item)} oncontextmenu={e=>openMenu(e,item)} onkeydown={e=>void cardKey(e,item,n)}>
                             {#key revisions[item.id]}
@@ -1106,7 +1127,7 @@
                                     <img alt="" hidden/><span class="preview-message">Waiting for preview…</span>
                                     {#if !minimal}<span class="number">{n+1}</span>{/if}
                                     {#if item.cloud || cloudPosters[item.id]}
-                                        <span class="cloud-mark" title="Original in iCloud" aria-label="Original in iCloud">
+                                        <span class="cloud-mark" id={'cloud-'+item.id} title="Original in iCloud" aria-label="Original in iCloud">
                                             <svg width="15" height="12" viewBox="0 0 18 14" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M5 12a4 4 0 0 1-.7-8A5 5 0 0 1 14 5a3.5 3.5 0 0 1 0 7Z"/></svg>
                                         </span>
                                     {:else if minimal}
@@ -1428,8 +1449,7 @@
 </dialog>
 
 <style>
-    .launch,dialog {color:var(--text);background:var(--bg);font:inherit}
-    .launch {display:flex;justify-content:space-between;width:100%;padding:var(--spacing);color:var(--blue)}
+    dialog {color:var(--text);background:var(--bg);font:inherit}
     dialog {box-sizing:border-box;inset:0;margin:0;width:100%;max-width:none;height:100vh;max-height:none;border:none;border-radius:0;padding:16px}
     dialog[open] {display:flex;flex-direction:column;gap:12px}
     header,form,.row {display:flex;align-items:center;gap:var(--spacing);flex-wrap:wrap}
@@ -1517,7 +1537,7 @@
     .file-metadata dt {color:var(--text-caption)}
     .file-metadata dd {margin:0;overflow-wrap:anywhere}
     .image-preview {display:block;position:relative;width:100%;padding:0;cursor:zoom-in}
-    .image-preview span,.poster .cloud-mark {position:absolute;top:6px;right:6px;background:var(--bg);color:var(--text);border-radius:var(--radius);padding:4px 6px;display:grid;place-items:center}
+    .image-preview span {position:absolute;top:6px;right:6px;background:var(--bg);color:var(--text);border-radius:var(--radius);padding:4px 6px;display:grid;place-items:center}
     /* A transformed or scrolling inspector can trap the fixed preview in WebKit. */
     .inspector.reviewing {overflow:visible}
     .media-stage {position:relative;outline:none}
@@ -1555,7 +1575,14 @@
     .card .poster {height:var(--poster-height);margin:0;padding:0;overflow:hidden;border-radius:var(--radius)}
     .card .poster img:global([data-tall]) {object-fit:cover;object-position:center top;mask-image:linear-gradient(to bottom,var(--bg) 83%,transparent)}
     .card .poster img {width:100%;max-height:var(--poster-height);min-width:0}
-    .card .number {position:absolute;top:6px;left:6px;padding:2px 6px;border-radius:var(--radius);background:var(--bg);color:var(--text);font-variant-numeric:tabular-nums}
+    .card .poster {isolation:isolate}
+    /* Invert the pixels underneath the corner marks, not the whole thumbnail. */
+    .card .poster .number,.card .poster .cloud-mark {position:absolute;top:7px;color:white;mix-blend-mode:difference;pointer-events:none}
+    .card .poster .number {left:8px;font-variant-numeric:tabular-nums;font-weight:650;line-height:1}
+    .card .poster .cloud-mark {right:8px;display:grid;place-items:center;pointer-events:auto}
+    @media(forced-colors:active){
+        .card .poster .number,.card .poster .cloud-mark {color:CanvasText;mix-blend-mode:normal}
+    }
     .card[aria-current=true] .poster,article.selected .poster {outline:2px solid var(--blue);outline-offset:2px}
     .minimal .preview-message,.card img:not([hidden]) ~ .missing-preview,.card .preview-message:has(~ .cloud-mark) {display:none}
     .card img[hidden] ~ .cloud-mark {inset:0;margin:auto;width:24px;height:20px;background:none;color:var(--text-caption)}

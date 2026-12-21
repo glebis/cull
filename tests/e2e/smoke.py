@@ -5,6 +5,7 @@ This suite intentionally exercises the Vite browser build with the E2E Tauri
 mock. It must not touch the real Cull database or native filesystem actions.
 """
 
+import base64
 import os
 import re
 import sys
@@ -1996,6 +1997,80 @@ def test_selection_archive_restore(page: Page) -> None:
     expect_focused_state(page, ", Shortlisted,")
 
 
+def test_first_screen_recent_items(page: Page) -> None:
+    try:
+        page.set_viewport_size({"width": 960, "height": 640})
+        page.goto(f"{URL}?emptyLibrary=1")
+        expect(page.locator(".tabbar")).to_be_visible()
+        expect(page.get_by_role("heading", name="No media imported")).to_be_visible()
+        expect(page.get_by_role("button", name="Import Folder", exact=True)).to_be_visible()
+        toggle = page.get_by_role("button", name="Recent items", exact=True)
+        expect(toggle).to_have_attribute("aria-expanded", "false")
+        assert page.evaluate("window.__CULL_TODAY_SCANS__ || 0") == 0
+        toggle.click()
+        panel = page.get_by_role("region", name="Recent items on the first screen")
+        expect(panel.get_by_text("Recently modified · Codex media", exact=True)).to_be_visible()
+        panel.get_by_role("button", name=re.compile(r"^b\.png")).click()
+        dialog = page.get_by_role("dialog", name="Today media review")
+        expect(dialog.get_by_role("region", name="File preview").get_by_role("heading", name="b.png")).to_be_visible()
+        page.keyboard.press("Escape")
+        expect(dialog).not_to_be_visible()
+        expect(toggle).to_have_attribute("aria-expanded", "true")
+        assert page.evaluate("localStorage.getItem('cull.home.recent.v1')") == "true"
+        toggle.click()
+        expect(panel.get_by_text("Recently modified · Codex media", exact=True)).not_to_be_visible()
+        assert page.evaluate("localStorage.getItem('cull.home.recent.v1')") == "false"
+    finally:
+        page.set_viewport_size({"width": 1440, "height": 960})
+
+
+def test_today_adaptive_corner_marks(page: Page) -> None:
+    wait_for_app(page, f"{URL}?todayCloudView=1")
+    page.get_by_role("button", name="Today Media review").click()
+    dialog = page.get_by_role("dialog", name="Today media review")
+    card = dialog.locator('[data-item-id="b"]')
+    expect(card).to_have_attribute("aria-describedby", "cloud-b")
+    expect(card.locator("#cloud-b")).to_have_attribute("aria-label", "Original in iCloud")
+    for selector in (".number", ".cloud-mark"):
+        styles = card.locator(selector).evaluate("el => [getComputedStyle(el).backgroundColor, getComputedStyle(el).mixBlendMode]")
+        assert styles == ["rgba(0, 0, 0, 0)", "difference"], (selector, styles)
+    # Use solid, synthetic thumbnails to verify the rendered foreground actually flips.
+    poster = card.locator(".poster")
+    for bg in (24, 231):
+        poster.evaluate("""(el, bg) => {
+            el.style.background = `rgb(${bg},${bg},${bg})`;
+            el.querySelector('img').hidden = false;
+            for (const node of el.querySelectorAll('img, .preview-message')) node.style.visibility = 'hidden';
+        }""", bg)
+        sample = base64.b64encode(poster.screenshot(scale="css")).decode()
+        corners = page.evaluate("""async data => {
+            const img = new Image();
+            img.src = 'data:image/png;base64,' + data;
+            await img.decode();
+            const canvas = document.createElement('canvas');
+            canvas.width = img.width; canvas.height = img.height;
+            const ctx = canvas.getContext('2d'); ctx.drawImage(img, 0, 0);
+            return [5, img.width - 26].map(x => {
+                const px = ctx.getImageData(x, 6, 21, 17).data;
+                const reds = Array.from(px).filter((_, i) => (i % 4) === 0);
+                return {min: Math.min(...reds), max: Math.max(...reds)};
+            });
+        }""", sample)
+        assert all(corner["max"] > 160 if bg < 100 else corner["min"] < 100 for corner in corners), (bg, corners)
+    poster.evaluate("""el => el.style.background =
+        'linear-gradient(to right,#181818 calc(100% - 15.5px),#e7e7e7 calc(100% - 15.5px))'""")
+    mixed = base64.b64encode(poster.screenshot(scale="css")).decode()
+    extremes = page.evaluate("""async data => {
+        const img = new Image(); img.src = 'data:image/png;base64,' + data; await img.decode();
+        const canvas = document.createElement('canvas');
+        canvas.width = img.width; canvas.height = img.height;
+        const ctx = canvas.getContext('2d'); ctx.drawImage(img, 0, 0);
+        const reds = (x, w) => Array.from(ctx.getImageData(x, 6, w, 16).data).filter((_, i) => i % 4 === 0);
+        return [Math.max(...reds(img.width - 24, 8)), Math.min(...reds(img.width - 15, 8))];
+    }""", mixed)
+    assert extremes[0] > 160 and extremes[1] < 100, extremes
+
+
 def test_today_spans_window_width(page: Page) -> None:
     try:
         page.goto(URL)
@@ -3002,6 +3077,8 @@ def main() -> int:
         page.on("pageerror", lambda error: page_errors.append(getattr(error, "stack", None) or str(error)))
 
         smoke = Smoke(page, page_errors, only=os.environ.get("CULL_E2E_ONLY", ""))
+        smoke.step("First screen recent items", lambda: test_first_screen_recent_items(page))
+        smoke.step("Today adaptive corner marks", lambda: test_today_adaptive_corner_marks(page))
         smoke.step("Today spans window width", lambda: test_today_spans_window_width(page))
         smoke.step("Today media review", lambda: test_today(page))
         smoke.step("Today related chats layout and keyboard", lambda: test_today_chat_list(page))
