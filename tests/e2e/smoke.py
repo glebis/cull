@@ -1996,6 +1996,23 @@ def test_selection_archive_restore(page: Page) -> None:
     expect_focused_state(page, ", Shortlisted,")
 
 
+def test_today_spans_window_width(page: Page) -> None:
+    try:
+        page.goto(URL)
+        page.get_by_role("button", name="Today Media review").click()
+        dialog = page.get_by_role("dialog", name="Today media review")
+        expect(dialog).to_be_visible()
+        for width in (1728, 1440, 620):
+            page.set_viewport_size({"width": width, "height": 780})
+            box = dialog.bounding_box()
+            assert box and abs(box["x"]) <= 1 and abs(box["width"] - width) <= 1, (width, box)
+            assert dialog.evaluate("el => el.scrollWidth <= el.clientWidth")
+        page.keyboard.press("Escape")
+        expect(dialog).not_to_be_visible()
+    finally:
+        page.set_viewport_size({"width": 1440, "height": 960})
+
+
 def test_today(page: Page) -> None:
     page.goto(URL)
     page.get_by_role("button", name="Today Media review").click(timeout=10000)
@@ -2094,7 +2111,12 @@ def test_today_video_evidence(page: Page) -> None:
     expect(dialog.get_by_role("button", name=re.compile("^Open [0-9]+ [ab].png$"))).to_have_count(0)
     card = dialog.get_by_role("button", name="Open 1 clip.mp4")
     expect(card.get_by_text("0:56", exact=True)).to_be_visible()
-    expect(card).to_contain_text("Modified")
+    card.press("Shift+Period")
+    assert not card.inner_text().strip()
+    card.press("Shift+Period")
+    expect(card.get_by_text("0:56", exact=True)).to_be_visible()
+    card.press("Shift+Period")
+    expect(card.locator("time")).to_have_text(re.compile(r"^\d{2}:\d{2}$"))
     expect(card.get_by_title("Original in iCloud")).to_be_visible()
     assert page.evaluate("window.__CULL_CLOUD_REQUESTS__ || 0") == 0
     card.click()
@@ -2257,10 +2279,10 @@ def test_today_filters(page: Page) -> None:
             project.click()
             expect(project).to_have_attribute("aria-current", "true")
             expect(project).to_be_enabled()
-            expect(project.get_by_text("Viewing", exact=True)).to_be_visible()
+            expect(project.get_by_text("Viewing", exact=True)).to_have_count(0)
             assert project.evaluate("(el) => getComputedStyle(el.parentElement).boxShadow") == "none"
             assert project.evaluate("(el) => getComputedStyle(el.parentElement).borderLeftWidth") == "0px"
-            assert project.evaluate("(el) => getComputedStyle(el.parentElement).backgroundColor") != "rgba(0, 0, 0, 0)"
+            expect(project.locator(".poster")).to_have_css("outline-style","solid")
             page.screenshot(path=str(SHOTS / f"today-grid-{width}.png"))
             for label in ("Media command", "Search folders or chat titles"):
                 styles = dialog.get_by_label(label).evaluate("""el => {
@@ -2338,7 +2360,7 @@ def test_today_cloud_recovery(page: Page) -> None:
     page.get_by_role("button",name="Today Media review").click()
     dialog=page.get_by_role("dialog",name="Today media review")
     visible=dialog.get_by_role("button",name="Open 2 b.png")
-    expect(visible.get_by_text("In iCloud",exact=True)).to_be_visible()
+    expect(visible.get_by_title("Original in iCloud")).to_be_visible()
     visible.click()
     pane=dialog.get_by_role("region",name="File preview")
     expect(pane).to_contain_text("Download this file to preview it on this Mac.")
@@ -2350,7 +2372,7 @@ def test_today_cloud_recovery(page: Page) -> None:
     expect(pane).to_contain_text("Waiting for iCloud")
     expect(pane.get_by_role("img",name="b.png")).to_be_visible()
     expect(visible.locator(".poster img")).to_be_visible()
-    expect(visible.get_by_text("In iCloud",exact=True)).not_to_be_visible()
+    expect(visible.get_by_title("Original in iCloud")).not_to_be_visible()
     expect(visible).to_have_attribute("aria-current","true")
     assert page.evaluate("window.__CULL_CLOUD_REQUESTS__") == 1
     page.goto(URL+"?todayCloud=1&changedFile=1")
@@ -2374,6 +2396,7 @@ def test_today_picks_previews_share_feedback(page: Page) -> None:
     page.evaluate("localStorage.removeItem('cull.today.v1')")
     page.get_by_role("button",name="Today Media review").click()
     dialog=page.get_by_role("dialog",name="Today media review")
+    dialog.locator(".grid .card").nth(1).hover()
     dialog.get_by_role("button",name="Keep 2",exact=True).click()
     # The browser harness clears storage on page reload. Reopen Today instead.
     dialog.get_by_role("button",name="Close Today",exact=True).click()
@@ -2407,6 +2430,7 @@ def test_today_picks_previews_share_feedback(page: Page) -> None:
     page.evaluate("localStorage.removeItem('cull.today.v1')")
     page.get_by_role("button",name="Today Media review").click()
     for n in (1,2):
+        dialog.locator(".grid .card").nth(n-1).hover()
         dialog.get_by_role("button", name=f"Keep {n}",exact=True).click()
     dialog.get_by_role("button",name="Picks 2").click()
     assert page.evaluate("window.__CULL_CLOUD_REQUESTS__ || 0") == 0
@@ -2420,23 +2444,58 @@ def test_today_picks_previews_share_feedback(page: Page) -> None:
     page.keyboard.press("Escape")
 
 
-def test_today_minimal(page: Page) -> None:
+def test_today_card_detail_cycle(page: Page) -> None:
     page.goto(URL+"?todayCloud=1")
     page.get_by_role("button", name="Today Media review").click()
     dialog = page.get_by_role("dialog", name="Today media review")
     card = dialog.get_by_role("button", name="Open 2 b.png")
-    expect(card.get_by_text("In iCloud",exact=True)).to_be_visible()
+    expect(card.get_by_title("Original in iCloud")).to_be_visible()
+    expect(card.locator(".filename")).to_have_text("b.png")
+    expect(card.locator("time")).to_be_visible()
+    expect(card.locator(".number")).to_have_text("2")
+    assert card.evaluate("""card => {
+        const [file,time] = card.querySelectorAll('.filename,time')
+        return file.getBoundingClientRect().right <= time.getBoundingClientRect().left &&
+            Math.abs(file.getBoundingClientRect().top-time.getBoundingClientRect().top)<2
+    }""")
+    first = dialog.locator(".grid .card").first
+    expect(first.locator("img")).to_be_visible()
+    keep = dialog.get_by_role("button",name="Keep 2",exact=True)
+    flag = dialog.get_by_role("button",name="Mark for deletion 2",exact=True)
+    dialog.get_by_label("Media command").hover()
+    expect(keep).to_have_css("opacity","0")
+    card.hover()
+    expect(keep).to_have_css("opacity","1")
+    keep.click()
+    dialog.get_by_label("Media command").hover()
+    card.focus()
+    expect(keep).to_have_css("opacity","1")
+    expect(flag).to_have_css("opacity","0")
+    before = card.bounding_box()
     card.press("Shift+Period")
-    expect(card.locator(".metadata")).to_be_hidden()
-    expect(card.locator(".fallback-name")).to_be_visible()
-    expect(card.locator(".minimal-info")).to_have_text("2")
+    expect(card.locator(".file-line")).to_have_count(0)
+    expect(card.get_by_title("Original in iCloud")).to_be_visible()
+    assert not card.inner_text().strip() and not first.inner_text().strip()
+    assert card.bounding_box()["x"] == before["x"]
     card.press("x")
-    expect(card.locator(".flag")).to_be_visible()
+    expect(flag).to_have_css("opacity","1")
     dialog.get_by_label("Media command").press("Shift+Period")
-    expect(card.locator(".metadata")).to_be_hidden()
+    expect(card.locator(".file-line")).to_have_count(0)
     card.press("Shift+Period")
-    expect(card.locator(".metadata")).to_be_visible()
-    expect(card.locator(".minimal-info")).to_have_count(0)
+    expect(card.locator(".filename")).to_have_text("b.png")
+    expect(card.locator(".filename")).to_have_css("white-space","normal")
+    expect(card.locator(".file-info")).to_contain_text("Codex project")
+    expect(card.locator(".file-info")).to_contain_text("2 KiB")
+    expect(card.locator("time")).to_have_text(re.compile(r".*\d{4} · \d{2}:\d{2}"))
+    card.press("Shift+Period")
+    expect(card.locator("time")).to_have_text(re.compile(r"^\d{2}:\d{2}$"))
+    expect(card.locator(".file-info")).to_have_count(0)
+    expect(keep).to_have_attribute("aria-pressed","true")
+    expect(flag).to_have_attribute("aria-pressed","true")
+    card.press("Shift+Period")
+    dialog.get_by_role("button",name="Close Today").click()
+    page.get_by_role("button",name="Today Media review").click()
+    expect(card.locator(".file-line")).to_be_visible()
 
 
 def test_today_microphone(page: Page) -> None:
@@ -2623,6 +2682,7 @@ def test_today_fullscreen_navigation(page: Page) -> None:
         expect(dialog.get_by_role("button", name="Open 2 blue.mp4")).to_be_focused()
         dialog.get_by_role("button", name="Videos", exact=True).click()
         for n in (3,1):
+            dialog.locator(".grid .card").nth(n-1).hover()
             dialog.get_by_role("button", name=f"Keep {n}", exact=True).click()
         dialog.get_by_role("button", name="Picks 2").click()
         dialog.get_by_text("1. blue.mp4",exact=True).click()
@@ -2668,14 +2728,14 @@ def test_today_play_all_picks(page: Page) -> None:
         page.get_by_role("button", name="Today Media review").click()
         dialog = page.get_by_role("dialog", name="Today media review")
         card = dialog.get_by_role("button", name="Open 2 red.mp4")
-        expect(card.get_by_text("In iCloud", exact=True)).to_be_visible()
+        expect(card.get_by_title("Original in iCloud")).to_be_visible()
         expect(card.locator(".duration")).to_have_count(0)
         card.click()
         dialog.get_by_role("button", name="Download", exact=True).click()
         expect(dialog.get_by_label("Review clip")).to_be_visible(timeout=10000)
         expect(card.locator(".poster img")).to_be_visible()
         expect(card.get_by_text("0:01", exact=True)).to_be_visible()
-        expect(card.get_by_text("In iCloud", exact=True)).not_to_be_visible()
+        expect(card.get_by_title("Original in iCloud")).not_to_be_visible()
         assert page.evaluate("window.__CULL_CLOUD_REQUESTS__") == 1
         requested.clear()
         page.goto(URL+"?todayPlaylist=1")
@@ -2684,6 +2744,7 @@ def test_today_play_all_picks(page: Page) -> None:
         dialog = page.get_by_role("dialog", name="Today media review")
         # Keep blue, a still, then red: queue is in Picks order, not grid order.
         for n in (3, 1, 2):
+            dialog.locator(".grid .card").nth(n-1).hover()
             dialog.get_by_role("button",name=f"Keep {n}",exact=True).click()
         dialog.get_by_role("button",name="Picks 3").click()
         dialog.get_by_role("button",name=re.compile("Play all videos.*2")).click()
@@ -2897,6 +2958,7 @@ def main() -> int:
         page.on("pageerror", lambda error: page_errors.append(getattr(error, "stack", None) or str(error)))
 
         smoke = Smoke(page, page_errors, only=os.environ.get("CULL_E2E_ONLY", ""))
+        smoke.step("Today spans window width", lambda: test_today_spans_window_width(page))
         smoke.step("Today media review", lambda: test_today(page))
         smoke.step("Today related chats layout and keyboard", lambda: test_today_chat_list(page))
         smoke.step("Today video filter and file evidence", lambda: test_today_video_evidence(page))
@@ -2909,7 +2971,7 @@ def main() -> int:
         smoke.step("Today iCloud file details and aligned full screen", lambda: test_today_cloud_file_details_and_fullscreen_alignment(page))
         smoke.step("Today cloud preview recovery", lambda: test_today_cloud_recovery(page))
         smoke.step("Today Picks previews and share feedback", lambda: test_today_picks_previews_share_feedback(page))
-        smoke.step("Today minimal grid", lambda: test_today_minimal(page))
+        smoke.step("Today card detail cycle", lambda: test_today_card_detail_cycle(page))
         smoke.step("Today microphone", lambda: test_today_microphone(page))
         smoke.step("Today deletion marks", lambda: test_today_marks(page))
         smoke.step("Today deletion cloud icon and safe actions", lambda: test_today_deletion_cloud_icon_and_safe_actions(page))

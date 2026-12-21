@@ -243,7 +243,7 @@ See [Privacy & Data Flow](PRIVACY.md) for provider-specific details.
 
 ## Today media review
 
-Press **Shift+.** in Today to toggle minimal details. Hover a card for actions. Files without previews retain their filename.
+Today opens in a compact grid with filenames and modification times. Press **Shift+.** to cycle from the compact grid to a text-free contact sheet, then to file details, then back to compact. Details show the full filename, source, size when available, and modification date and time. The contact sheet keeps the Pick, deletion and iCloud icons. Hover a card or Tab to its controls for actions.
 
 Press **X** on a Today card, a selection, or a full-screen preview to toggle a deletion mark. You can also say “Mark 2 and 5” or “Unmark 2”. Open **For deletion** beside Picks to review marks across dates. **⌘Z** undoes a batch, including Clear marks. Marks are independent of Picks and never delete files. Use Reveal in Finder for an individual file or Copy marked files for Finder for the batch. If a file changes, review the new version before marking it again.
 
