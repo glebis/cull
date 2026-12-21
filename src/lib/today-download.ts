@@ -1,4 +1,4 @@
-/** Snapshot of the filtered view, independent of pagination or selection. */
+/** Collect unique cloud IDs from the supplied presentation in grid order. */
 export function cloudViewIds(items: readonly {id:string; cloud?:boolean}[]): string[] {
     return [...new Set(items.filter(item=>item.cloud).map(item=>item.id))];
 }

@@ -2848,17 +2848,43 @@ def test_today_cloud_download_refreshes_sidebar_grid_and_fullscreen(page: Page) 
         assert page.evaluate("window.__CULL_VIEW_REQUESTS__") == ["b"]
 
 
+def test_today_cloud_bulk_tracks_onscreen_cards(page: Page) -> None:
+    try:
+        page.set_viewport_size({"width": 960, "height": 650})
+        wait_for_app(page, f"{URL}?todayCloudView=viewport")
+        page.get_by_role("button", name="Today Media review").click()
+        dialog = page.get_by_role("dialog", name="Today media review")
+        near = dialog.locator('[data-item-id="near"]')
+        far = dialog.locator('[data-item-id="far"]')
+        download = dialog.get_by_role("button", name=re.compile(r"Download .*offline media"))
+        expect(far).to_be_attached()
+        expect(near).not_to_be_in_viewport()
+        expect(download).not_to_be_visible()
+        near.scroll_into_view_if_needed()
+        expect(download).to_have_text("Download visible offline media (1)")
+        expect(download).to_be_enabled()
+        download.click()
+        expect(dialog.get_by_text("1 of 1 ready.", exact=True)).to_be_visible(timeout=12000)
+        expect(download).not_to_be_visible()
+        assert page.evaluate("window.__CULL_VIEW_REQUESTS__") == ["near"]
+        far.scroll_into_view_if_needed()
+        expect(download).to_have_text("Download visible offline media (1)")
+        expect(download).to_be_enabled()
+    finally:
+        page.set_viewport_size({"width": 1440, "height": 960})
+
+
 def test_today_cloud_bulk_uses_original_filtered_scope(page: Page) -> None:
     wait_for_app(page, f"{URL}?todayCloudView=1")
     page.get_by_role("button", name="Today Media review").click()
     dialog = page.get_by_role("dialog", name="Today media review")
     dialog.get_by_role("button", name="Codex images", exact=True).click()
-    dialog.get_by_role("button", name="Download all offline media (2)", exact=True).click()
+    dialog.get_by_role("button", name="Download visible offline media (2)", exact=True).click()
     page.wait_for_function("window.__CULL_VIEW_REQUESTS__?.length === 1")
     dialog.get_by_role("button", name="Videos", exact=True).click()
     expect(dialog.get_by_text("2 of 2 ready.", exact=True)).to_be_visible(timeout=12000)
     assert sorted(page.evaluate("window.__CULL_VIEW_REQUESTS__")) == ["b", "f"]
-    expect(dialog.get_by_role("button", name="Download all offline media (1)", exact=True)).to_be_visible()
+    expect(dialog.get_by_role("button", name="Download visible offline media (1)", exact=True)).to_be_visible()
 
 
 
@@ -2984,6 +3010,7 @@ def main() -> int:
         smoke.step("Today inclusive calendar ranges", lambda: test_today_date_range(page))
         smoke.step("Today Finder-style mouse and keyboard selection", lambda: test_today_finder_selection(page))
         smoke.step("Today iCloud view and full-screen download", lambda: test_today_cloud_download_refreshes_sidebar_grid_and_fullscreen(page))
+        smoke.step("Today iCloud on-screen bulk scope", lambda: test_today_cloud_bulk_tracks_onscreen_cards(page))
         smoke.step("Today iCloud filtered bulk download", lambda: test_today_cloud_bulk_uses_original_filtered_scope(page))
         smoke.step("Today iCloud completion follows the requested file", lambda: test_today_cloud_completion_does_not_replace_another_open_file(page))
         smoke.step("Today iCloud file details and aligned full screen", lambda: test_today_cloud_file_details_and_fullscreen_alignment(page))

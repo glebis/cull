@@ -160,7 +160,52 @@
     let minimal=$derived(detail==='preview');
     const cardDate=new Intl.DateTimeFormat('en-GB',{day:'numeric',month:'short',year:'numeric'});
     let grid=$derived(items.slice(0,limit));
-    let offlineIds=$derived(cloudViewIds(items));
+    const cloudCards=new Map<HTMLElement,string>();
+    let visibleCloudCards=$state(new Set<string>());
+    let cardVisibility:IntersectionObserver|undefined;
+    let offlineIds=$derived(cloudViewIds(grid.filter(item=>visibleCloudCards.has(item.id))));
+    function trackCloudCard(node:HTMLElement,id:string|undefined){
+        function unregister(){
+            const previous=cloudCards.get(node);
+            if(!previous)return;
+            cloudCards.delete(node);
+            cardVisibility?.unobserve(node);
+            if(visibleCloudCards.has(previous))visibleCloudCards=new Set([...visibleCloudCards].filter(id=>id!==previous));
+            if(!cloudCards.size){cardVisibility?.disconnect();cardVisibility=undefined;}
+        }
+        function register(next:string|undefined){
+            if(cloudCards.get(node)===next)return;
+            unregister();
+            if(!next)return;
+            cloudCards.set(node,next);
+            cardVisibility??=new IntersectionObserver(entries=>{
+                const visible=new Set(visibleCloudCards);
+                for(const entry of entries){
+                    const itemId=cloudCards.get(entry.target as HTMLElement);
+                    if(!itemId)continue;
+                    if(entry.isIntersecting&&entry.intersectionRect.width>0&&entry.intersectionRect.height>0)visible.add(itemId);
+                    else visible.delete(itemId);
+                }
+                visibleCloudCards=visible;
+            },{threshold:[0,0.001]});
+            cardVisibility.observe(node);
+        }
+        register(id);
+        return {update:register,destroy:unregister};
+    }
+    function visibleDownloadSnapshot(){
+        // Recheck the live bounds in case scrolling outran the observer callback.
+        const area=gridElement?.parentElement?.getBoundingClientRect();
+        if(!area)return [];
+        const visible=new Set<string>();
+        for(const [node,id] of cloudCards){
+            const rect=node.getBoundingClientRect();
+            if(Math.min(rect.bottom,area.bottom,window.innerHeight)>Math.max(rect.top,area.top,0)
+                &&Math.min(rect.right,area.right,window.innerWidth)>Math.max(rect.left,area.left,0))visible.add(id);
+        }
+        // Never start work for a card that wasn't in the button's count.
+        return offlineIds.filter(id=>visible.has(id));
+    }
     let selectionSet=$derived(new Set(selection));
     let selectedItems=$derived(items.filter(item=>selectionSet.has(item.id)));
     let selectedIds=$derived(selectedItems.map(item=>item.id));
@@ -495,7 +540,7 @@
     }
     async function downloadOfflineView(){
         if(bulkDownload||cloudJob?.polling||busy||sharePending||scanning)return;
-        const ids=[...offlineIds];
+        const ids=visibleDownloadSnapshot();
         if(!ids.length)return;
         const generation=openGeneration;
         const current=()=>dialog.open&&generation===openGeneration;
@@ -1001,14 +1046,14 @@
         {:else if scanFailed}<span>Couldn’t scan all sources. Try Refresh.</span>
         {:else if feedMessage}<span>{feedMessage}</span>{/if}
     </div>
-    {#if !playlist && (offlineIds.length || bulkDownload)}
+    {#if bulkDownload || !playlist}
         <div class="cloud-download-actions" role="group" aria-label="iCloud downloads for this view">
             {#if bulkDownload}
                 <span role="status">{bulkDownload.state.ready} of {bulkDownload.state.total} ready{bulkDownload.state.failed?` · ${bulkDownload.state.failed} failed`:''}</span>
                 <button type="button" disabled={bulkDownload.stop} onclick={()=>{if(bulkDownload)bulkDownload.stop=true}}>{bulkDownload.stop?'Stopping after this file…':'Stop after this file'}</button>
             {:else}
-                <button class="quiet-action" type="button" title="Download cloud-only files matching this date and filters"
-                    disabled={!!cloudJob?.polling||busy||sharePending||scanning} onclick={()=>void downloadOfflineView()}>Download all offline media ({offlineIds.length})</button>
+                <button class="quiet-action" class:empty-download={!offlineIds.length} type="button" title="Download only the cloud files visible in the grid"
+                    disabled={!offlineIds.length||!!cloudJob?.polling||busy||sharePending||scanning} onclick={()=>void downloadOfflineView()}>Download visible offline media ({offlineIds.length})</button>
             {/if}
         </div>
     {/if}
@@ -1051,7 +1096,7 @@
         <section aria-label="Numbered media">
             <div class="grid" class:minimal class:detailed={detail==='details'} bind:this={gridElement}>
                 {#each grid as item,n (item.id)}
-                    <article class:selected={selectionSet.has(item.id)}>
+                    <article class:selected={selectionSet.has(item.id)} use:trackCloudCard={item.cloud?item.id:undefined}>
                         <button class="card" data-item-id={item.id} tabindex={focusableCard===item.id?0:-1}
                             aria-pressed={selectionSet.has(item.id)} aria-describedby={!minimal && durations[item.id]?'duration-'+item.id:undefined}
                             aria-current={active===item.id?true:undefined} title={item.path} aria-label={'Open '+(n+1)+' '+base(item.path)}
@@ -1417,6 +1462,7 @@
     .filter-icon {color:var(--text-secondary)}
     .filter-icon[aria-pressed=true],.download-button {color:var(--blue);background:color-mix(in srgb,var(--blue) 15%,var(--surface));border-radius:3px}
     .cloud-download-actions {display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+    .empty-download {visibility:hidden}
     .stage-download {position:absolute;bottom:24px;left:50%;transform:translateX(-50%);z-index:2;display:grid;justify-items:center;gap:6px;max-width:90%;text-align:center}
     .stage-download button {background:var(--surface);padding:10px 14px;border:1px solid var(--border)}
     .stage-download span {background:var(--bg);padding:4px 8px}

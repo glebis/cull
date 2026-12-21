@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { cloudViewIds, downloadCloudView } from './today-download';
 
 describe('Today iCloud view downloads',()=>{
-    it('uses the filtered view without requiring rendered rows or selected items',()=>{
+    it('collects cloud items only, in presentation order, without duplicates',()=>{
         const view=Array.from({length:52},(_,i)=>({id:String(i),cloud:i%2===0}));
         expect(cloudViewIds([...view,view[50]])).toEqual(view.filter(i=>i.cloud).map(i=>i.id));
         expect(cloudViewIds(view)).toContain('50');
