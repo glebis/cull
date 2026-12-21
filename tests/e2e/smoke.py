@@ -2805,6 +2805,44 @@ def test_today_cloud_file_details_and_fullscreen_alignment(page: Page) -> None:
     expect(card).to_be_focused()
 
 
+
+def test_today_deletion_cloud_icon_and_safe_actions(page: Page) -> None:
+    wait_for_app(page, f"{URL}?todayCloudView=1")
+    page.set_viewport_size({"width": 960, "height": 700})
+    try:
+        # Seed test fixtures only; the E2E bridge never touches native files.
+        page.evaluate("""localStorage.setItem('cull.today.v1', JSON.stringify({
+            name:'Picks', sets:{Picks:[]}, history:[], notes:{}, locale:'en-US',
+            marked:['b','a','missing']
+        }))""")
+        page.get_by_role("button", name="Today Media review").click()
+        dialog = page.get_by_role("dialog", name="Today media review")
+        dialog.get_by_role("button", name="For deletion 3", exact=True).click()
+        panel = dialog.get_by_role("region", name="For deletion")
+        row = panel.get_by_role("button", name="1. b.png · In iCloud", exact=True)
+        expect(row.locator("svg.pick-cloud")).to_be_visible()
+        expect(row.get_by_text("In iCloud", exact=True)).not_to_be_visible()
+        expect(panel.get_by_role("button", name="2. a.png", exact=True).locator("svg.pick-cloud")).to_have_count(0)
+        expect(panel.get_by_role("button", name="3. Unavailable", exact=True)).to_be_disabled(timeout=8000)
+        copy = panel.get_by_role("button", name="Copy marked files for Finder")
+        expect(copy).to_be_disabled()
+        panel.get_by_role("button", name="Unmark Unavailable", exact=True).click()
+        expect(panel.get_by_role("button", name="Unmark a.png", exact=True)).to_be_focused()
+        expect(copy).to_be_enabled()
+        page.keyboard.press("Meta+z")
+        expect(copy).to_be_disabled()
+        assert page.evaluate("window.__CULL_VIEW_REQUESTS__ || []") == []
+        assert page.evaluate("window.__CULL_FINDER_FILES__ || []") == []
+        page.screenshot(path=str(SHOTS/"today-deletion-cloud.png"))
+        panel.get_by_role("button", name="Clear marks", exact=True).click()
+        expect(panel.get_by_role("heading", name="For deletion 0")).to_be_focused()
+        expect(copy).to_have_count(0)
+        page.keyboard.press("Meta+z")
+        expect(row.locator("svg.pick-cloud")).to_be_visible()
+    finally:
+        page.set_viewport_size({"width": 1440, "height": 960})
+
+
 def main() -> int:
     SHOTS.mkdir(parents=True, exist_ok=True)
     with sync_playwright() as p:
@@ -2844,6 +2882,7 @@ def main() -> int:
         smoke.step("Today Picks previews and share feedback", lambda: test_today_picks_previews_share_feedback(page))
         smoke.step("Today microphone", lambda: test_today_microphone(page))
         smoke.step("Today deletion marks", lambda: test_today_marks(page))
+        smoke.step("Today deletion cloud icon and safe actions", lambda: test_today_deletion_cloud_icon_and_safe_actions(page))
         smoke.step("Today full screen navigation", lambda: test_today_fullscreen_navigation(page))
         smoke.step("Today Play all selected videos", lambda: test_today_play_all_picks(page))
         smoke.step("Review shell disclosures and export scope", lambda: test_review_shell(page))

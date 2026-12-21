@@ -169,6 +169,8 @@
         if(selectionAnchor&&!ids.has(selectionAnchor))selectionAnchor='';
     });
     let showPreview=$derived(!picksOpen && !!current && (fromPicks || items.some(item=>item.id===active)));
+    let feedMessage=$derived(picksOpen&&deletionPanel&&
+        (status==='Review copy'||status==='Muted review copy'||status.startsWith('In Finder,'))?'':status);
     let frozen:string[]=[];
     let savedContext='';
     let holding=false;
@@ -222,6 +224,22 @@
         marked=next;
         status=marked.length+' marked for deletion';
         save();
+    }
+    let markedList=$state<HTMLDivElement>();
+    let markedHeading=$state<HTMLElement>();
+    async function unmarkFromPanel(id:string){
+        const position=marked.indexOf(id);
+        if(position<0)return;
+        toggleMarks([id]);
+        await tick();
+        const actions=markedList?.querySelectorAll<HTMLButtonElement>('.unmark-file');
+        const next=actions?.item(Math.min(position,actions.length-1));
+        (next??markedHeading)?.focus({preventScroll:true});
+    }
+    async function clearMarkedPanel(){
+        setMarks([]);
+        await tick();
+        markedHeading?.focus({preventScroll:true});
     }
     function toggleMarks(ids:string[]){
         if(ids.length)setMarks(changeSet(marked,ids.every(id=>markedSet.has(id))?'drop':'keep',ids));
@@ -941,7 +959,7 @@
         {#if scanning}<span>{historyLoaded?'Refreshing files…':feed.items.length?'Showing recent files · checking other dates…':'Scanning files… Check for a macOS Documents prompt.'}</span>
         {:else if feed.projects_unavailable}<span>Can’t read Documents/Codex. Check Documents access in System Settings → Privacy &amp; Security → Files and Folders.</span>
         {:else if scanFailed}<span>Couldn’t scan all sources. Try Refresh.</span>
-        {:else if status}<span>{status}</span>{/if}
+        {:else if feedMessage}<span>{feedMessage}</span>{/if}
     </div>
     <details class="sources" bind:this={sourcesDisclosure}>
         <summary>Sources</summary>
@@ -1177,11 +1195,11 @@
             {/each}
         </section>
         {:else if picksOpen}
-        <section class="inspector picks-panel" aria-label={deletionPanel?'For deletion':'Picks and sharing'}>
+        <section class="inspector picks-panel" class:deletion-review={deletionPanel} aria-label={deletionPanel?'For deletion':'Picks and sharing'}>
             <div class="picks-header">
             {#if deletionPanel}
-                <strong>For deletion</strong>
-                <button disabled={!marked.length} onclick={()=>setMarks([])}>Clear marks</button>
+                <h3 class="marked-heading" tabindex="-1" bind:this={markedHeading}>For deletion <span>{marked.length}</span></h3>
+                <button disabled={!marked.length} title="Clear marks only. Undo with ⌘Z." onclick={clearMarkedPanel}>Clear marks</button>
             {:else}
             <select disabled={sharePending} aria-label="Active collection" value={name} onchange={e=>selectSet(e.currentTarget.value)}>
                 {#each Object.keys(sets) as set}<option>{set}</option>{/each}
@@ -1189,9 +1207,10 @@
             <span>{picks.length} {picks.length===1?'file':'files'}</span>
             {/if}
             </div>
-            <div class="picks-list">
+            <div class="picks-list" bind:this={markedList}>
             {#if deletionPanel}
-                <p>Review before deleting in Finder. Files stay in place.</p>
+                {#if marked.length}<p class="marked-hint">Marking and copying leave files in place.</p>
+                {:else}<p class="marked-hint" role="status">No files marked. Press X on a file to add it here.</p>{/if}
             {:else}
             {#if !picks.length}<p>Use Keep on a file to add it here.</p>{/if}
             {/if}
@@ -1199,16 +1218,20 @@
                 {@const item=index.get(id)}
                 {@const pickLabel=item?base(item.path):scanning&&!historyLoaded?'Looking for file…':'Unavailable'}
                 <div class="pick-row">
-                    <button class="pick-open" disabled={!item||busy} title={pickLabel} onclick={()=>run(()=>inspect(id,false,true))}>
+                    <button class="pick-open" disabled={!item||busy} aria-label={`${n+1}. ${pickLabel}${item?.cloud?' · In iCloud':''}`}
+                        title={item?.cloud?pickLabel+' · In iCloud':pickLabel} onclick={()=>run(()=>inspect(id,false,true))}>
                         {#if item}
-                            {#key revisions[id]}<div class="poster pick-poster" use:poster={id}><img alt="" hidden/><span aria-hidden="true">Preview</span></div>{/key}
+                            {#key revisions[id]}<div class="poster pick-poster" class:cloud-only={item.cloud} use:poster={id}>
+                                <img alt="" hidden/><span class="pick-preview-message" aria-hidden="true">Preview</span>
+                                {#if item.cloud}<svg class="pick-cloud" width="18" height="14" viewBox="0 0 18 14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12a4 4 0 0 1-.7-8A5 5 0 0 1 14 5a3.5 3.5 0 0 1 0 7Z"/></svg>{/if}
+                            </div>{/key}
                         {:else}<span class="pick-missing" aria-hidden="true">—</span>{/if}
                         <span class="pick-name">{n+1}. {pickLabel}</span>
                         {#if durations[id]}<span>{durations[id]}</span>{/if}
                     </button>
                     {#if deletionPanel}
                         {#if item}<button class="icon" title="Reveal in Finder" aria-label={'Reveal '+pickLabel+' in Finder'} onclick={()=>run(()=>revealItemInDir(item.path))}>↗</button>{/if}
-                        <button aria-label={'Unmark '+pickLabel} title="Unmark" onclick={()=>toggleMarks([id])}>×</button>
+                        <button class="unmark-file" aria-label={'Unmark '+pickLabel} title="Remove mark only" onclick={()=>void unmarkFromPanel(id)}>×</button>
                     {:else}
                     <button disabled={!n||sharePending} aria-label={'Move pick '+(n+1)+' up'} title="Move up" onclick={()=>{const next=[...picks];next.splice(n,1);next.splice(n-1,0,id);change(next)}}>↑</button>
                     <button disabled={sharePending} aria-label={'Remove pick '+(n+1)} title="Remove from Picks" onclick={()=>change(picks.filter(i=>i!==id))}>×</button>
@@ -1248,10 +1271,11 @@
             {/if}
             </div>
             {#if deletionPanel}
-                <footer class="share-actions">
+                {#if marked.length}<footer class="share-actions">
                     {#if historyLoaded && marked.some(id=>!index.has(id))}<p>Unmark changed or missing files before copying.</p>{/if}
-                    <button disabled={busy||!marked.length||marked.some(id=>!index.has(id))} onclick={()=>run(()=>copyFiles([...marked]))}>Copy marked files for Finder</button>
-                </footer>
+                    <button disabled={busy||marked.some(id=>!index.has(id))} onclick={()=>run(()=>copyFiles([...marked]))}>Copy marked files for Finder</button>
+                    {#if status.startsWith('In Finder,')}<p role="status">{status}</p>{/if}
+                </footer>{/if}
             {:else if picks.length}
             <footer class="share-actions">
                 {#if shareIssue}<p role="alert">{shareIssue}</p>
@@ -1428,10 +1452,17 @@
     .picks-header select {min-width:0;font-weight:600;padding-inline:0}
     .picks-header span {white-space:nowrap;color:var(--text-caption)}
     .picks-list {overflow:auto;min-height:0;flex:1}
+    .deletion-review .picks-list {flex:0 1 auto}
+    .marked-heading {margin:0;font:inherit;font-weight:600}
+    .marked-heading span {margin-inline-start:4px;font-weight:400}
+    .marked-hint {margin:0 0 12px}
     .picks-list details {padding:8px 0}
     .picks-list details img,.picks-list details video {margin-top:8px}
     .poster.pick-poster {height:40px;padding:0;margin:0;background:var(--bg)}
     .poster.pick-poster img {height:40px;object-fit:contain}
+    .pick-poster.cloud-only .pick-preview-message {display:none}
+    .pick-cloud {position:absolute;inset:0;margin:auto;color:var(--text-caption)}
+    .pick-poster:has(img:not([hidden])) .pick-cloud {inset:auto 2px 2px auto;margin:0;width:17px;height:13px;padding:2px;background:var(--bg);color:var(--text);border-radius:var(--radius)}
     .share-actions {border-top:1px solid var(--border);padding-top:12px}
     .share-actions p {margin:0 0 8px;overflow-wrap:anywhere}
     .share-actions .share {width:100%;padding:9px;background:var(--blue);color:var(--bg);font-weight:600}
