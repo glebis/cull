@@ -156,7 +156,9 @@
         const item=index.get(id);
         return item?.video?[{id,name:base(item.path)??'Video'}]:[];
     }));
-    let minimal=$state(false);
+    let detail=$state<'compact'|'preview'|'details'>('compact');
+    let minimal=$derived(detail==='preview');
+    const cardDate=new Intl.DateTimeFormat('en-GB',{day:'numeric',month:'short',year:'numeric'});
     let grid=$derived(items.slice(0,limit));
     let offlineIds=$derived(cloudViewIds(items));
     let selectionSet=$derived(new Set(selection));
@@ -295,7 +297,7 @@
         }catch{ /* The review can still open without saved preferences. */ }
         const generation=++openGeneration;
         day=dayKey(new Date());rangeEnd=''; search='';scope='all'; active='';source='';draft=undefined;clearSelection();cardFocus='';
-        picksOpen=false;fromPicks=false;deletionPanel=false;fromDeletion=false;shareIssue='';limit=48;status='';historyLoaded=false;scanFailed=false;
+        detail='compact';picksOpen=false;fromPicks=false;deletionPanel=false;fromDeletion=false;shareIssue='';limit=48;status='';historyLoaded=false;scanFailed=false;
         feed={items:[],folders:[],skipped:0};
         dialog.showModal();
         if(scanJob)await scanJob;
@@ -795,7 +797,8 @@
             !(e.target instanceof HTMLElement && (e.target.isContentEditable || e.target.matches('input,textarea,select')))){
             e.preventDefault();e.stopPropagation();
             if(!e.repeat){
-                minimal=!minimal;
+                // Full screen has only two overlay states. The grid also has a file details level.
+                detail=minimal?(expanded?'compact':'details'):detail==='details'?'compact':'preview';
                 if(expanded)stage?.focus({preventScroll:true});
                 else if(e.target instanceof HTMLElement){
                     const card=e.target.closest('article')?.querySelector<HTMLButtonElement>('.card');
@@ -864,12 +867,14 @@
     }
     // Render only cards near the viewport. Bound parallel native decodes.
     const failedPosters=new Set<string>();
+    let cloudPosters=$state<Record<string,boolean>>({});
     let revisions=$state<Record<string,number>>({});
     let posters=$state<Record<string,string>>({});
     let durations=$state<Record<string,string>>({});
     let durationQueue=Promise.resolve();
     function refreshPoster(id:string){
         failedPosters.delete(id);
+        delete cloudPosters[id];
         revisions[id]=(revisions[id]??0)+1;
     }
     let pending=Promise.resolve();
@@ -892,7 +897,7 @@
                 try{
                     const p=await todayPreview(id,true);
                     if(!alive)return;
-                    img.onload=()=>{failedPosters.delete(id);img.hidden=false;label.hidden=true};
+                    img.onload=()=>{delete cloudPosters[id];failedPosters.delete(id);img.hidden=false;label.hidden=true};
                     img.onerror=()=>{failedPosters.add(id);img.hidden=true;label.hidden=false;label.textContent='No preview'};
                     img.src=url(p);
                     posters[id]=img.src;
@@ -900,6 +905,7 @@
                     if(!alive)return;
                     failedPosters.add(id);
                     const reason=issueFor(e);
+                    if(reason==='cloud')cloudPosters[id]=true;
                     label.textContent=reason==='cloud'?'In iCloud':reason==='space'?'Low disk space':'No preview';
                 }
             });
@@ -1036,36 +1042,56 @@
             </section>
         {:else}
         <section aria-label="Numbered media">
-            <div class="grid" class:minimal bind:this={gridElement}>
+            <div class="grid" class:minimal class:detailed={detail==='details'} bind:this={gridElement}>
                 {#each grid as item,n (item.id)}
                     <article class:selected={selectionSet.has(item.id)}>
                         <button class="card" data-item-id={item.id} tabindex={focusableCard===item.id?0:-1}
-                            aria-pressed={selectionSet.has(item.id)} aria-describedby={durations[item.id]?'duration-'+item.id:undefined}
+                            aria-pressed={selectionSet.has(item.id)} aria-describedby={!minimal && durations[item.id]?'duration-'+item.id:undefined}
                             aria-current={active===item.id?true:undefined} title={item.path} aria-label={'Open '+(n+1)+' '+base(item.path)}
                             onclick={e=>cardClick(e,item)} oncontextmenu={e=>openMenu(e,item)} onkeydown={e=>void cardKey(e,item,n)}>
                             {#key revisions[item.id]}
                                 <div class="poster" use:poster={item.id}>
-                                    <img alt="" hidden/><span>Waiting for preview…</span>
-                                    {#if minimal}
-                                        <span class="minimal-info">{n+1}{#if picks.includes(item.id)}<b aria-label="Kept">✓</b>{/if}{#if markedSet.has(item.id)}<b class="flag" aria-label="Marked for deletion">⚑</b>{/if}</span>
-                                        <span class="fallback-name">{base(item.path)}</span>
+                                    <img alt="" hidden/><span class="preview-message">Waiting for preview…</span>
+                                    {#if !minimal}<span class="number">{n+1}</span>{/if}
+                                    {#if item.cloud || cloudPosters[item.id]}
+                                        <span class="cloud-mark" title="Original in iCloud" aria-label="Original in iCloud">
+                                            <svg width="15" height="12" viewBox="0 0 18 14" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M5 12a4 4 0 0 1-.7-8A5 5 0 0 1 14 5a3.5 3.5 0 0 1 0 7Z"/></svg>
+                                        </span>
+                                    {:else if minimal}
+                                        <svg class="missing-preview" aria-hidden="true" width="21" height="21" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="2" y="3" width="16" height="14" rx="2"/><path d="m3 15 5-6 4 4 2-2 3 4"/></svg>
                                     {/if}
-                                    {#if item.cloud && posters[item.id]}<span class="cloud-mark" title="Original in iCloud" aria-label="Original in iCloud"><svg width="15" height="12" viewBox="0 0 18 14" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M5 12a4 4 0 0 1-.7-8A5 5 0 0 1 14 5a3.5 3.5 0 0 1 0 7Z"/></svg></span>{/if}
-                                    {#if item.video && durations[item.id]}<span class="duration" id={'duration-'+item.id}>{durations[item.id]}</span>{/if}
+                                    {#if !minimal && item.video && durations[item.id]}<span class="duration" id={'duration-'+item.id}>{durations[item.id]}</span>{/if}
                                 </div>
                             {/key}
-                            <span class="file-line">{#if selectionSet.has(item.id)}<span class="selected-mark" aria-hidden="true">✓</span>{/if}<span class="filename">{base(item.path)}</span>{#if active===item.id}<span class="viewing">Viewing</span>{/if}</span>
-                            <span class="metadata"><strong>{n+1}</strong> <span title="Last modified">{item.video?'Modified':item.generated?'Generated ·':item.codex_project?'Codex project ·':'Folder ·'} {time(item.modified)}</span></span>
+                            {#if !minimal}
+                                <span class="file-line">
+                                    <span class="filename">{base(item.path)}</span>
+                                    {#if detail==='details'}
+                                        <span class="file-info">
+                                            <span>{item.generated?'Codex image':item.codex_project?'Codex project':'Folder'}</span>
+                                            {#if item.size_bytes!==undefined}<span>{fileSize(item.size_bytes)}</span>{/if}
+                                        </span>
+                                    {/if}
+                                    <time title="Last modified" datetime={new Date(item.modified).toISOString()}>{detail==='details'?cardDate.format(item.modified)+' · ':''}{time(item.modified)}</time>
+                                </span>
+                            {/if}
                         </button>
                         <div class="card-tools">
-                        <button class="keep" tabindex={focusableCard===item.id?0:-1} aria-pressed={picks.includes(item.id)} aria-label={'Keep '+(n+1)} onclick={()=>togglePick(item.id)}>{picks.includes(item.id)?'Kept':'Keep'}</button>
-                        <button class="mark" tabindex={focusableCard===item.id?0:-1} aria-pressed={markedSet.has(item.id)}
-                            aria-label={'Mark for deletion '+(n+1)} aria-keyshortcuts="X" title={markedSet.has(item.id)?'Unmark (X)':'Mark for deletion (X)'} onclick={()=>toggleMarks([item.id])}>
-                            <svg aria-hidden="true" width="15" height="15" viewBox="0 0 16 16" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" fill="none">
-                                <path d="M3 15V2M3 2h10l-2 3.5L13 9H3" fill={markedSet.has(item.id)?'currentColor':'none'}/>
-                            </svg>
-                        </button>
-                        {#if item.thread}<button class="chat" tabindex={focusableCard===item.id?0:-1} title={item.title??''} aria-label={'Open chat for '+(n+1)+' '+item.title} onclick={()=>run(()=>todayChat(item.id))}>Chat ↗</button>{/if}
+                            <button class="keep" tabindex={focusableCard===item.id?0:-1} aria-pressed={picks.includes(item.id)}
+                                aria-label={'Keep '+(n+1)} title={picks.includes(item.id)?'Remove from '+name:'Keep in '+name} onclick={()=>togglePick(item.id)}>
+                                <svg aria-hidden="true" width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m3 10 5 5 9-10"/></svg>
+                            </button>
+                            <button class="mark" tabindex={focusableCard===item.id?0:-1} aria-pressed={markedSet.has(item.id)}
+                                aria-label={'Mark for deletion '+(n+1)} aria-keyshortcuts="X" title={markedSet.has(item.id)?'Unmark (X)':'Mark for deletion (X)'} onclick={()=>toggleMarks([item.id])}>
+                                <svg aria-hidden="true" width="15" height="15" viewBox="0 0 16 16" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" fill="none">
+                                    <path d="M3 15V2M3 2h10l-2 3.5L13 9H3" fill={markedSet.has(item.id)?'currentColor':'none'}/>
+                                </svg>
+                            </button>
+                            {#if item.thread}
+                                <button class="chat" tabindex={focusableCard===item.id?0:-1} title={item.title||'Open in Codex'} aria-label={'Open chat for '+(n+1)+' '+item.title} onclick={()=>run(()=>todayChat(item.id))}>
+                                    <svg aria-hidden="true" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><path d="M2 2h12v9H7l-4 3v-3H2z"/></svg>
+                                </button>
+                            {/if}
                         </div>
                     </article>
                 {/each}
@@ -1379,8 +1405,6 @@
     .activity-strip .feed-status {margin-left:auto}
     .selection-actions button {color:var(--blue)}
     .selection-actions .quiet-action {color:var(--text-secondary)}
-    .selected-mark {color:var(--blue);flex:none;font-weight:650}
-    .file-line .filename {flex:1}
     .card:focus-visible {outline-offset:-1px}
     @media(max-width:680px){
         .activity-strip .feed-status {margin-left:0}
@@ -1472,24 +1496,31 @@
     }
     @media (prefers-reduced-motion:reduce) {.stage-caption .stage-close:hover {transform:none}}
     .inspector input {background:var(--bg)}
-    .grid {display:grid;grid-template-columns:repeat(auto-fill,minmax(min(150px,100%),1fr));gap:16px 14px;padding:2px 3px 4px;-webkit-user-select:none;user-select:none}
-    .minimal {gap:6px}
-    .minimal article {position:relative;padding:2px}
-    .minimal .card {padding:0}
-    .minimal .poster {margin:0;padding:0;overflow:hidden}
-    .minimal .metadata,.minimal .file-line,.poster img:not([hidden]) ~ .fallback-name {display:none}
-    .minimal .fallback-name {position:absolute;top:56%;max-width:90%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
-    .minimal .minimal-info {position:absolute;top:6px;left:6px;padding:2px 5px;border-radius:var(--radius);background:var(--bg);font-variant-numeric:tabular-nums}
-    .minimal-info b {margin-left:5px;color:var(--purple)}
-    .minimal-info .flag {color:var(--red)}
-    .minimal .card[aria-pressed=true] .poster {outline:2px solid var(--blue);outline-offset:-2px}
-    .minimal .card-tools {position:absolute;left:6px;bottom:6px;background:var(--bg);border-radius:var(--radius);opacity:0;pointer-events:none}
-    .minimal article:hover .card-tools,.minimal .card-tools:focus-within {opacity:1;pointer-events:auto}
-    .minimal article:hover .duration,.minimal article:has(.card-tools:focus-within) .duration {bottom:42px}
+    .grid {display:grid;grid-template-columns:repeat(auto-fill,minmax(min(172px,100%),1fr));gap:18px 16px;padding:5px;-webkit-user-select:none;user-select:none;--poster-height:126px}
+    .grid.minimal {--poster-height:142px;row-gap:16px}
     .stage-caption.quiet:not(:focus-within):not(:hover) {opacity:0}
-    article {min-width:0;padding:4px;border-radius:6px}
-    article.selected {background:color-mix(in srgb,var(--blue) 12%,var(--surface))}
-    .card {display:block;width:100%;text-align:left;padding:2px 4px 4px}
+    article {min-width:0;position:relative}
+    .card {display:block;width:100%;text-align:left;padding:0}
+    .grid .card:hover {background:transparent}
+    .card .poster {height:var(--poster-height);margin:0;padding:0;overflow:hidden;border-radius:var(--radius)}
+    .card .poster img {width:100%;max-height:var(--poster-height);min-width:0}
+    .card .number {position:absolute;top:6px;left:6px;padding:2px 6px;border-radius:var(--radius);background:var(--bg);color:var(--text);font-variant-numeric:tabular-nums}
+    .card[aria-current=true] .poster,article.selected .poster {outline:2px solid var(--blue);outline-offset:2px}
+    .minimal .preview-message,.card img:not([hidden]) ~ .missing-preview,.card .preview-message:has(~ .cloud-mark) {display:none}
+    .card img[hidden] ~ .cloud-mark {inset:0;margin:auto;width:24px;height:20px;background:none;color:var(--text-caption)}
+    .card img[hidden] ~ .cloud-mark svg {width:100%;height:100%}
+    .missing-preview {position:absolute;color:var(--text-caption)}
+    .detailed .file-line {flex-direction:column;align-items:stretch;gap:4px}
+    .detailed .filename {flex:none;white-space:normal;overflow-wrap:anywhere}
+    .file-info {display:flex;justify-content:space-between;flex-wrap:wrap;gap:4px;color:var(--text-caption)}
+    .card-tools {position:absolute;left:6px;top:calc(var(--poster-height) - 36px);display:flex;gap:2px;pointer-events:none}
+    .card-tools button {display:grid;place-items:center;opacity:0;background:var(--bg);width:30px;height:30px;padding:0;margin:0;color:var(--text-caption)}
+    .card-tools button[aria-pressed=true] {opacity:1;background:var(--bg)}
+    .card-tools .keep[aria-pressed=true] {color:var(--purple)}
+    .card-tools .mark[aria-pressed=true] {color:var(--red)}
+    article:hover .card-tools button,.card-tools:focus-within button {opacity:1;pointer-events:auto}
+    .card-tools button:hover:not(:disabled) {background:var(--border);color:var(--text)}
+    @media (hover:none){.card-tools button {opacity:1;pointer-events:auto}}
     img,video {display:block;width:100%;object-fit:contain;max-height:36vh}
     .poster {position:relative;height:140px;margin-bottom:8px;background:var(--surface);border-radius:3px;display:grid;place-items:center;padding:0 6px}
     .poster img {height:100%;max-height:140px}
@@ -1529,25 +1560,21 @@
     .share-actions p {margin:0 0 8px;overflow-wrap:anywhere}
     .share-actions .share {width:100%;padding:9px;background:var(--blue);color:var(--bg);font-weight:600}
     .share-actions .share:hover:not(:disabled) {background:color-mix(in srgb,var(--blue) 85%,var(--text))}
-    .file-line {display:flex;align-items:baseline;gap:6px;justify-content:space-between}
-    .filename {color:var(--text);font-weight:600}
-    .viewing {color:var(--text);font-size:11px;flex-shrink:0}
-    .metadata,.feed-status span {font-size:12px}
-    .metadata strong {color:var(--text-caption);margin-right:3px}
+    .file-line {display:flex;align-items:baseline;gap:8px;margin-top:8px;font-size:12px}
+    .filename {flex:1;color:var(--text);font-weight:600}
+    .file-line time {color:var(--text-caption);font-variant-numeric:tabular-nums;flex:none}
+    .feed-status span {font-size:12px}
     .mark {font-size:12px;color:var(--text-secondary)}
     .mark[aria-pressed=true],.mark[aria-expanded=true] {color:var(--red);background:color-mix(in srgb,var(--red) 12%,var(--surface))}
-    article .mark {vertical-align:middle;padding:6px;line-height:0}
-    article .chat,article .keep {font-size:12px;padding-inline:4px;vertical-align:middle}
     .keep {font-size:12px;margin:2px 0}
     .keep[aria-pressed=true] {color:var(--purple);background:color-mix(in srgb,var(--purple) 12%,var(--surface))}
     .picks-toggle[aria-expanded=true] {color:var(--purple);background:color-mix(in srgb,var(--purple) 12%,var(--surface))}
-    .keep[aria-pressed=true]::before {content:'✓';margin-right:5px}
-    .chat,.filename,.metadata {overflow:hidden;white-space:nowrap;text-overflow:ellipsis;vertical-align:middle}
-    .filename,.metadata {display:block}
+    .stage-caption .keep[aria-pressed=true]::before {content:'✓';margin-right:5px}
+    .chat,.filename {overflow:hidden;white-space:nowrap;text-overflow:ellipsis;vertical-align:middle}
+    .filename {display:block}
     .chat {max-width:64%;color:var(--blue)}
     .row {margin-top:6px}
-    p,.metadata,summary,details,.feed-status span {color:var(--text-secondary);overflow-wrap:anywhere;line-height:1.55}
-    .metadata {color:var(--text-caption)}
+    p,summary,details,.feed-status span {color:var(--text-secondary);overflow-wrap:anywhere;line-height:1.55}
     .feed-status {display:flex;gap:12px;align-items:baseline}
     @media(max-width:680px){
         .columns {gap:12px}
