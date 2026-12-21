@@ -1446,14 +1446,16 @@ pub(super) fn share_paths(
     window_label: String,
     paths: Vec<PathBuf>,
 ) -> Result<(), String> {
+    // Read file sizes before dispatching the picker to the main thread.
+    let title = share_preview::title(&paths);
     if objc2::MainThreadMarker::new().is_some() {
-        return show_share_picker_on_main(&app, &window_label, &paths);
+        return show_share_picker_on_main(&app, &window_label, &paths, title.as_deref());
     }
 
     let handle = app.clone();
     let (tx, rx) = std::sync::mpsc::channel();
     app.run_on_main_thread(move || {
-        let result = show_share_picker_on_main(&handle, &window_label, &paths);
+        let result = show_share_picker_on_main(&handle, &window_label, &paths, title.as_deref());
         let _ = tx.send(result);
     })
     .map_err(|e| format!("Failed to schedule share sheet: {}", e))?;
@@ -1467,6 +1469,7 @@ fn show_share_picker_on_main(
     app: &AppHandle,
     window_label: &str,
     paths: &[PathBuf],
+    title: Option<&str>,
 ) -> Result<(), String> {
     use objc2::AllocAnyThread;
     use objc2_app_kit::{NSSharingServicePicker, NSView};
@@ -1484,7 +1487,7 @@ fn show_share_picker_on_main(
     let view = unsafe { (ns_view as *mut NSView).as_ref() }
         .ok_or_else(|| "Native view is unavailable".to_string())?;
 
-    let items = share_preview::items(paths)?;
+    let items = share_preview::items(paths, title)?;
     // SAFETY: the array contains file URLs and at most one AppKit preview of a file URL.
     let picker =
         unsafe { NSSharingServicePicker::initWithItems(NSSharingServicePicker::alloc(), &items) };
