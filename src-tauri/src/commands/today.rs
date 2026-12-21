@@ -339,6 +339,10 @@ pub async fn today_chat(
         )
         .map_err(|_| "Couldn’t open Codex. Your draft is still in Cull.".to_string())
 }
+fn tall_still(width: u32, height: u32) -> bool {
+    height > width.saturating_mul(3)
+}
+
 fn render(item: &Item, to: &Path, poster: bool, playback_audio: bool) -> Result<(), String> {
     let metadata = checked_source(item, "Source changed. Refresh Today.")?;
     // Check again immediately before opening the source, in case File Provider
@@ -355,6 +359,20 @@ fn render(item: &Item, to: &Path, poster: bool, playback_audio: bool) -> Result<
         let orientation = decoder.orientation().map_err(|e| e.to_string())?;
         let mut img = image::DynamicImage::from_decoder(decoder).map_err(|e| e.to_string())?;
         img.apply_orientation(orientation);
+        if poster && tall_still(img.width(), img.height()) {
+            // Keep the 3:1 grid hint and enough rows for the fade, but bound
+            // the decoded poster even for a very long scrolling screenshot.
+            let width = img.width().min(640);
+            let height = img.height().min(img.width().saturating_mul(4));
+            let top = img.crop_imm(0, 0, img.width(), height);
+            let rgb = top
+                .resize(width, width * 4, image::imageops::FilterType::Lanczos3)
+                .to_rgb8();
+            let file = fs::File::create(to).map_err(|e| e.to_string())?;
+            return image::codecs::jpeg::JpegEncoder::new_with_quality(file, 92)
+                .encode_image(&rgb)
+                .map_err(|e| e.to_string());
+        }
         let edge = if poster { 480 } else { 1920 };
         return img
             .thumbnail(edge, edge)
@@ -478,6 +496,8 @@ fn preview_for_playback(
     let ext = if item.video && !poster { "mp4" } else { "jpg" };
     let dest = if playback_audio {
         dir.join(format!("playback-{}.mp4", item.id))
+    } else if poster && !item.video {
+        dir.join(format!("{}-still-v2.jpg", item.id))
     } else {
         dir.join(format!("{}-{}.{ext}", item.id, poster))
     };
@@ -487,6 +507,17 @@ fn preview_for_playback(
     // The local artifact remains usable when its source is dataless or the disk is full.
     if local_artifact(&dest) {
         return Ok(dest);
+    }
+    // Upgrade only tall legacy thumbnails. Keep the existing preview if
+    // the original has been evicted or a fresh render cannot be completed.
+    let legacy = dir.join(format!("{}-true.jpg", item.id));
+    if poster && !item.video && local_artifact(&legacy) {
+        if policy::source_is_dataless(&metadata)
+            || !image::image_dimensions(&legacy).is_ok_and(|(w, h)| tall_still(w, h))
+        {
+            return Ok(legacy);
+        }
+        return write_preview(data, item, &metadata, &dest, poster, playback_audio).or(Ok(legacy));
     }
     if poster && item.video {
         let clip = cached_clip(&dir, &item.id);
@@ -506,16 +537,28 @@ fn preview_for_playback(
             }
         }
     }
-    // Only fresh rendering opens the source and writes a new cache.
-    policy::admit_render(data, &item.path, &metadata, item.video, poster)?;
+    write_preview(data, item, &metadata, &dest, poster, playback_audio)
+}
+
+fn write_preview(
+    data: &Path,
+    item: &Item,
+    metadata: &fs::Metadata,
+    dest: &Path,
+    poster: bool,
+    playback_audio: bool,
+) -> Result<PathBuf, String> {
+    policy::admit_render(data, &item.path, metadata, item.video, poster)?;
+    let dir = dest.parent().ok_or("Missing preview directory")?;
+    let ext = if item.video && !poster { "mp4" } else { "jpg" };
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let temp = dir.join(format!("{}.{ext}", uuid::Uuid::new_v4()));
     let result = render(item, &temp, poster, playback_audio)
-        .and_then(|_| fs::rename(&temp, &dest).map_err(|e| e.to_string()));
+        .and_then(|_| fs::rename(&temp, dest).map_err(|e| e.to_string()));
     if result.is_err() {
         let _ = fs::remove_file(temp);
     }
-    result.map(|_| dest)
+    result.map(|_| dest.to_owned())
 }
 async fn read_seconds(mut command: tokio::process::Command) -> Option<f64> {
     let output = tokio::time::timeout(
@@ -999,6 +1042,35 @@ mod tests {
             .unwrap()
             .thread
             .is_none());
+    }
+
+    #[test]
+    fn tall_poster_upgrades_from_the_original_and_reuses_the_top_crop() {
+        let temp = tempfile::tempdir().unwrap();
+        let data = temp.path().canonicalize().unwrap();
+        let path = data.join("long.png");
+        let mut source = image::RgbImage::new(320, 3200);
+        for y in 0..64 {
+            for x in 0..320 {
+                source.put_pixel(x, y, image::Rgb([255, 255, 255]));
+            }
+        }
+        source.save(&path).unwrap();
+        let item = scan(&data, vec![data.clone()], false).items.remove(0);
+        let dir = data.join("generated/today");
+        fs::create_dir_all(&dir).unwrap();
+        let legacy = dir.join(format!("{}-true.jpg", item.id));
+        image::RgbImage::new(48, 480).save(&legacy).unwrap();
+        let upgraded = preview(&data, &item, true).unwrap();
+        assert_ne!(upgraded, legacy);
+        let top = image::open(&upgraded).unwrap().to_rgb8();
+        assert_eq!(top.dimensions(), (320, 1280));
+        assert!(top.get_pixel(160, 10)[0] > 240);
+        assert!(top.get_pixel(160, 100)[0] < 15);
+        let modified = upgraded.metadata().unwrap().modified().unwrap();
+        assert_eq!(preview(&data, &item, true).unwrap(), upgraded);
+        assert_eq!(upgraded.metadata().unwrap().modified().unwrap(), modified);
+        assert_eq!(image::image_dimensions(&legacy).unwrap(), (48, 480));
     }
 
     #[test]
