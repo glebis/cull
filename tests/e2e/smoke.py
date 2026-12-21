@@ -2109,7 +2109,7 @@ def test_today_retry_save(page: Page) -> None:
         assert before
         page.evaluate("""() => {
             const save = Storage.prototype.setItem
-            let failures = 2
+            let failures = 3
             Storage.prototype.setItem = function(key, value) {
                 if (this === localStorage && key === 'cull.today.v1' && failures-- > 0)
                     throw new DOMException('test', 'QuotaExceededError')
@@ -2126,7 +2126,24 @@ def test_today_retry_save(page: Page) -> None:
         expect(panel.get_by_role("alert")).to_contain_text("Retry 1 failed")
         expect(retry).to_be_visible()
         assert page.evaluate(read) == before
+        request_quit = "window.__CULL_E2E_EMIT__('picks-quit-requested', null)"
+        prompt = page.get_by_role("dialog", name="Save changes before quitting Cull?")
+        page.evaluate(request_quit)
+        expect(prompt).to_be_visible()
+        prompt.get_by_role("button", name="Retry Save and Quit").click()
+        expect(prompt.get_by_role("alert")).to_contain_text("Retry 2 failed")
+        assert page.evaluate(read) == before
+        page.evaluate(request_quit)
+        expect(prompt.get_by_role("alert")).to_contain_text("Retry 2 failed")
+        prompt.get_by_role("button", name="Cancel").click()
+        expect(prompt).not_to_be_visible()
+        expect(panel.get_by_text("1. b.png", exact=True)).to_be_visible()
         dialog.get_by_role("button", name="Close Today").click()
+        page.evaluate(request_quit)
+        expect(prompt.get_by_role("button", name="Quit Without Saving")).to_be_visible()
+        page.keyboard.press("Escape")
+        expect(prompt).not_to_be_visible()
+        assert page.evaluate(read) == before
         page.get_by_role("button", name="Today Media review").click()
         dialog.get_by_role("button", name="Picks 2").click()
         expect(panel.get_by_text("1. b.png", exact=True)).to_be_visible()

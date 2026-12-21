@@ -1,7 +1,7 @@
 <script lang="ts">
     import { clampFocusIndex, loupeStep, LOUPE_REGENERATE_KEY, LOUPE_TOGGLE_KEY } from '../keys-utils';
-    import { onDestroy, tick } from 'svelte';
-    import { convertFileSrc } from '@tauri-apps/api/core';
+    import { onDestroy, onMount, tick } from 'svelte';
+    import { convertFileSrc, invoke } from '@tauri-apps/api/core';
     import { listen, type UnlistenFn } from '@tauri-apps/api/event';
     import { openPath, revealItemInDir } from '@tauri-apps/plugin-opener';
     import { todayContext,todayCopyFiles,todayDuration,todayScan,todayPreview,todayPlayback,todayDownload,todayPrepare,todayShare,todayChat,todayFolder,startDictation,stopDictation,
@@ -232,7 +232,44 @@
         const timer=setTimeout(()=>{recovered=false},3000);
         return ()=>clearTimeout(timer);
     });
+    let quitDialog:HTMLDialogElement;
+    let quitError=$state('');
+    let quitting=$state(false);
+    onMount(()=>{
+        const subscription=listen('picks-quit-requested',()=>{
+            if(quitDialog.open || quitting)return;
+            if(!unsaved){void finishQuit(true);return}
+            quitError='';
+            quitDialog.showModal();
+        });
+        return ()=>{void subscription.then(unlisten=>unlisten())};
+    });
+    async function finishQuit(quit:boolean){
+        if(quitting)return;
+        if(!quit)quitDialog.close();
+        quitting=quit;
+        try{
+            await invoke('finish_picks_quit',{quit});
+            if(quit)quitDialog.close();
+            quitting=false;
+        }catch{
+            quitting=false;
+            if(quit){
+                quitError='Could not quit. Cancel and try again.';
+                if(!quitDialog.open)quitDialog.showModal();
+            }
+        }
+    }
+    function retryAndQuit(){
+        save(true);
+        if(unsaved){
+            quitError=`Retry ${retryFailures} failed. Your changes are still unsaved.`;
+            return;
+        }
+        void finishQuit(true);
+    }
     function save(retry=false){
+        const wasUnsaved=unsaved;
         const paths:Record<string,string>={};
         for(const id of [...Object.values(sets).flat(),...Object.keys(notes),...undo.flatMap(entry=>entry.kind==='picks'?entry.ids:[])]){
             const path=index.get(id)?.path??pickPaths[id];
@@ -248,6 +285,9 @@
             recovered=false;
             unsaved=true;
             retryFailures=retry?retryFailures+1:0;
+        }
+        if(unsaved || wasUnsaved){
+            void invoke('set_picks_unsaved',{unsaved}).catch(error=>console.error('Picks quit protection unavailable',error));
         }
     }
     function reconnectPicks(items:TodayItem[]){
@@ -872,6 +912,7 @@
         }else finishPreview();
     }
     function previewKey(e:KeyboardEvent){
+        if(quitDialog?.open)return;
         if(dialog?.open && !menu && !playlist && !e.isComposing && !e.metaKey && !e.ctrlKey && !e.altKey &&
             (e.key==='>' || (e.shiftKey && (e.key==='.' || e.code==='Period'))) &&
             !(e.target instanceof HTMLElement && (e.target.isContentEditable || e.target.matches('input,textarea,select')))){
@@ -925,6 +966,7 @@
         else status='This file is no longer available.';
     }
     function shortcut(e:KeyboardEvent){
+        if(quitDialog?.open)return;
         if(e.key==='Escape'&&sourcesDisclosure?.open&&sourcesDisclosure.contains(document.activeElement)){
             e.preventDefault();sourcesDisclosure.open=false;sourcesDisclosure.querySelector('summary')?.focus();return;
         }
@@ -1475,8 +1517,29 @@
         {/key}
     {/if}
 </dialog>
+<dialog class="quit-picks" data-today bind:this={quitDialog} aria-labelledby="quit-title" aria-describedby="quit-description"
+    oncancel={e=>{e.preventDefault();void finishQuit(false)}}>
+    <h2 id="quit-title">Save changes before quitting Cull?</h2>
+    <p id="quit-description">Your changes to {name} haven’t been saved. If you quit without saving, you’ll lose them.</p>
+    {#if quitError}<p class="quit-error" role="alert">{quitError}</p>{/if}
+    <div class="quit-actions">
+        <button disabled={quitting} class="retry-quit" onclick={retryAndQuit}>Retry Save and Quit</button>
+        <button disabled={quitting} onclick={()=>finishQuit(false)}>Cancel</button>
+        <button disabled={quitting} class="discard" onclick={()=>finishQuit(true)}>Quit Without Saving</button>
+    </div>
+</dialog>
 
 <style>
+    dialog.quit-picks {margin:auto;width:min(380px,94vw);height:fit-content;padding:22px;border:1px solid var(--border);border-radius:14px;background:var(--surface);box-shadow:0 12px 48px #0006}
+    .quit-picks::backdrop {background:#0007}
+    .quit-picks h2 {font-size:16px;margin:0}
+    .quit-picks p {margin:0;line-height:1.5}
+    .quit-actions {display:grid;gap:8px;margin-top:4px}
+    .quit-actions button {background:var(--bg);border-radius:7px;min-height:34px}
+    .quit-actions .retry-quit {background:var(--blue);color:var(--bg);font-weight:600}
+    .quit-actions .retry-quit:hover:not(:disabled) {background:var(--blue);filter:brightness(1.1)}
+    .quit-actions .discard {color:var(--red)}
+    .quit-error {color:var(--orange)}
     dialog {color:var(--text);background:var(--bg);font:inherit}
     dialog {box-sizing:border-box;inset:0;margin:0;width:100%;max-width:none;height:100vh;max-height:none;border:none;border-radius:0;padding:16px}
     dialog[open] {display:flex;flex-direction:column;gap:12px}

@@ -16,6 +16,7 @@ mod logging;
 mod mcp;
 mod menu;
 mod mounted_sources;
+mod picks_quit;
 mod plugins;
 pub mod preview;
 pub mod raw;
@@ -497,6 +498,9 @@ pub fn run() {
             // Persist job lifecycle rows so interrupted jobs are reported as
             // failed on the next start.
             let jobs = crate::services::jobs::JobRegistry::with_db(db.clone());
+            app.manage(picks_quit::Guard::default());
+            #[cfg(target_os = "macos")]
+            picks_quit::install(app.handle());
             app.manage(commands::today::Review::default());
             app.manage(AppState {
                 db,
@@ -677,6 +681,8 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            picks_quit::set_picks_unsaved,
+            picks_quit::finish_picks_quit,
             commands::import::import_folder,
             commands::import::import_files,
             commands::import::regenerate_thumbnails,
@@ -987,6 +993,20 @@ pub fn run() {
         if start_hidden && matches!(&event, tauri::RunEvent::Ready) {
             let _ = app.set_activation_policy(tauri::ActivationPolicy::Accessory);
         }
+        if let tauri::RunEvent::ExitRequested { api, .. } = &event {
+            if picks_quit::needs_prompt(app) {
+                api.prevent_exit();
+                picks_quit::prompt(app);
+            }
+        }
+        if let tauri::RunEvent::WindowEvent {
+            event: tauri::WindowEvent::Destroyed,
+            label,
+            ..
+        } = &event
+        {
+            picks_quit::forget(app, label);
+        }
         // Handle close-to-tray
         if let tauri::RunEvent::WindowEvent {
             event: tauri::WindowEvent::CloseRequested { api, .. },
@@ -1009,6 +1029,10 @@ pub fn run() {
                     if let Some(w) = app.get_webview_window("main") {
                         let _ = w.hide();
                     }
+                } else if picks_quit::needs_prompt(app) {
+                    // Keep the webview and its in-memory edits alive until confirmation.
+                    api.prevent_close();
+                    picks_quit::prompt(app);
                 }
             }
         }
