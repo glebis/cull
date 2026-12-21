@@ -14,10 +14,13 @@ struct Pending {
 
 impl Pending {
     fn next(&self) -> Option<&str> {
-        self.dirty
-            .difference(&self.approved)
-            .next()
-            .map(String::as_str)
+        // A repeated quit must not switch the recipient of an open dialog.
+        self.requested.as_deref().or_else(|| {
+            self.dirty
+                .difference(&self.approved)
+                .next()
+                .map(String::as_str)
+        })
     }
 
     fn update(&mut self, label: &str, unsaved: bool) {
@@ -77,7 +80,7 @@ pub(crate) fn prompt(app: &AppHandle) {
         let _ = window.unminimize();
         let _ = window.set_focus();
     }
-    if let Err(error) = app.emit_to(label.as_str(), "picks-quit-requested", ()) {
+    if let Err(error) = app.emit_to(label.as_str(), "picks-quit-requested", &label) {
         crate::safe_eprintln!("[picks] Could not request quit confirmation: {error}");
     }
 }
@@ -172,6 +175,18 @@ mod tests {
         p.respond("main", true).unwrap();
         assert_eq!(p.next(), None);
         p.update("main", true);
+        assert_eq!(p.next(), Some("main"));
+    }
+
+    #[test]
+    fn repeated_quit_keeps_the_current_recipient_until_cancel() {
+        let mut p = Pending::default();
+        p.update("window-2", true);
+        p.requested = Some("window-2".into());
+        p.update("main", true);
+        assert_eq!(p.next(), Some("window-2"));
+        assert!(p.respond("main", true).is_err());
+        p.respond("window-2", false).unwrap();
         assert_eq!(p.next(), Some("main"));
     }
 

@@ -2126,8 +2126,11 @@ def test_today_retry_save(page: Page) -> None:
         expect(panel.get_by_role("alert")).to_contain_text("Retry 1 failed")
         expect(retry).to_be_visible()
         assert page.evaluate(read) == before
-        request_quit = "window.__CULL_E2E_EMIT__('picks-quit-requested', null)"
+        request_quit = "window.__CULL_E2E_EMIT__('picks-quit-requested', 'main')"
         prompt = page.get_by_role("dialog", name="Save changes before quitting Cull?")
+        page.evaluate("window.__CULL_E2E_EMIT__('picks-quit-requested', 'window-2')")
+        expect(prompt).not_to_be_visible()
+        expect(panel.get_by_role("alert")).to_be_visible()
         page.evaluate(request_quit)
         expect(prompt).to_be_visible()
         prompt.get_by_role("button", name="Retry Save and Quit").click()
@@ -2156,6 +2159,40 @@ def test_today_retry_save(page: Page) -> None:
         dialog.get_by_role("button", name="Picks 2").click()
         expect(panel.get_by_text("1. b.png", exact=True)).to_be_visible()
         expect(panel.get_by_text("2. a.png", exact=True)).to_be_visible()
+
+        # An edit from another window must survive a stale retry.
+        newer = page.evaluate(read)
+        before = page.evaluate("data => {const s=JSON.parse(data); s.sets.Other=[]; return JSON.stringify(s)}", before)
+        page.evaluate("data => localStorage.setItem('cull.today.v1', data)", before)
+        dialog.get_by_role("button", name="Move pick 2 up").click()
+        expect(panel.get_by_role("alert")).to_contain_text("Another window")
+        page.evaluate(request_quit)
+        expect(prompt.get_by_role("button", name="Replace Saved Version and Quit")).to_be_visible()
+        expect(prompt.get_by_role("button", name="Cancel")).to_be_focused()
+        page.keyboard.press("Enter")
+        expect(prompt).not_to_be_visible()
+        assert page.evaluate(read) == before
+
+        # Simulate the last localStorage write missing after WebKit exits.
+        page.evaluate("""async ([previous, saved]) => {
+            const db = await new Promise((resolve, reject) => {
+                const open = indexedDB.open('cull-picks-recovery', 1)
+                open.onsuccess = () => resolve(open.result)
+                open.onerror = () => reject(open.error)
+            })
+            await new Promise((resolve, reject) => {
+                const tx = db.transaction('retry', 'readwrite')
+                tx.objectStore('retry').put({previous, saved}, 'cull.today.v1')
+                tx.oncomplete = resolve
+                tx.onabort = () => reject(tx.error)
+            })
+            db.close()
+        }""", [before, newer])
+        page.reload()
+        page.get_by_role("button", name="Today Media review").click()
+        dialog.get_by_role("button", name="Picks 2").click()
+        expect(panel.get_by_text("1. b.png", exact=True)).to_be_visible()
+        assert page.evaluate(read) == newer
     finally:
         page.close()
 

@@ -2,6 +2,8 @@
     import { clampFocusIndex, loupeStep, LOUPE_REGENERATE_KEY, LOUPE_TOGGLE_KEY } from '../keys-utils';
     import { onDestroy, onMount, tick } from 'svelte';
     import { convertFileSrc, invoke } from '@tauri-apps/api/core';
+    import { recoverPicks } from '../picks-recovery';
+    import { getCurrentWindow } from '@tauri-apps/api/window';
     import { listen, type UnlistenFn } from '@tauri-apps/api/event';
     import { openPath, revealItemInDir } from '@tauri-apps/plugin-opener';
     import { todayContext,todayCopyFiles,todayDuration,todayScan,todayPreview,todayPlayback,todayDownload,todayPrepare,todayShare,todayChat,todayFolder,startDictation,stopDictation,
@@ -232,16 +234,33 @@
         const timer=setTimeout(()=>{recovered=false},3000);
         return ()=>clearTimeout(timer);
     });
+    let loaded:string|null=null;
+    let conflict=$state<string|null|undefined>();
+    let recovery:Promise<void>;
+    function checkConflict(){
+        try{
+            const current=localStorage.getItem(key);
+            conflict=current!==loaded?current:undefined;
+        }catch{conflict=undefined}
+    }
     let quitDialog:HTMLDialogElement;
+    let cancelQuit:HTMLButtonElement;
+    $effect(()=>{
+        if(conflict!==undefined && quitDialog?.open && !quitting)cancelQuit.focus();
+    });
     let quitError=$state('');
     let quitting=$state(false);
     onMount(()=>{
-        const subscription=listen('picks-quit-requested',()=>{
-            if(quitDialog.open || quitting)return;
+        recovery=recoverPicks(key).catch(error=>console.error('Picks recovery unavailable',error));
+        const label=getCurrentWindow().label;
+        const subscription=listen<string>('picks-quit-requested',({payload})=>{
+            if(payload!==label || quitDialog.open || quitting)return;
             if(!unsaved){void finishQuit(true);return}
             quitError='';
+            checkConflict();
             quitDialog.showModal();
-        });
+            if(conflict!==undefined)cancelQuit.focus();
+        },{target:label});
         return ()=>{void subscription.then(unlisten=>unlisten())};
     });
     async function finishQuit(quit:boolean){
@@ -260,13 +279,31 @@
             }
         }
     }
-    function retryAndQuit(){
+    async function retryAndQuit(){
+        const previous=conflict===undefined?loaded:conflict;
         save(true);
         if(unsaved){
+            if(conflict!==undefined){quitError='';return}
             quitError=`Retry ${retryFailures} failed. Your changes are still unsaved.`;
             return;
         }
-        void finishQuit(true);
+        const saved=loaded;
+        if(saved===null)return;
+        quitting=true;
+        try{
+            await recoverPicks(key,{previous,saved});
+            if(localStorage.getItem(key)!==saved)throw new Error('Picks changed');
+        }catch{
+            quitting=false;
+            recovered=false;
+            unsaved=true;
+            checkConflict();
+            quitError='Could not confirm the save. Try again before quitting.';
+            void invoke('set_picks_unsaved',{unsaved:true});
+            return;
+        }
+        quitting=false;
+        await finishQuit(true);
     }
     function save(retry=false){
         const wasUnsaved=unsaved;
@@ -277,7 +314,15 @@
         }
         pickPaths=paths;
         try{
-            localStorage.setItem(key,JSON.stringify({name,sets,history,notes,locale,pickPaths,marked}));
+            const current=localStorage.getItem(key);
+            const next=JSON.stringify({name,sets,history,notes,locale,pickPaths,marked});
+            if(current!==loaded && current!==next && !(retry && conflict===current)){
+                conflict=current;
+                throw new Error('Picks changed in another window');
+            }
+            conflict=undefined;
+            localStorage.setItem(key,next);
+            loaded=next;
             recovered=unsaved;
             unsaved=false;
             retryFailures=0;
@@ -403,8 +448,11 @@
     }
     export async function show(item?:TodayItem){
         if(dialog.open)return;
+        await recovery;
+        if(dialog.open)return;
         try{
-            const previous=!unsaved && JSON.parse(localStorage.getItem(key)??'null');
+            if(!unsaved)loaded=localStorage.getItem(key);
+            const previous=!unsaved && JSON.parse(loaded??'null');
             if(previous)({name,sets,history,notes,locale,pickPaths={},marked=[]}=previous);
         }catch{ /* The review can still open without saved preferences. */ }
         const generation=++openGeneration;
@@ -1049,8 +1097,13 @@
 {#snippet saveFeedback()}
     {#if unsaved}
         <div class="save-warning">
+            {#if conflict!==undefined}
+                <span role="alert">Another window saved changes. Replacing will overwrite them.</span>
+                <button type="button" onclick={()=>save(true)}>Replace saved</button>
+            {:else}
             <span role="alert">{retryFailures ? `Retry ${retryFailures} failed. Changes not saved.` : 'Changes not saved.'} Quitting will lose them.</span>
             <button type="button" onclick={()=>save(true)}>Retry save</button>
+            {/if}
         </div>
     {:else if recovered}
         <div class="save-success" role="status">Changes saved</div>
@@ -1521,10 +1574,11 @@
     oncancel={e=>{e.preventDefault();void finishQuit(false)}}>
     <h2 id="quit-title">Save changes before quitting Cull?</h2>
     <p id="quit-description">Your changes to {name} haven’t been saved. If you quit without saving, you’ll lose them.</p>
+    {#if conflict!==undefined}<p class="quit-error" role="alert">Another window saved changes. Replacing will overwrite that version.</p>{/if}
     {#if quitError}<p class="quit-error" role="alert">{quitError}</p>{/if}
     <div class="quit-actions">
-        <button disabled={quitting} class="retry-quit" onclick={retryAndQuit}>Retry Save and Quit</button>
-        <button disabled={quitting} onclick={()=>finishQuit(false)}>Cancel</button>
+        <button disabled={quitting} class="retry-quit" class:replace={conflict!==undefined} onclick={retryAndQuit}>{conflict!==undefined?'Replace Saved Version and Quit':'Retry Save and Quit'}</button>
+        <button bind:this={cancelQuit} disabled={quitting} onclick={()=>finishQuit(false)}>Cancel</button>
         <button disabled={quitting} class="discard" onclick={()=>finishQuit(true)}>Quit Without Saving</button>
     </div>
 </dialog>
@@ -1538,6 +1592,8 @@
     .quit-actions button {background:var(--bg);border-radius:7px;min-height:34px}
     .quit-actions .retry-quit {background:var(--blue);color:var(--bg);font-weight:600}
     .quit-actions .retry-quit:hover:not(:disabled) {background:var(--blue);filter:brightness(1.1)}
+    .quit-actions .replace {background:var(--bg);color:var(--orange)}
+    .quit-actions .replace:hover:not(:disabled) {background:var(--bg);color:var(--orange)}
     .quit-actions .discard {color:var(--red)}
     .quit-error {color:var(--orange)}
     dialog {color:var(--text);background:var(--bg);font:inherit}

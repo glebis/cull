@@ -2,6 +2,8 @@ import type { AgentActionProposal } from "./api";
 type MockListener<T = any> = (event: { event: string; payload: T }) => void;
 export type UnlistenFn = () => void;
 
+export function getCurrentWindow() { return { label: "main" }; }
+
 const mockListeners = new Map<string, Map<number, MockListener>>();
 let nextListenerId = 1;
 
