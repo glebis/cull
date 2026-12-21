@@ -2006,9 +2006,11 @@ def test_today_spans_window_width(page: Page) -> None:
             page.set_viewport_size({"width": width, "height": 780})
             box = dialog.bounding_box()
             assert box and abs(box["x"]) <= 1 and abs(box["width"] - width) <= 1, (width, box)
+            assert abs(box["y"]) <= 1 and abs(box["height"] - 780) <= 1, box
             assert dialog.evaluate("el => el.scrollWidth <= el.clientWidth")
         page.keyboard.press("Escape")
         expect(dialog).not_to_be_visible()
+        expect(page.locator(".statusbar")).to_be_visible()
     finally:
         page.set_viewport_size({"width": 1440, "height": 960})
 
@@ -2460,6 +2462,18 @@ def test_today_card_detail_cycle(page: Page) -> None:
     }""")
     first = dialog.locator(".grid .card").first
     expect(first.locator("img")).to_be_visible()
+    poster = first.locator("img")
+    def load_image(height):
+        poster.evaluate("""(img, height) => {
+            const canvas = document.createElement('canvas')
+            canvas.width = 100
+            canvas.height = height
+            img.src = canvas.toDataURL()
+            return img.decode()
+        }""", height)
+    load_image(600)
+    expect(poster).to_have_css("object-fit", "cover")
+    expect(poster).to_have_css("object-position", "50% 0%")
     keep = dialog.get_by_role("button",name="Keep 2",exact=True)
     flag = dialog.get_by_role("button",name="Mark for deletion 2",exact=True)
     dialog.get_by_label("Media command").hover()
@@ -2475,6 +2489,7 @@ def test_today_card_detail_cycle(page: Page) -> None:
     card.press("Shift+Period")
     expect(card.locator(".file-line")).to_have_count(0)
     expect(card.get_by_title("Original in iCloud")).to_be_visible()
+    expect(poster).to_have_css("object-position", "50% 0%")
     assert not card.inner_text().strip() and not first.inner_text().strip()
     assert card.bounding_box()["x"] == before["x"]
     card.press("x")
@@ -2483,6 +2498,9 @@ def test_today_card_detail_cycle(page: Page) -> None:
     expect(card.locator(".file-line")).to_have_count(0)
     card.press("Shift+Period")
     expect(card.locator(".filename")).to_have_text("b.png")
+    expect(poster).to_have_css("object-position", "50% 0%")
+    load_image(180)
+    expect(poster).to_have_css("object-fit", "contain")
     expect(card.locator(".filename")).to_have_css("white-space","normal")
     expect(card.locator(".file-info")).to_contain_text("Codex project")
     expect(card.locator(".file-info")).to_contain_text("2 KiB")
