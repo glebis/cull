@@ -262,7 +262,23 @@
             timer=setInterval(background,30000);
         }
     }
+    // Finish the old recognizer before starting another. Its transcript must never run.
+    let switchingLanguage=false;
+    async function switchLanguage(next:string){
+        if(!recording || locale===next)return;
+        locale=next;save();
+        switchingLanguage=true;
+        input='';
+        await mic();
+    }
+    function finishLanguageSwitch(){
+        if(!switchingLanguage)return false;
+        resetMic();
+        if(dialog.open)void mic();
+        return true;
+    }
     function resetMic(){
+        switchingLanguage=false;
         micVersion++;clearTimeout(timeout);
         if(recording)void stopDictation().catch(()=>{});
         recording=false;finishing=false;
@@ -276,7 +292,7 @@
     async function mic(){
         if(recording){
             recording=false;finishing=true;
-            timeout=setTimeout(()=>{resetMic();status='No final transcript. Check the command and press Run.'},3500);
+            timeout=setTimeout(()=>{if(finishLanguageSwitch())return;resetMic();status='No final transcript. Check the command and press Run.'},3500);
             try{await stopDictation()}catch(e){resetMic();status=String(e)}
             return;
         }
@@ -284,9 +300,13 @@
         const version=++micVersion;
         player?.pause(); frozen=grid.map(i=>i.id);savedContext=context();input='';
         try{
-            listeners.push(await listen<{message:string}>('today-dictation-error',e=>{resetMic();status=e.payload.message}));
+            listeners.push(await listen<{message:string}>('today-dictation-error',e=>{if(finishLanguageSwitch())return;resetMic();status=e.payload.message}));
             listeners.push(await listen<{text:string;is_final:boolean}>('today-dictation-result',e=>{
                 if(!recording&&!finishing)return;
+                if(switchingLanguage){
+                    if(e.payload.is_final)finishLanguageSwitch();
+                    return;
+                }
                 input=e.payload.text;
                 if(!e.payload.is_final)return;
                 resetMic();
@@ -770,7 +790,32 @@
             {/each}
         </div>
         </div>
-        <input class="media-search" type="search" aria-label="Search folders or chat titles" placeholder="Folder or chat" bind:value={search}/>
+        <div class="command-strip">
+            <input class="media-search" type="search" aria-label="Search folders or chat titles" placeholder="Folder or chat" bind:value={search}/>
+            <form onsubmit={e=>{e.preventDefault();void run(()=>execute(grid.map(i=>i.id)))}}>
+                <input class="command" aria-label="Media command" bind:value={input} placeholder="Try “Keep 2 and 5”" />
+                <button type="button" class="icon mic" class:live={recording} disabled={finishing||busy}
+                    aria-label={recording?'Stop listening':finishing?'Finishing dictation':'Speak'} aria-keyshortcuts="Alt+Space"
+                    title={recording?'Stop listening':finishing?'Finishing…':'Speak · Hold ⌥ Space'} onclick={mic}>
+                    <svg aria-hidden="true" width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
+                        {#if recording}
+                            <rect x="4" y="4" width="12" height="12" rx="2" fill="currentColor" stroke="none"/>
+                        {:else}
+                            <rect x="7" y="1.5" width="6" height="11" rx="3"/>
+                            <path d="M4 9a6 6 0 0 0 12 0M10 15v3.5M7 18.5h6"/>
+                        {/if}
+                    </svg>
+                </button>
+                {#if recording}
+                    <select aria-label="Speech language" value={locale} onchange={e=>void switchLanguage(e.currentTarget.value)}>
+                        <option value="en-US">EN</option><option value="ru-RU">RU</option>
+                    </select>
+                {/if}
+                <button class="icon" type="submit" aria-label="Run command" title="Run command (Enter)" disabled={busy||recording||finishing||!input.trim()}>
+                    <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="currentColor"><path d="M5 2.5a.7.7 0 0 0-1 .6v9.8a.7.7 0 0 0 1 .6l7.2-4.9a.7.7 0 0 0 0-1.2L5 2.5Z"/></svg>
+                </button>
+            </form>
+        </div>
         <div class="window-tools">
         <button class="icon" type="button" aria-label="Refresh files" title="Refresh files" disabled={busy||scanning} onclick={()=>void refresh()}>
             <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M13.5 6A5.7 5.7 0 1 0 14 9"/><path d="M13.5 2.4V6H9.9"/></svg>
@@ -786,28 +831,6 @@
         </button>
         </div>
     </header>
-    <div class="command-strip">
-    <form onsubmit={e=>{e.preventDefault();void run(()=>execute(grid.map(i=>i.id)))}}>
-        <button type="button" class:live={recording} disabled={finishing||busy} onclick={mic}>{recording?'Stop listening':finishing?'Finishing…':'Speak · ⌥ Space'}</button>
-        <select aria-label="Speech language" bind:value={locale} onchange={save}><option value="en-US">EN</option><option value="ru-RU">RU</option></select>
-        <input class="command" aria-label="Media command" bind:value={input} placeholder="Try “Keep 2 and 5”" />
-        <button class="icon" type="submit" aria-label="Run command" title="Run command (Enter)" disabled={busy||recording||finishing||!input.trim()}>
-            <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="currentColor"><path d="M5 2.5a.7.7 0 0 0-1 .6v9.8a.7.7 0 0 0 1 .6l7.2-4.9a.7.7 0 0 0 0-1.2L5 2.5Z"/></svg>
-        </button>
-    </form>
-    <details class="sources" bind:this={sourcesDisclosure}>
-        <summary>Sources</summary>
-        <div class="source-panel">
-        {#if feed.skipped}<p>{feed.skipped} unavailable</p>{/if}
-        <p><strong>Codex images</strong> ~/.codex/generated_images</p>
-        <p><strong>Codex projects</strong> ~/Documents/Codex</p>
-        {#each feed.folders as path}
-            <p>{path} <button disabled={busy||scanning} onclick={()=>run(async()=>{await todayFolder(path);await refresh()})}>Stop watching</button></p>
-        {/each}
-        <button disabled={busy||scanning} onclick={()=>run(async()=>{await todayFolder(null);await refresh()})}>Add folder</button>
-        </div>
-    </details>
-    </div>
     <div class="activity-strip">
     {#if selectedItems.length && !playlist}
         <div class="selection-actions" role="group" aria-label="Selection actions">
@@ -826,6 +849,18 @@
         {:else if scanFailed}<span>Couldn’t scan all sources. Try Refresh.</span>
         {:else if status}<span>{status}</span>{/if}
     </div>
+    <details class="sources" bind:this={sourcesDisclosure}>
+        <summary>Sources</summary>
+        <div class="source-panel">
+        {#if feed.skipped}<p>{feed.skipped} unavailable</p>{/if}
+        <p><strong>Codex images</strong> ~/.codex/generated_images</p>
+        <p><strong>Codex projects</strong> ~/Documents/Codex</p>
+        {#each feed.folders as path}
+            <p>{path} <button disabled={busy||scanning} onclick={()=>run(async()=>{await todayFolder(path);await refresh()})}>Stop watching</button></p>
+        {/each}
+        <button disabled={busy||scanning} onclick={()=>run(async()=>{await todayFolder(null);await refresh()})}>Add folder</button>
+        </div>
+    </details>
     </div>
     <div class="columns" class:with-inspector={!playlist&&(showPreview||picksOpen)}>
         {#if playlist}
@@ -1134,10 +1169,14 @@
     header {gap:8px 12px}
     .browse-tools,.window-tools {display:flex;align-items:center;gap:4px;flex-shrink:0}
     .window-tools {margin-left:auto}
-    .media-search {flex:1 1 11rem;min-width:9rem;max-width:22rem}
-    .command-strip {display:flex;align-items:center;gap:8px 14px;flex-wrap:wrap}
-    .command-strip form {flex:0 1 44rem;min-width:min(100%,290px)}
-    .sources {position:relative;overflow:visible;margin-left:auto}
+    .command-strip {display:flex;align-items:center;gap:8px;flex:1 1 340px;min-width:0;max-width:760px}
+    .media-search {flex:1 1 0;min-width:0}
+    .command-strip form {flex:1.4 1 75px;flex-wrap:nowrap;gap:4px;min-width:0}
+    .command-strip .icon,.command-strip select {flex:none}
+    .sources {position:relative;overflow:visible}
+    @media(max-width:1000px){
+        .command-strip {order:1;flex-basis:100%;max-width:none}
+    }
     .sources summary {padding:5px 2px}
     .source-panel {position:absolute;right:0;top:calc(100% + 6px);width:min(360px,calc(96vw - 32px));max-height:42vh;overflow:auto;z-index:5;background:var(--surface);padding:10px 12px;border-radius:6px;box-shadow:0 9px 24px #0007}
     .activity-strip,.selection-actions {display:flex;align-items:center;gap:6px 12px;flex-wrap:wrap}
@@ -1149,8 +1188,6 @@
     .file-line .filename {flex:1}
     .card:focus-visible {outline-offset:-1px}
     @media(max-width:680px){
-        .media-search {flex:1 1 8rem;min-width:8rem}
-        .command-strip form {flex:1 1 100%}
         .activity-strip .feed-status {margin-left:0}
     }
     .media-filters {display:flex;align-items:center;gap:2px;flex-shrink:0}
@@ -1183,7 +1220,7 @@
     :focus-visible {outline:2px solid var(--blue);outline-offset:1px}
     button:disabled {opacity:.55;cursor:default}
     .live {color:var(--red)}
-    .command {flex:1;min-width:9rem}
+    .command {flex:1;min-width:0}
     .columns {display:grid;grid-template-columns:minmax(0,1fr);gap:20px;min-height:0;flex:1}
     .columns.with-inspector {grid-template-columns:minmax(0,1fr) minmax(250px,32%)}
     section,details {overflow:auto}

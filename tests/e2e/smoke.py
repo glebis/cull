@@ -2420,6 +2420,45 @@ def test_today_picks_previews_share_feedback(page: Page) -> None:
     page.keyboard.press("Escape")
 
 
+def test_today_microphone(page: Page) -> None:
+    page.goto(URL)
+    page.get_by_role("button", name="Today Media review").click()
+    dialog = page.get_by_role("dialog", name="Today media review")
+    language = dialog.get_by_label("Speech language")
+    speak = dialog.get_by_role("button", name="Speak", exact=True)
+    expect(speak.locator("svg")).to_be_visible()
+    expect(speak).to_have_text("")
+    expect(speak).to_have_attribute("title", re.compile("⌥ Space"))
+    expect(language).to_have_count(0)
+    def check_row():
+        rects = dialog.locator(".media-search, .command, .mic").evaluate_all(
+            "els => els.map(el => el.getBoundingClientRect().toJSON())")
+        assert len(rects) == 3
+        assert max(r["y"] for r in rects)-min(r["y"] for r in rects) < 3, rects
+        assert rects[0]["right"] <= rects[1]["left"] and rects[1]["right"] <= rects[2]["left"]
+        assert dialog.evaluate("d => d.scrollWidth <= d.clientWidth")
+    try:
+        for width in (1200, 960, 620):
+            page.set_viewport_size({"width":width,"height":800})
+            check_row()
+        page.set_viewport_size({"width":1200,"height":800})
+        page.screenshot(path=str(SHOTS / "today-mic-idle.png"))
+        speak.click()
+        expect(language).to_have_value("en-US")
+        check_row()
+        language.select_option("ru-RU")
+        page.wait_for_function("window.__CULL_TODAY_LOCALE__ === 'ru-RU'")
+        expect(language).to_have_value("ru-RU")
+        expect(dialog.get_by_role("button",name="Picks 0")).to_be_visible()
+        page.screenshot(path=str(SHOTS / "today-mic-live.png"))
+        dialog.get_by_role("button",name="Stop listening").click()
+        expect(language).to_have_count(0)
+        expect(dialog.get_by_role("button",name="Picks 1")).to_be_visible()
+        expect(speak).to_be_enabled()
+    finally:
+        page.set_viewport_size({"width":1440,"height":960})
+
+
 def test_today_marks(page: Page) -> None:
     page.goto(URL+"?todayPlaylist=1")
     page.evaluate("Element.prototype.requestFullscreen = undefined")
@@ -2707,6 +2746,7 @@ def main() -> int:
         smoke.step("Today Finder-style mouse and keyboard selection", lambda: test_today_finder_selection(page))
         smoke.step("Today cloud preview recovery", lambda: test_today_cloud_recovery(page))
         smoke.step("Today Picks previews and share feedback", lambda: test_today_picks_previews_share_feedback(page))
+        smoke.step("Today microphone", lambda: test_today_microphone(page))
         smoke.step("Today deletion marks", lambda: test_today_marks(page))
         smoke.step("Today full screen navigation", lambda: test_today_fullscreen_navigation(page))
         smoke.step("Today Play all selected videos", lambda: test_today_play_all_picks(page))

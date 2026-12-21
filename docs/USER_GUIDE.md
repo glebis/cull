@@ -249,7 +249,7 @@ Choose **Today** in the sidebar. Press Space or F on an image or video card to o
 
 The icon filters are **Videos**, **Codex images** (still images from local Codex projects and the generated-images folder), and **Codex-generated only**. Click the active icon again for all media. **File matches** lists evidence that a specific path was referenced. **Related chats** lists possible same-folder matches, not proof of authorship. Local matching doesn’t fetch cloud conversations. A moved or archived chat may no longer open.
 
-**Speak** starts macOS dictation. Tap again to finish, or hold Option+Space. Choose EN or RU. macOS can use network recognition when on-device speech is unavailable. Escape cancels listening. Type the same command and press Enter to use the keyboard or computer control. Numbers refer to the current grid. If it changes during dictation, review the text before running it.
+Click the microphone beside the command field or hold Option+Space to dictate. Click Stop or release the keys to finish. While listening, choose EN or RU to restart dictation in that language. Cull discards the unfinished phrase and remembers the language. macOS can use network recognition when on-device speech is unavailable. Escape cancels listening. Type the same command and press Enter to use the keyboard or computer control. Numbers refer to the current grid. If it changes during dictation, review the text before running it.
 
 - “Keep 2 and 5” or “Оставь 2 и 5” adds picks to the active collection.
 - “Put 5 first” and “Drop 2” change Picks. Press Cmd+Z or say “Undo” to reverse the last Picks change.

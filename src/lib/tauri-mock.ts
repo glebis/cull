@@ -900,7 +900,15 @@ const MOCK_HANDLERS: Record<string, (...args: any[]) => any> = {
     return {key:'test',paths:['/mock/001.jpg','/mock/002.jpg']};
   },
   today_share: () => undefined,
-  stop_dictation: () => undefined,
+  start_dictation: (_:any,args:{locale:string,today:boolean})=>{
+    if(args.today)(globalThis as any).__CULL_TODAY_LOCALE__=args.locale;
+  },
+  stop_dictation: () => {
+    if((globalThis as any).__CULL_TODAY_LOCALE__){
+      delete (globalThis as any).__CULL_TODAY_LOCALE__;
+      setTimeout(()=>emitMockEvent("today-dictation-result",{text:"Keep 1",is_final:true}),10);
+    }
+  },
 
   // Selection Mode (browser-only stand-in for the native selection commands;
   // see the Selection Mode section above for fixture semantics).
