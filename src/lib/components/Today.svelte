@@ -853,11 +853,11 @@
                             <textarea rows="4" bind:value={regeneration}></textarea>
                         </label>
                         <button class="chat" disabled={busy||!regeneration.trim()} onclick={()=>run(async()=>{
-                            const id=active;
-                            await navigator.clipboard.writeText(regeneration);
-                            status='Draft copied. Paste into Codex to review.';
-                            await todayChat(id,thread);
-                        })}>Copy draft &amp; open Codex ↗</button>
+                            const id=active, text=regeneration;
+                            const copied=await navigator.clipboard?.writeText(text).then(()=>true,()=>false);
+                            await todayChat(id,thread,text);
+                            status=copied?'Review in Codex. If the composer is empty, press ⌘V.':'Review the draft in Codex.';
+                        })}>Open draft in Codex ↗</button>
                     </div>
                 {/if}
             {/snippet}

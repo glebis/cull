@@ -2341,7 +2341,7 @@ export const todayFolder = (remove: string | null) => invoke<void>('today_folder
 export type RelatedChat = {id:string;title:string;evidence:'folder'|'reference'|'reply'|'verified'};
 export const todayRelated = (id:string) => invoke<RelatedChat[]>('today_related',{id});
 export const todayContext = (id:string, relatedId:string|null=null) => invoke<string|null>('today_context',{id,relatedId});
-export const todayChat = (id: string, relatedId:string|null=null) => invoke<void>('today_chat', { id,relatedId });
+export const todayChat = (id: string, relatedId:string|null=null,draft?:string) => invoke<void>('today_chat', {id,relatedId,draft});
 export const todayDuration = (id: string) => invoke<number|null>('today_duration', { id });
 export const todayPreview = (id: string, poster: boolean) => invoke<string>('today_preview', { id, poster });
 export const todayPlayback = (id: string) => invoke<string>('today_preview', { id, poster: false, playbackAudio: true });

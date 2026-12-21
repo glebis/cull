@@ -864,7 +864,7 @@ const MOCK_HANDLERS: Record<string, (...args: any[]) => any> = {
     : [{id:'project',title:'Project thread',evidence:'folder'}],
   today_copy_files: (_:any,args:{ids:string[]})=>{(window as any).__CULL_FINDER_FILES__=args.ids},
   today_context: () => 'Make a new cover with blue lettering',
-  today_chat: () => undefined,
+  today_chat: (_:any,args:unknown)=>{(window as any).__CULL_CHAT_OPEN__=args},
   today_duration: (_: any, args: {id:string}) => {
     if(args.id==='red' && new URLSearchParams(location.search).has('todayCloud') && !(window as any).__CULL_CLOUD_READY__) return null;
     return args.id==='clip' ? 56 : 1.2;

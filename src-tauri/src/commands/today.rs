@@ -261,6 +261,7 @@ pub fn today_copy_files(review: State<'_, Review>, ids: Vec<String>) -> Result<(
 }
 
 async fn matched_thread(
+    require_file_match: bool,
     review: State<'_, Review>,
     id: String,
     related_id: Option<String>,
@@ -269,7 +270,9 @@ async fn matched_thread(
         today_related(review, id)
             .await?
             .into_iter()
-            .find(|r| r.id == candidate)
+            .find(|r| {
+                r.id == candidate && (!require_file_match || r.evidence != chats::Evidence::Folder)
+            })
             .map(|r| r.id)
     } else {
         review
@@ -296,24 +299,43 @@ pub async fn today_context(
         .get(&id)
         .map(|i| i.path.clone())
         .ok_or("Unknown file")?;
-    let thread = matched_thread(review, id, related_id).await?;
+    let thread = matched_thread(true, review, id, related_id).await?;
     let home = dirs::home_dir().ok_or("Home directory unavailable")?;
     tauri::async_runtime::spawn_blocking(move || chats::request_for(&home, &path, &thread))
         .await
         .map_err(|e| e.to_string())
 }
 
+// Codex routes prompt to the existing thread's composer for review.
+// No simulated keystrokes or turn submission.
+fn thread_url(thread: &str, draft: Option<&str>) -> Result<tauri::Url, String> {
+    let id = uuid::Uuid::parse_str(thread).map_err(|_| "Invalid Codex thread")?;
+    let mut url =
+        tauri::Url::parse(&format!("codex://threads/{id}")).map_err(|_| "Invalid Codex link")?;
+    if let Some(text) = draft {
+        if text.trim().is_empty() {
+            return Err("Enter a draft first.".into());
+        }
+        url.query_pairs_mut().append_pair("prompt", text);
+    }
+    Ok(url)
+}
+
 #[tauri::command]
 pub async fn today_chat(
+    draft: Option<String>,
     related_id: Option<String>,
     app: AppHandle,
     review: State<'_, Review>,
     id: String,
 ) -> Result<(), String> {
-    let thread = matched_thread(review, id, related_id).await?;
+    let thread = matched_thread(draft.is_some(), review, id, related_id).await?;
     app.opener()
-        .open_url(format!("codex://threads/{thread}"), None::<&str>)
-        .map_err(|e| e.to_string())
+        .open_url(
+            thread_url(&thread, draft.as_deref())?.to_string(),
+            None::<&str>,
+        )
+        .map_err(|_| "Couldn’t open Codex. Your draft is still in Cull.".to_string())
 }
 fn render(item: &Item, to: &Path, poster: bool, playback_audio: bool) -> Result<(), String> {
     let metadata = checked_source(item, "Source changed. Refresh Today.")?;
@@ -796,6 +818,24 @@ pub async fn today_share(
 mod tests {
     use super::*;
 
+    #[test]
+    fn thread_links_prefill_one_draft_without_changing_the_destination() {
+        let id = uuid::Uuid::new_v4().to_string();
+        let plain = thread_url(&id, None).unwrap();
+        assert_eq!(plain.as_str(), format!("codex://threads/{id}"));
+        let text = "Рисунок & #1 + 100%\n?send=true&mode=work 🐦";
+        let url = thread_url(&id, Some(text)).unwrap();
+        assert_eq!(url.path(), plain.path());
+        assert_eq!(url.fragment(), None);
+        assert_eq!(
+            url.query_pairs()
+                .map(|(k, v)| (k.into_owned(), v.into_owned()))
+                .collect::<Vec<_>>(),
+            vec![("prompt".to_owned(), text.to_owned())]
+        );
+        assert!(thread_url("new", Some(text)).is_err());
+        assert!(thread_url(&id, Some("  ")).is_err());
+    }
     #[tokio::test]
     async fn offloaded_duration_uses_versioned_cache_without_the_original() {
         let tmp = tempfile::tempdir().unwrap();

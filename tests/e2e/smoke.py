@@ -2102,6 +2102,11 @@ def test_today_video_evidence(page: Page) -> None:
     expect(preview.get_by_text("File matches · 2", exact=True)).to_be_visible()
     preview.get_by_role("button", name="Context & regenerate", exact=True).first.click()
     expect(preview.locator("textarea").first).to_have_value(re.compile("Make a new cover with blue lettering"))
+    edited = "Рисунок & #1 + 100%\nReview only"
+    preview.locator("textarea").first.fill(edited)
+    preview.get_by_role("button", name="Open draft in Codex").click()
+    page.wait_for_function("window.__CULL_CHAT_OPEN__?.draft")
+    assert page.evaluate("window.__CULL_CHAT_OPEN__") == {"id":"clip", "relatedId":"verified", "draft":edited}
     expect(preview.get_by_text("Checksum matches", exact=True)).to_be_visible()
     expect(preview.get_by_text("File linked in reply", exact=True)).to_be_visible()
     expect(preview.get_by_text("Same project folder.", exact=False)).to_have_count(0)
