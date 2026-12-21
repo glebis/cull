@@ -38,7 +38,12 @@
     let pickPaths:Record<string,string>={};
     let history=$state<{set:string;at:string;path:string}[]>([]);
     let notes=$state<Record<string,{at:number;text:string}[]>>({});
-    let undo=$state<string[][]>([]);
+    // Marks use versioned IDs only. Never transfer deletion intent to a replacement file.
+    let marked=$state<string[]>([]);
+    let markedSet=$derived(new Set(marked));
+    let deletionPanel=$state(false);
+    let fromDeletion=$state(false);
+    let undo=$state<{kind:'picks'|'marks';ids:string[]}[]>([]);
     let picksOpen=$state(false), previewIssue=$state<'changed'|'cloud'|'space'|'other'>();
     let previewPending=$state(false);
     let fromPicks=$state(false);
@@ -123,6 +128,7 @@
     let index=$derived(new Map(feed.items.map(i=>[i.id,i])));
     let current=$derived(index.get(active));
     let picks=$derived(sets[name]??[]);
+    let panelIds=$derived(deletionPanel?marked:picks);
     let missingPicks=$derived(picks.filter(id=>!index.has(id)).length);
     let pickedVideos=$derived(picks.flatMap(id=>{
         const item=index.get(id);
@@ -131,6 +137,7 @@
     let grid=$derived(items.slice(0,limit));
     let selectionSet=$derived(new Set(selection));
     let selectedItems=$derived(items.filter(item=>selectionSet.has(item.id)));
+    let selectedIds=$derived(selectedItems.map(item=>item.id));
     let selectedVideos=$derived(selectedItems.filter(item=>item.video));
     let focusableCard=$derived(grid.some(item=>item.id===cardFocus)?cardFocus:grid[0]?.id);
     $effect(()=>{
@@ -146,12 +153,12 @@
 
     function save(){
         const paths:Record<string,string>={};
-        for(const id of [...Object.values(sets).flat(),...Object.keys(notes),...undo.flat()]){
+        for(const id of [...Object.values(sets).flat(),...Object.keys(notes),...undo.flatMap(entry=>entry.kind==='picks'?entry.ids:[])]){
             const path=index.get(id)?.path??pickPaths[id];
             if(path)paths[id]=path;
         }
         pickPaths=paths;
-        try{localStorage.setItem(key,JSON.stringify({name,sets,history,notes,locale,pickPaths}));}
+        try{localStorage.setItem(key,JSON.stringify({name,sets,history,notes,locale,pickPaths,marked}));}
         catch{status='Storage full. Changes are temporary.'}
     }
     function reconnectPicks(items:TodayItem[]){
@@ -174,7 +181,7 @@
                 changed=true;
             }
         }
-        undo=undo.map(resolve);
+        for(const entry of undo)if(entry.kind==='picks')entry.ids=resolve(entry.ids);
         if(changed || Object.values(sets).some(ids=>ids.some(id=>!pickPaths[id]&&index.has(id))))save();
     }
     function selectSet(next:string){
@@ -183,8 +190,24 @@
         name=next; newName=''; undo=[]; draft=undefined; shareIssue=''; save();
     }
     function change(next:string[]){
-        undo=[...undo.slice(-29),[...picks]];
+        undo=[...undo.slice(-29),{kind:'picks',ids:[...picks]}];
         sets[name]=next; draft=undefined; shareIssue=''; status=next.length+' in '+name;save();
+    }
+    function setMarks(next:string[]){
+        if(next.length===marked.length && next.every((id,n)=>marked[n]===id))return;
+        undo=[...undo.slice(-29),{kind:'marks',ids:[...marked]}];
+        marked=next;
+        status=marked.length+' marked for deletion';
+        save();
+    }
+    function toggleMarks(ids:string[]){
+        if(ids.length)setMarks(changeSet(marked,ids.every(id=>markedSet.has(id))?'drop':'keep',ids));
+    }
+    function markKey(e:KeyboardEvent,ids:string[]){
+        if(e.isComposing||e.altKey||e.metaKey||e.ctrlKey||e.shiftKey||(e.key!=='x'&&e.code!=='KeyX'))return false;
+        e.preventDefault();e.stopPropagation();
+        if(!e.repeat)toggleMarks(ids);
+        return true;
     }
     function togglePick(id:string){
         change(changeSet(picks,picks.includes(id)?'drop':'keep',[id]));
@@ -225,11 +248,11 @@
     async function show(){
         try{
             const previous=JSON.parse(localStorage.getItem(key)??'null');
-            if(previous)({name,sets,history,notes,locale,pickPaths={}}=previous);
+            if(previous)({name,sets,history,notes,locale,pickPaths={},marked=[]}=previous);
         }catch{ /* The review can still open without saved preferences. */ }
         const generation=++openGeneration;
         day=dayKey(new Date());rangeEnd=''; search='';scope='all'; active='';source='';draft=undefined;clearSelection();cardFocus='';
-        picksOpen=false;fromPicks=false;shareIssue='';limit=48;status='';historyLoaded=false;scanFailed=false;
+        picksOpen=false;fromPicks=false;deletionPanel=false;fromDeletion=false;shareIssue='';limit=48;status='';historyLoaded=false;scanFailed=false;
         feed={items:[],folders:[],skipped:0};
         dialog.showModal();
         if(scanJob)await scanJob;
@@ -288,6 +311,7 @@
         const token=++request;
         resetContext();
         chosenChat='';draftMessage='';
+        fromDeletion=fromCollection && (picksOpen?deletionPanel:fromDeletion);
         active=id;fromPicks=fromCollection;picksOpen=false;source='';related=[];previewPending=true;previewIssue=undefined;
         checkingChats=!item.generated;chatCheckFailed=false;
         chatLookup=item.generated?undefined:todayRelated(id)
@@ -393,7 +417,7 @@
         card?.scrollIntoView({block:'nearest',inline:'nearest'});
     }
     async function cardKey(e:KeyboardEvent,item:TodayItem,n:number){
-        if(e.altKey)return;
+        if(markKey(e,selectionSet.has(item.id)?selectedIds:[item.id])||e.altKey)return;
         if(e.key==='ContextMenu'||(e.shiftKey&&e.key==='F10')){openMenu(e,item);return}
         const command=e.metaKey||e.ctrlKey;
         if(command&&!e.shiftKey&&e.key.toLowerCase()==='c'){
@@ -472,7 +496,10 @@
         stopPlaylist();picksOpen=!backToGrid;
         if(backToGrid&&focusableCard)void moveGridFocus(focusableCard);
     }
-    function togglePicks(){
+    function togglePicks(deletion=false){
+        if(deletionPanel!==deletion)picksOpen=false;
+        deletionPanel=deletion;
+        if(deletion && playlist)stopPlaylist();
         if(playlist){returnToPicks();return}
         picksOpen=!picksOpen;if(picksOpen)player?.pause();
     }
@@ -487,7 +514,7 @@
     async function playQueue(queue:{id:string;name:string}[],fromGrid:boolean,hint:string){
         if(playlistPending||!queue.length)return;
         player?.pause();
-        playlist=queue.map(clip=>({...clip}));playlistFromGrid=fromGrid;picksOpen=false;
+        deletionPanel=false;playlist=queue.map(clip=>({...clip}));playlistFromGrid=fromGrid;picksOpen=false;
         playlistHint=hint;
         await loadPlaylistClip(0);
     }
@@ -524,7 +551,7 @@
         else playlistFinished=true;
     }
     async function prepare(){
-        stopPlaylist();picksOpen=true;player?.pause();draft=undefined;shareIssue='';
+        stopPlaylist();deletionPanel=false;picksOpen=true;player?.pause();draft=undefined;shareIssue='';
         if(!picks.length){shareIssue='Keep at least one file before preparing a share.';return}
         if(missingPicks){
             shareIssue=historyLoaded
@@ -566,6 +593,7 @@
         switch(a.kind){
             case 'today':day=dayKey(new Date());rangeEnd='';search='';scope='all';await refresh();break;
             case 'keep':case 'drop':case 'first':change(changeSet(picks,a.kind,a.ids));break;
+            case 'mark':case 'unmark':setMarks(changeSet(marked,a.kind==='mark'?'keep':'drop',a.ids));break;
             case 'undo': undoPick();break;
             case 'playlist':await playPickedVideos();break;
             case 'play':case 'open':stopPlaylist();await inspect(a.ids[0],a.kind==='play');break;
@@ -592,7 +620,10 @@
     function undoPick(){
         const previous=undo.pop();
         if(!previous){status='Nothing to undo';return}
-        sets[name]=previous;draft=undefined;shareIssue='';save();
+        if(previous.kind==='marks'){
+            marked=previous.ids;status='Deletion marks restored';save();return;
+        }
+        sets[name]=previous.ids;draft=undefined;shareIssue='';save();
         status='Undid last change to '+name;
     }
     let expanded=$state(false);
@@ -604,7 +635,7 @@
     function expandPreview(){
         if(!stage || expanded)return;
         if(fromPicks){
-            reviewOrder=picks.filter(id=>index.has(id));
+            reviewOrder=(fromDeletion?marked:picks).filter(id=>index.has(id));
             if(!reviewOrder.includes(active))reviewOrder.unshift(active);
         }
         chosenChat=contextThread??'';
@@ -626,6 +657,7 @@
     function previewKey(e:KeyboardEvent){
         if(!expanded || e.altKey || e.ctrlKey || e.metaKey)return;
         if(e.isComposing || e.target instanceof HTMLSelectElement)return;
+        if(current && markKey(e,[active]))return;
         if(!e.shiftKey && (e.key===LOUPE_REGENERATE_KEY || e.code==='KeyR')){
             e.preventDefault();e.stopPropagation();
             if(!e.repeat)regeneratePreview();
@@ -743,7 +775,10 @@
         <button class="icon" type="button" aria-label="Refresh files" title="Refresh files" disabled={busy||scanning} onclick={()=>void refresh()}>
             <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M13.5 6A5.7 5.7 0 1 0 14 9"/><path d="M13.5 2.4V6H9.9"/></svg>
         </button>
-        <button class="picks-toggle" type="button" aria-expanded={picksOpen} onclick={togglePicks}>Picks {picks.length}</button>
+        <button class="picks-toggle" type="button" aria-expanded={picksOpen&&!deletionPanel} onclick={()=>togglePicks()}>Picks {picks.length}</button>
+        {#if marked.length || (picksOpen && deletionPanel)}
+            <button type="button" class="mark" aria-expanded={picksOpen&&deletionPanel} onclick={()=>togglePicks(true)}>For deletion {marked.length}</button>
+        {/if}
         <button class="end icon" type="button" aria-label="Close Today" title="Close Today (Esc)" onclick={()=>dialog.close()}>
             <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
                 <path d="m4 4 8 8m0-8-8 8"/>
@@ -778,6 +813,7 @@
         <div class="selection-actions" role="group" aria-label="Selection actions">
             <strong role="status">{selectedItems.length} selected</strong>
             <button type="button" onclick={keepSelection}>Add to Picks</button>
+            <button type="button" class="mark" title="Toggle deletion marks (X)" onclick={()=>toggleMarks(selectedIds)}>{selectedIds.every(id=>markedSet.has(id))?'Unmark':'Mark for deletion'}</button>
             {#if selectedVideos.length}<button type="button" onclick={()=>void playSelectedVideos()}>Play selected</button>{/if}
             <button type="button" disabled={busy} title="Copy files (⌘C), then move in Finder with ⌥⌘V" onclick={()=>run(()=>copyFiles(selectedItems.map(i=>i.id)))}>Copy for Finder</button>
             <button type="button" class="quiet-action" onclick={clearSelection}>Clear</button>
@@ -833,6 +869,12 @@
                             <span class="metadata"><strong>{n+1}</strong> <span title="Last modified">{item.video?'Modified':item.generated?'Generated ·':item.codex_project?'Codex project ·':'Folder ·'} {time(item.modified)}</span></span>
                         </button>
                         <button class="keep" tabindex={focusableCard===item.id?0:-1} aria-pressed={picks.includes(item.id)} aria-label={'Keep '+(n+1)} onclick={()=>togglePick(item.id)}>{picks.includes(item.id)?'Kept':'Keep'}</button>
+                        <button class="mark" tabindex={focusableCard===item.id?0:-1} aria-pressed={markedSet.has(item.id)}
+                            aria-label={'Mark for deletion '+(n+1)} aria-keyshortcuts="X" title={markedSet.has(item.id)?'Unmark (X)':'Mark for deletion (X)'} onclick={()=>toggleMarks([item.id])}>
+                            <svg aria-hidden="true" width="15" height="15" viewBox="0 0 16 16" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" fill="none">
+                                <path d="M3 15V2M3 2h10l-2 3.5L13 9H3" fill={markedSet.has(item.id)?'currentColor':'none'}/>
+                            </svg>
+                        </button>
                         {#if item.thread}<button class="chat" tabindex={focusableCard===item.id?0:-1} title={item.title??''} aria-label={'Open chat for '+(n+1)+' '+item.title} onclick={()=>run(()=>todayChat(item.id))}>Chat ↗</button>{/if}
                     </article>
                 {/each}
@@ -880,6 +922,10 @@
                         disabled={busy||sharePending} onclick={()=>togglePick(active)}>
                         {picks.includes(active)?'Kept':'Keep'} <kbd>Space</kbd>
                     </button>
+                    <button class="mark" aria-pressed={markedSet.has(active)} aria-keyshortcuts="X"
+                        aria-label="Mark for deletion" title="Toggle deletion mark (X)" onclick={()=>toggleMarks([active])}>
+                        {markedSet.has(active)?'Marked':'Mark for deletion'} <kbd>X</kbd>
+                    </button>
                     {#if !current.thread && matches.length>1}
                         <select aria-label="Codex chat for regeneration" bind:this={chatPicker} bind:value={chosenChat}
                             onchange={()=>stage?.focus({preventScroll:true})}>
@@ -910,7 +956,7 @@
                     {#if job?.message.startsWith('Still waiting')}<button type="button" onclick={()=>void downloadFile(active,false)}>Check status</button>{/if}
                 {:else if previewIssue}<button onclick={()=>void inspect(active,false,fromPicks)}>Retry preview</button>{/if}
                 <button onclick={()=>run(()=>revealItemInDir(current!.path))}>Reveal in Finder</button>
-                {#if fromPicks}<button type="button" onclick={()=>{picksOpen=true;player?.pause()}}>Back to Picks</button>{/if}
+                {#if fromPicks}<button type="button" onclick={()=>{deletionPanel=fromDeletion;picksOpen=true;player?.pause()}}>{fromDeletion?'Back to deletion list':'Back to Picks'}</button>{/if}
             </div>
             {#snippet contextAction(thread:string|null)}
                 <button class="chat" disabled={busy} aria-expanded={contextThread===thread}
@@ -973,16 +1019,25 @@
             {/each}
         </section>
         {:else if picksOpen}
-        <section class="inspector picks-panel" aria-label="Picks and sharing">
+        <section class="inspector picks-panel" aria-label={deletionPanel?'For deletion':'Picks and sharing'}>
             <div class="picks-header">
+            {#if deletionPanel}
+                <strong>For deletion</strong>
+                <button disabled={!marked.length} onclick={()=>setMarks([])}>Clear marks</button>
+            {:else}
             <select disabled={sharePending} aria-label="Active collection" value={name} onchange={e=>selectSet(e.currentTarget.value)}>
                 {#each Object.keys(sets) as set}<option>{set}</option>{/each}
             </select>
             <span>{picks.length} {picks.length===1?'file':'files'}</span>
+            {/if}
             </div>
             <div class="picks-list">
+            {#if deletionPanel}
+                <p>Review before deleting in Finder. Files stay in place.</p>
+            {:else}
             {#if !picks.length}<p>Use Keep on a file to add it here.</p>{/if}
-            {#each picks as id,n (id)}
+            {/if}
+            {#each panelIds as id,n (id)}
                 {@const item=index.get(id)}
                 {@const pickLabel=item?base(item.path):scanning&&!historyLoaded?'Looking for file…':'Unavailable'}
                 <div class="pick-row">
@@ -993,6 +1048,10 @@
                         <span class="pick-name">{n+1}. {pickLabel}</span>
                         {#if durations[id]}<span>{durations[id]}</span>{/if}
                     </button>
+                    {#if deletionPanel}
+                        {#if item}<button class="icon" title="Reveal in Finder" aria-label={'Reveal '+pickLabel+' in Finder'} onclick={()=>run(()=>revealItemInDir(item.path))}>↗</button>{/if}
+                        <button aria-label={'Unmark '+pickLabel} title="Unmark" onclick={()=>toggleMarks([id])}>×</button>
+                    {:else}
                     <button disabled={!n||sharePending} aria-label={'Move pick '+(n+1)+' up'} title="Move up" onclick={()=>{const next=[...picks];next.splice(n,1);next.splice(n-1,0,id);change(next)}}>↑</button>
                     <button disabled={sharePending} aria-label={'Remove pick '+(n+1)} title="Remove from Picks" onclick={()=>change(picks.filter(i=>i!==id))}>×</button>
                     {#if !item && historyLoaded && selectedItems.length===1 && !picks.includes(selectedItems[0].id)}
@@ -1000,8 +1059,10 @@
                         <button class="relink" disabled={busy||sharePending||scanning}
                             onclick={()=>change(picks.map(old=>old===id?replacement.id:old))}>Relink pick {n+1} to {base(replacement.path)}</button>
                     {/if}
+                    {/if}
                 </div>
             {/each}
+            {#if !deletionPanel}
             {#if pickedVideos.length}<button class="play-picks" type="button" disabled={busy||playlistPending} onclick={()=>void playPickedVideos()}>▶ Play all videos · {pickedVideos.length}</button>{/if}
             <details>
                 <summary>New collection</summary>
@@ -1026,8 +1087,14 @@
                     {/each}
                 </details>
             {/if}
+            {/if}
             </div>
-            {#if picks.length}
+            {#if deletionPanel}
+                <footer class="share-actions">
+                    {#if historyLoaded && marked.some(id=>!index.has(id))}<p>Unmark changed or missing files before copying.</p>{/if}
+                    <button disabled={busy||!marked.length||marked.some(id=>!index.has(id))} onclick={()=>run(()=>copyFiles([...marked]))}>Copy marked files for Finder</button>
+                </footer>
+            {:else if picks.length}
             <footer class="share-actions">
                 {#if shareIssue}<p role="alert">{shareIssue}</p>
                 {:else if sharePending}<p role="status">{shareProgress}</p>
@@ -1192,6 +1259,11 @@
     .viewing {color:var(--text);font-size:11px;flex-shrink:0}
     .metadata,.feed-status span {font-size:12px}
     .metadata strong {color:var(--text-caption);margin-right:3px}
+    .mark {font-size:12px;color:var(--text-secondary)}
+    .mark[aria-pressed=true],.mark[aria-expanded=true] {color:var(--red);background:color-mix(in srgb,var(--red) 12%,var(--surface))}
+    article .mark {vertical-align:middle;padding:6px;line-height:0}
+    article .chat,article .keep {font-size:12px;padding-inline:4px;vertical-align:middle}
+    .stage-caption .mark {flex:none}
     .keep {font-size:12px;margin:2px 0}
     .keep[aria-pressed=true] {color:var(--purple);background:color-mix(in srgb,var(--purple) 12%,var(--surface))}
     .picks-toggle[aria-expanded=true] {color:var(--purple);background:color-mix(in srgb,var(--purple) 12%,var(--surface))}

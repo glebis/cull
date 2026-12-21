@@ -23,6 +23,10 @@ describe('Today',()=>{
     it('anchors English and Russian to one numbered view',()=>{
         for(const phrase of ['Keep one, two and three.', 'оставь 1, два и три'])
             expect(parseAction(phrase,ids)).toEqual({kind:'keep',ids});
+        expect(parseAction('Mark for deletion one and three',ids)).toEqual({kind:'mark',ids:['a','c']});
+        expect(parseAction('сними метку 2 и 3',ids)).toEqual({kind:'unmark',ids:['b','c']});
+        expect(parseAction('delete 2',ids)).toBeNull();
+        expect(parseAction('mark 1 and 4',ids)).toBeNull();
         expect(parseAction('Put two first',ids)).toEqual({kind:'first',ids:['b']});
         expect(parseAction('Note, keep two',ids)).toEqual({kind:'note',text:'keep two'});
     });

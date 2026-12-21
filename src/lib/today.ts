@@ -31,7 +31,7 @@ const simple = {
 };
 type Simple = keyof typeof simple;
 type Action = {kind:Simple} | {kind:'note'; text:string} |
-    {kind:'keep'|'drop'|'first'|'open'|'play'; ids:string[]};
+    {kind:'mark'|'unmark'|'keep'|'drop'|'first'|'open'|'play'; ids:string[]};
 
 export function parseAction(raw: string, ids: string[]): Action | null {
     const line=raw.trim().replace(/[.!?]+$/,'').toLowerCase();
@@ -40,15 +40,15 @@ export function parseAction(raw: string, ids: string[]): Action | null {
     }
     const note=raw.trim().match(/^(?:note|заметка)[,:]?\s+(.+)$/i);
     if(note) return {kind:'note', text:note[1]};
-    const match=line.match(/^(keep|оставь|drop|убери|open|select|открой|выдели|play|включи|first|сначала|put)\s+(.+)$/);
+    const match=line.match(/^(mark for deletion|mark|unmark|пометь|сними метку|keep|оставь|drop|убери|open|select|открой|выдели|play|включи|first|сначала|put)\s+(.+)$/);
     if(!match) return null;
-    const kinds = {keep:'keep',оставь:'keep',drop:'drop',убери:'drop',open:'open',select:'open',открой:'open',выдели:'open',
+    const kinds = {'mark for deletion':'mark',mark:'mark',unmark:'unmark',пометь:'mark','сними метку':'unmark',keep:'keep',оставь:'keep',drop:'drop',убери:'drop',open:'open',select:'open',открой:'open',выдели:'open',
         play:'play',включи:'play',first:'first',сначала:'first',put:'first'} as const;
     const kind = kinds[match[1] as keyof typeof kinds];
     if(match[1]==='put' && !match[2].endsWith(' first')) return null;
     const args=match[1]==='put'?match[2].slice(0,-6):match[2];
     const tokens=args.split(/(?:,\s*(?:(?:and|и)\s+)?|\s+(?:and|и)\s+|\s+)/);
-    if(tokens.length>1 && kind!=='keep' && kind!=='drop') return null;
+    if(tokens.length>1 && !['keep','drop','mark','unmark'].includes(kind)) return null;
     const numbers=tokens.map(t=>/^\d+$/.test(t)?Number(t)-1:words.findIndex(group=>group.includes(t)));
     if(numbers.some(n=>!ids[n])) return null;
     return {kind,ids:[...new Set(numbers.map(n=>ids[n]))]};
