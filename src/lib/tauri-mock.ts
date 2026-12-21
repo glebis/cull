@@ -854,7 +854,9 @@ const MOCK_HANDLERS: Record<string, (...args: any[]) => any> = {
   today_scan: () => ({folders:[],skipped:0,items:(new URLSearchParams(location.search).has('todayDateRange')?['a','b','f','clip']:new URLSearchParams(location.search).has('todayFinder')?['a','b','clip','red','blue','f']:new URLSearchParams(location.search).has('todayPlaylist')?['a','red','blue']:new URLSearchParams(location.search).has('todayEvidence')?['a','b','clip']:['a','b']).map(id=>({
     id,cloud:id==='clip'&&new URLSearchParams(location.search).has('cachedCloud'),path:'/mock/'+id+(['clip','red','blue'].includes(id)?'.mp4':'.png'),modified:new URLSearchParams(location.search).has('todayDateRange') ? (()=>{const d=new Date();d.setHours(id==='a'?23:0,id==='a'?59:0,0,0);d.setDate(d.getDate()+(['f','b','a','clip'].indexOf(id)-2));return d.getTime()})() : Date.now(),video:['clip','red','blue'].includes(id),generated:id==='a',codex_project:id!=='a',thread:id==='a'?id:null,title:'Test '+id
   }))}),
-  today_related: () => new URLSearchParams(location.search).has('todayEvidence')
+  today_related: (_:any,args:{id:string}) => new URLSearchParams(location.search).has('todayPlaylist') && args.id==='red'
+    ? [{id:'red-chat',title:'Red clip',evidence:'reply'}]
+    : new URLSearchParams(location.search).has('todayEvidence')
     ? [{id:'verified',title:'Fixture delivery',evidence:'verified'}, {id:'linked',title:'Fixture reply',evidence:'reply'}]
     : new URLSearchParams(location.search).has('todayChatList')
     ? [

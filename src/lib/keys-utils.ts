@@ -1,4 +1,5 @@
 export const LOUPE_TOGGLE_KEY = ' ';
+export const LOUPE_REGENERATE_KEY = 'r';
 
 export function loupeStep(key: string): -1 | 0 | 1 {
     switch (key) {

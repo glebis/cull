@@ -1,5 +1,5 @@
 <script lang="ts">
-    import { clampFocusIndex, loupeStep, LOUPE_TOGGLE_KEY } from '../keys-utils';
+    import { clampFocusIndex, loupeStep, LOUPE_REGENERATE_KEY, LOUPE_TOGGLE_KEY } from '../keys-utils';
     import { onDestroy, tick } from 'svelte';
     import { convertFileSrc } from '@tauri-apps/api/core';
     import { listen, type UnlistenFn } from '@tauri-apps/api/event';
@@ -47,6 +47,11 @@
     let sharePending=$state(false), shareIssue=$state(''), shareProgress=$state('');
     let request=0;
     let contextThread=$state<string|null>(), contextText=$state(''), regeneration=$state('');
+    let chatLookup:Promise<void>|undefined;
+    let draftMessage=$state('');
+    let chosenChat=$state('');
+    let chatPicker=$state<HTMLSelectElement>();
+    let matches=$derived(related.filter(chat=>chat.evidence!=='folder'));
     function resetContext(){
         contextThread=undefined;contextText='';regeneration='';
     }
@@ -59,6 +64,45 @@
         contextThread=thread;
         contextText=text??'';
         regeneration='Regenerate '+JSON.stringify(item.path)+' using the original brief in this conversation. Save a new version alongside it and leave the original intact.'+(text?'\n\nOriginal prompt or request:\n'+text:'');
+    }
+    async function openDraft(thread:string|null, fullScreen=false){
+        const id=active, token=request;
+        const stillHere=()=>dialog.open && token===request && id===active && (!fullScreen||expanded);
+        if(contextThread!==thread)await showContext(thread);
+        if(!stillHere() || contextThread!==thread || !regeneration.trim())return;
+        const text=regeneration;
+        const copied=await navigator.clipboard?.writeText(text).then(()=>true,()=>false);
+        if(!stillHere())return;
+        await todayChat(id,thread,text);
+        if(stillHere())status=copied?'Review in Codex. If the composer is empty, press ⌘V.':'Review the draft in Codex.';
+    }
+    function regeneratePreview(){
+        if(!expanded || busy || sharePending || !current)return;
+        const token=request;
+        player?.pause();
+        draftMessage='';
+        void run(async()=>{
+            try{
+                if(checkingChats)await chatLookup;
+                if(token!==request || !expanded || !current)return;
+                if(!current.thread && !matches.length){
+                    draftMessage=chatCheckFailed?'Couldn’t check Codex chats.':'No linked Codex chat.';
+                    return;
+                }
+                const thread=current.thread?null:matches.length===1?matches[0].id:chosenChat;
+                if(thread===''){
+                    chatPicker?.focus();
+                    return;
+                }
+                if(contextThread===thread && !regeneration.trim()){
+                    draftMessage='Draft is empty. Edit it in the inspector.';
+                    return;
+                }
+                await openDraft(thread,true);
+            }catch(error){
+                if(token===request && expanded)draftMessage=String(error);
+            }
+        });
     }
     async function copyFiles(ids:string[]){
         await todayCopyFiles(ids);
@@ -243,9 +287,10 @@
         if(!item){status='This file is no longer in the list. Refresh and try again.';return}
         const token=++request;
         resetContext();
+        chosenChat='';draftMessage='';
         active=id;fromPicks=fromCollection;picksOpen=false;source='';related=[];previewPending=true;previewIssue=undefined;
         checkingChats=!item.generated;chatCheckFailed=false;
-        if(!item.generated)void todayRelated(id)
+        chatLookup=item.generated?undefined:todayRelated(id)
             .then(rows=>{if(token===request)related=rows})
             .catch(()=>{if(token===request)chatCheckFailed=true})
             .finally(()=>{if(token===request)checkingChats=false});
@@ -562,6 +607,8 @@
             reviewOrder=picks.filter(id=>index.has(id));
             if(!reviewOrder.includes(active))reviewOrder.unshift(active);
         }
+        chosenChat=contextThread??'';
+        draftMessage='';
         expanded=true;
         stage.focus({preventScroll:true});
         if(!document.fullscreenElement)void stage.requestFullscreen?.().catch(()=>{});
@@ -578,6 +625,12 @@
     }
     function previewKey(e:KeyboardEvent){
         if(!expanded || e.altKey || e.ctrlKey || e.metaKey)return;
+        if(e.isComposing || e.target instanceof HTMLSelectElement)return;
+        if(!e.shiftKey && (e.key===LOUPE_REGENERATE_KEY || e.code==='KeyR')){
+            e.preventDefault();e.stopPropagation();
+            if(!e.repeat)regeneratePreview();
+            return;
+        }
         if(e.key===LOUPE_TOGGLE_KEY && !e.shiftKey){
             e.preventDefault();e.stopPropagation();
             if(!e.repeat && current && !busy && !sharePending)togglePick(active);
@@ -827,6 +880,23 @@
                         disabled={busy||sharePending} onclick={()=>togglePick(active)}>
                         {picks.includes(active)?'Kept':'Keep'} <kbd>Space</kbd>
                     </button>
+                    {#if !current.thread && matches.length>1}
+                        <select aria-label="Codex chat for regeneration" bind:this={chatPicker} bind:value={chosenChat}
+                            onchange={()=>stage?.focus({preventScroll:true})}>
+                            <option value="">Choose chat</option>
+                            {#each matches as chat (chat.id)}
+                                <option value={chat.id}>{chat.title||chat.id}</option>
+                            {/each}
+                        </select>
+                    {/if}
+                    {#if current.thread || matches.length || checkingChats}
+                        <button class="chat" type="button" aria-label="Regenerate in Codex"
+                            aria-keyshortcuts={LOUPE_REGENERATE_KEY} title="Open an unsent draft in Codex (R)"
+                            disabled={busy||sharePending} onclick={regeneratePreview}>
+                            Regenerate ↗ <kbd>R</kbd>
+                        </button>
+                    {/if}
+                    {#if draftMessage}<span role="status">{draftMessage}</span>{/if}
                 </div>
             {/if}
             </div>
@@ -852,12 +922,7 @@
                         <label>Regeneration draft
                             <textarea rows="4" bind:value={regeneration}></textarea>
                         </label>
-                        <button class="chat" disabled={busy||!regeneration.trim()} onclick={()=>run(async()=>{
-                            const id=active, text=regeneration;
-                            const copied=await navigator.clipboard?.writeText(text).then(()=>true,()=>false);
-                            await todayChat(id,thread,text);
-                            status=copied?'Review in Codex. If the composer is empty, press ⌘V.':'Review the draft in Codex.';
-                        })}>Open draft in Codex ↗</button>
+                        <button class="chat" disabled={busy||!regeneration.trim()} onclick={()=>run(()=>openDraft(thread))}>Open draft in Codex ↗</button>
                     </div>
                 {/if}
             {/snippet}
@@ -1081,6 +1146,9 @@
     .stage-caption {position:absolute;left:16px;top:16px;max-width:calc(100% - 88px);display:flex;align-items:center;gap:12px;padding:2px 6px 2px 10px;border-radius:var(--radius);background:var(--bg);color:var(--text-caption);font-size:12px;white-space:nowrap}
     .stage-caption span {overflow:hidden;text-overflow:ellipsis}
     .stage-caption .keep {flex:none;min-width:108px}
+    .stage-caption .chat {flex:none}
+    .stage-caption select {max-width:22vw;min-width:0}
+    .stage-caption [role=status] {position:absolute;top:100%;left:0;background:var(--bg);padding:4px 10px;max-width:80vw}
     .stage-caption kbd {font:inherit;font-size:11px;color:var(--text-caption);margin-left:4px}
     .inspector input {background:var(--bg)}
     .grid {display:grid;grid-template-columns:repeat(auto-fill,minmax(min(150px,100%),1fr));gap:16px 14px;padding:2px 3px 4px;-webkit-user-select:none;user-select:none}
