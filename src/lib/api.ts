@@ -488,12 +488,12 @@ export async function sendToWindow(windowName: string, event: string, payload: u
     return invoke<string>('send_to_window', { windowName, event, payload });
 }
 
-export async function startDictation(locale?: string | null,today=false): Promise<void> {
-    return invoke<void>('start_dictation', { today, locale: locale ?? null });
+export async function startDictation(locale?: string | null,today=false,session?:number): Promise<void> {
+    return invoke<void>('start_dictation', { today, session, locale: locale ?? null });
 }
 
-export async function stopDictation(): Promise<void> {
-    return invoke<void>('stop_dictation');
+export async function stopDictation(session?:number,discard=false): Promise<void> {
+    return invoke<void>('stop_dictation',{session,discard});
 }
 
 export interface CullExchangeExportOptions {

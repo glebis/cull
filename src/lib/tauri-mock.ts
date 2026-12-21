@@ -910,13 +910,14 @@ const MOCK_HANDLERS: Record<string, (...args: any[]) => any> = {
     return {key:'test',paths:['/mock/001.jpg','/mock/002.jpg']};
   },
   today_share: () => undefined,
-  start_dictation: (_:any,args:{locale:string,today:boolean})=>{
+  start_dictation: (_:any,args:{locale:string,today:boolean,session:number})=>{
     if(args.today)(globalThis as any).__CULL_TODAY_LOCALE__=args.locale;
   },
-  stop_dictation: () => {
+  stop_dictation: (_:any,args?:{session:number,discard:boolean}) => {
     if((globalThis as any).__CULL_TODAY_LOCALE__){
       delete (globalThis as any).__CULL_TODAY_LOCALE__;
-      setTimeout(()=>emitMockEvent("today-dictation-result",{text:"Keep 1",is_final:true}),10);
+      // Exercise late callbacks from a cancelled recognizer after a language change.
+      setTimeout(()=>emitMockEvent("today-dictation-result",{session:args?.session,text:args?.discard?"Keep 2":"Keep 1",is_final:true}),10);
     }
   },
 

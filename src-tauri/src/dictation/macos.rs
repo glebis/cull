@@ -15,29 +15,36 @@ use tauri::{AppHandle, Emitter};
 
 #[derive(Clone, Serialize)]
 struct DictationResult {
+    session: Option<u32>,
     text: String,
     is_final: bool,
 }
 
 #[derive(Clone, Serialize)]
 struct DictationError {
+    session: Option<u32>,
     message: String,
 }
 
 struct DictationSession {
+    id: Option<u32>,
     engine: Retained<AVAudioEngine>,
     request: Retained<SFSpeechAudioBufferRecognitionRequest>,
     task: Retained<SFSpeechRecognitionTask>,
 }
 
-// Safety: We protect all access through a Mutex and only interact with these
-// objects from the thread that created them (via the Mutex serialization).
+// Session ownership moves between command workers under SESSION. Audio callbacks
+// own a separate retained request and never access the engine or task.
 unsafe impl Send for DictationSession {}
-unsafe impl Sync for DictationSession {}
 
 static SESSION: Mutex<Option<DictationSession>> = Mutex::new(None);
 
-pub fn start_dictation_native(app: &AppHandle, locale: &str, today: bool) -> Result<(), String> {
+pub fn start_dictation_native(
+    app: &AppHandle,
+    locale: &str,
+    today: bool,
+    session: Option<u32>,
+) -> Result<(), String> {
     let mut session_guard = SESSION.lock().map_err(|e| e.to_string())?;
     if session_guard.is_some() {
         return Err("Dictation already in progress".to_string());
@@ -115,7 +122,10 @@ pub fn start_dictation_native(app: &AppHandle, locale: &str, today: bool) -> Res
                             } else {
                                 "dictation-error"
                             },
-                            DictationError { message: desc },
+                            DictationError {
+                                session,
+                                message: desc,
+                            },
                         );
                         return;
                     }
@@ -129,7 +139,11 @@ pub fn start_dictation_native(app: &AppHandle, locale: &str, today: bool) -> Res
                             } else {
                                 "dictation-result"
                             },
-                            DictationResult { text, is_final },
+                            DictationResult {
+                                session,
+                                text,
+                                is_final,
+                            },
                         );
                     }
                 },
@@ -137,7 +151,11 @@ pub fn start_dictation_native(app: &AppHandle, locale: &str, today: bool) -> Res
 
         let task = recognizer.recognitionTaskWithRequest_resultHandler(&request, &result_block);
 
-        engine.startAndReturnError().map_err(|e| e.to_string())?;
+        if let Err(error) = engine.startAndReturnError() {
+            input_node.removeTapOnBus(0);
+            task.cancel();
+            return Err(error.to_string());
+        }
 
         let _ = app.emit(
             if today {
@@ -149,6 +167,7 @@ pub fn start_dictation_native(app: &AppHandle, locale: &str, today: bool) -> Res
         );
 
         *session_guard = Some(DictationSession {
+            id: session,
             engine,
             request,
             task,
@@ -158,17 +177,23 @@ pub fn start_dictation_native(app: &AppHandle, locale: &str, today: bool) -> Res
     Ok(())
 }
 
-pub fn stop_dictation_native() -> Result<(), String> {
-    let mut session_guard = SESSION.lock().map_err(|e| e.to_string())?;
-    let session = session_guard.take().ok_or("No dictation session active")?;
-
-    unsafe {
-        session.request.endAudio();
-        session.task.finish();
-        let input_node = session.engine.inputNode();
-        input_node.removeTapOnBus(0);
-        session.engine.stop();
+pub fn stop_dictation_native(id: Option<u32>, discard: bool) -> Result<(), String> {
+    let mut guard = SESSION.lock().map_err(|e| e.to_string())?;
+    if guard.as_ref().map(|s| s.id) != Some(id) {
+        return Err("Dictation session no longer active".to_string());
     }
-
+    let session = guard.take().unwrap();
+    unsafe {
+        // Stop feeding audio before closing the request. A language change
+        // discards the old phrase and does not need a final transcription.
+        session.engine.stop();
+        session.engine.inputNode().removeTapOnBus(0);
+        if discard {
+            session.task.cancel();
+        } else {
+            session.request.endAudio();
+            session.task.finish();
+        }
+    }
     Ok(())
 }

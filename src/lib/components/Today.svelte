@@ -156,6 +156,7 @@
         const item=index.get(id);
         return item?.video?[{id,name:base(item.path)??'Video'}]:[];
     }));
+    let minimal=$state(false);
     let grid=$derived(items.slice(0,limit));
     let offlineIds=$derived(cloudViewIds(items));
     let selectionSet=$derived(new Set(selection));
@@ -304,26 +305,38 @@
             timer=setInterval(background,30000);
         }
     }
-    // Finish the old recognizer before starting another. Its transcript must never run.
-    let switchingLanguage=false;
-    async function switchLanguage(next:string){
-        if(!recording || locale===next)return;
-        locale=next;save();
-        switchingLanguage=true;
-        input='';
-        await mic();
+    // Serialize native commands, including a key release while the mic starts.
+    let micQueue=Promise.resolve();
+    let switchingLanguage=$state(false);
+    function queueMic(task:()=>Promise<void>){
+        const result=micQueue.then(task);
+        micQueue=result.catch(()=>{});
+        return result;
     }
-    function finishLanguageSwitch(){
-        if(!switchingLanguage)return false;
-        resetMic();
-        if(dialog.open)void mic();
-        return true;
+    async function switchLanguage(){
+        if(!recording || switchingLanguage)return;
+        switchingLanguage=true;
+        const old=micVersion++;
+        const version=micVersion;
+        const next=locale==='ru-RU'?'en-US':'ru-RU';
+        input='';
+        try{
+            await queueMic(async()=>{
+                await stopDictation(old,true);
+                if(version===micVersion)await startDictation(next,true,version);
+            });
+            if(version===micVersion){locale=next;save()}
+        }catch(e){
+            if(version===micVersion){resetMic();status=String(e)}
+        }finally{
+            if(version===micVersion)switchingLanguage=false;
+        }
     }
     function resetMic(){
-        switchingLanguage=false;
-        micVersion++;clearTimeout(timeout);
-        if(recording)void stopDictation().catch(()=>{});
-        recording=false;finishing=false;
+        const previous=micVersion++;
+        clearTimeout(timeout);
+        if(recording)void queueMic(()=>stopDictation(previous,true)).catch(()=>{});
+        recording=false;finishing=false;switchingLanguage=false;
         for(const unlisten of listeners)unlisten();
         listeners=[];
     }
@@ -333,33 +346,40 @@
     onDestroy(close);
     async function mic(){
         if(recording){
+            const version=micVersion;
             recording=false;finishing=true;
-            timeout=setTimeout(()=>{if(finishLanguageSwitch())return;resetMic();status='No final transcript. Check the command and press Run.'},3500);
-            try{await stopDictation()}catch(e){resetMic();status=String(e)}
+            try{
+                await queueMic(()=>stopDictation(version));
+                if(version===micVersion && finishing){
+                    timeout=setTimeout(()=>{resetMic();status='No final transcript. Check the command and press Run.'},3500);
+                }
+            }catch(e){if(version===micVersion){resetMic();status=String(e)}}
             return;
         }
         if(finishing||busy)return;
         const version=++micVersion;
         player?.pause(); frozen=grid.map(i=>i.id);savedContext=context();input='';
+        const pending:UnlistenFn[]=[];
         try{
-            listeners.push(await listen<{message:string}>('today-dictation-error',e=>{if(finishLanguageSwitch())return;resetMic();status=e.payload.message}));
-            listeners.push(await listen<{text:string;is_final:boolean}>('today-dictation-result',e=>{
-                if(!recording&&!finishing)return;
-                if(switchingLanguage){
-                    if(e.payload.is_final)finishLanguageSwitch();
-                    return;
-                }
+            pending.push(await listen<{session:number;message:string}>('today-dictation-error',e=>{
+                if(e.payload.session!==micVersion)return;
+                resetMic();status=e.payload.message;
+            }));
+            pending.push(await listen<{session:number;text:string;is_final:boolean}>('today-dictation-result',e=>{
+                if(e.payload.session!==micVersion||(!recording&&!finishing))return;
                 input=e.payload.text;
                 if(!e.payload.is_final)return;
                 resetMic();
                 if(savedContext!==context()){status='View changed. Check numbers and run again.';return}
                 void run(()=>execute(frozen));
             }));
-            if(!dialog.open||version!==micVersion){resetMic();return}
+            if(!dialog.open||version!==micVersion)return;
+            listeners=pending.splice(0);
             recording=true;
-            await startDictation(locale,true);
-            if(!dialog.open||version!==micVersion)void stopDictation().catch(()=>{});
-        }catch(e){recording=false;resetMic();status=String(e)}
+            await queueMic(()=>startDictation(locale,true,version));
+        }catch(e){
+            if(version===micVersion){recording=false;resetMic();status=String(e)}
+        }finally{for(const unlisten of pending)unlisten()}
     }
     function issueFor(error:unknown){
         const reason=String(error);
@@ -770,6 +790,20 @@
         }else finishPreview();
     }
     function previewKey(e:KeyboardEvent){
+        if(dialog?.open && !menu && !playlist && !e.isComposing && !e.metaKey && !e.ctrlKey && !e.altKey &&
+            (e.key==='>' || (e.shiftKey && (e.key==='.' || e.code==='Period'))) &&
+            !(e.target instanceof HTMLElement && (e.target.isContentEditable || e.target.matches('input,textarea,select')))){
+            e.preventDefault();e.stopPropagation();
+            if(!e.repeat){
+                minimal=!minimal;
+                if(expanded)stage?.focus({preventScroll:true});
+                else if(e.target instanceof HTMLElement){
+                    const card=e.target.closest('article')?.querySelector<HTMLButtonElement>('.card');
+                    if(card)void tick().then(()=>{card.focus({preventScroll:true});card.scrollIntoView({block:'nearest'})});
+                }
+            }
+            return;
+        }
         if(!expanded || e.altKey || e.ctrlKey || e.metaKey)return;
         if(e.isComposing || e.target instanceof HTMLSelectElement)return;
         if(!e.shiftKey && (e.code==='KeyD'||e.key.toLowerCase()==='d') && current && previewIssue!=='changed' && (current.cloud||previewIssue==='cloud')){
@@ -894,23 +928,27 @@
         <div class="command-strip">
             <input class="media-search" type="search" aria-label="Search folders or chat titles" placeholder="Folder or chat" bind:value={search}/>
             <form onsubmit={e=>{e.preventDefault();void run(()=>execute(grid.map(i=>i.id)))}}>
-                <input class="command" aria-label="Media command" bind:value={input} placeholder="Try “Keep 2 and 5”" />
-                <button type="button" class="icon mic" class:live={recording} disabled={finishing||busy}
-                    aria-label={recording?'Stop listening':finishing?'Finishing dictation':'Speak'} aria-keyshortcuts="Alt+Space"
-                    title={recording?'Stop listening':finishing?'Finishing…':'Speak · Hold ⌥ Space'} onclick={mic}>
-                    <svg aria-hidden="true" width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
-                        {#if recording}
-                            <rect x="4" y="4" width="12" height="12" rx="2" fill="currentColor" stroke="none"/>
-                        {:else}
-                            <rect x="7" y="1.5" width="6" height="11" rx="3"/>
-                            <path d="M4 9a6 6 0 0 0 12 0M10 15v3.5M7 18.5h6"/>
-                        {/if}
-                    </svg>
-                </button>
+                <div class="command-field">
+                    <input class="command" aria-label="Media command" bind:value={input} placeholder="Try “Keep 2 and 5”" />
+                    <button type="button" class="icon mic" class:live={recording} disabled={finishing||busy}
+                        aria-label={recording?'Stop listening':finishing?'Finishing dictation':'Speak'} aria-keyshortcuts="Alt+Space"
+                        title={recording?'Stop listening':finishing?'Finishing…':'Speak · Hold ⌥ Space'} onclick={mic}>
+                        <svg aria-hidden="true" width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
+                            {#if recording}
+                                <rect x="4" y="4" width="12" height="12" rx="2" fill="currentColor" stroke="none"/>
+                            {:else}
+                                <rect x="7" y="1.5" width="6" height="11" rx="3"/>
+                                <path d="M4 9a6 6 0 0 0 12 0M10 15v3.5M7 18.5h6"/>
+                            {/if}
+                        </svg>
+                    </button>
+                </div>
                 {#if recording}
-                    <select aria-label="Speech language" value={locale} onchange={e=>void switchLanguage(e.currentTarget.value)}>
-                        <option value="en-US">EN</option><option value="ru-RU">RU</option>
-                    </select>
+                    <button class="language" type="button" disabled={switchingLanguage}
+                        aria-label={'Speech language '+(locale==='ru-RU'?'RU':'EN')}
+                        title={locale==='ru-RU'?'Switch to English':'Switch to Russian'} onclick={switchLanguage}>
+                        {locale==='ru-RU'?'RU':'EN'}
+                    </button>
                 {/if}
                 <button class="icon" type="submit" aria-label="Run command" title="Run command (Enter)" disabled={busy||recording||finishing||!input.trim()}>
                     <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="currentColor"><path d="M5 2.5a.7.7 0 0 0-1 .6v9.8a.7.7 0 0 0 1 .6l7.2-4.9a.7.7 0 0 0 0-1.2L5 2.5Z"/></svg>
@@ -998,7 +1036,7 @@
             </section>
         {:else}
         <section aria-label="Numbered media">
-            <div class="grid" bind:this={gridElement}>
+            <div class="grid" class:minimal bind:this={gridElement}>
                 {#each grid as item,n (item.id)}
                     <article class:selected={selectionSet.has(item.id)}>
                         <button class="card" data-item-id={item.id} tabindex={focusableCard===item.id?0:-1}
@@ -1008,6 +1046,10 @@
                             {#key revisions[item.id]}
                                 <div class="poster" use:poster={item.id}>
                                     <img alt="" hidden/><span>Waiting for preview…</span>
+                                    {#if minimal}
+                                        <span class="minimal-info">{n+1}{#if picks.includes(item.id)}<b aria-label="Kept">✓</b>{/if}{#if markedSet.has(item.id)}<b class="flag" aria-label="Marked for deletion">⚑</b>{/if}</span>
+                                        <span class="fallback-name">{base(item.path)}</span>
+                                    {/if}
                                     {#if item.cloud && posters[item.id]}<span class="cloud-mark" title="Original in iCloud" aria-label="Original in iCloud"><svg width="15" height="12" viewBox="0 0 18 14" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M5 12a4 4 0 0 1-.7-8A5 5 0 0 1 14 5a3.5 3.5 0 0 1 0 7Z"/></svg></span>{/if}
                                     {#if item.video && durations[item.id]}<span class="duration" id={'duration-'+item.id}>{durations[item.id]}</span>{/if}
                                 </div>
@@ -1015,6 +1057,7 @@
                             <span class="file-line">{#if selectionSet.has(item.id)}<span class="selected-mark" aria-hidden="true">✓</span>{/if}<span class="filename">{base(item.path)}</span>{#if active===item.id}<span class="viewing">Viewing</span>{/if}</span>
                             <span class="metadata"><strong>{n+1}</strong> <span title="Last modified">{item.video?'Modified':item.generated?'Generated ·':item.codex_project?'Codex project ·':'Folder ·'} {time(item.modified)}</span></span>
                         </button>
+                        <div class="card-tools">
                         <button class="keep" tabindex={focusableCard===item.id?0:-1} aria-pressed={picks.includes(item.id)} aria-label={'Keep '+(n+1)} onclick={()=>togglePick(item.id)}>{picks.includes(item.id)?'Kept':'Keep'}</button>
                         <button class="mark" tabindex={focusableCard===item.id?0:-1} aria-pressed={markedSet.has(item.id)}
                             aria-label={'Mark for deletion '+(n+1)} aria-keyshortcuts="X" title={markedSet.has(item.id)?'Unmark (X)':'Mark for deletion (X)'} onclick={()=>toggleMarks([item.id])}>
@@ -1023,6 +1066,7 @@
                             </svg>
                         </button>
                         {#if item.thread}<button class="chat" tabindex={focusableCard===item.id?0:-1} title={item.title??''} aria-label={'Open chat for '+(n+1)+' '+item.title} onclick={()=>run(()=>todayChat(item.id))}>Chat ↗</button>{/if}
+                        </div>
                     </article>
                 {/each}
             </div>
@@ -1070,7 +1114,7 @@
                 <button class="stage-toggle" aria-label="View full screen" onclick={expandPreview}>⤢</button>
             {/if}
             {#if expanded}
-                <div class="stage-caption">
+                <div class="stage-caption" class:quiet={minimal && !draftMessage && matches.length<2}>
                     <div class="stage-identity" aria-live="polite">
                         <span class="stage-position">{position+1} / {sequence.length}</span> <span class="stage-name" title={base(current.path)}>{base(current.path)}</span>
                     </div>
@@ -1319,7 +1363,11 @@
     .command-strip {display:flex;align-items:center;gap:8px;flex:1 1 340px;min-width:0;max-width:760px}
     .media-search {flex:1 1 0;min-width:0}
     .command-strip form {flex:1.4 1 75px;flex-wrap:nowrap;gap:4px;min-width:0}
-    .command-strip .icon,.command-strip select {flex:none}
+    .command-strip .icon,.command-strip .language {flex:none}
+    .command-field {position:relative;flex:1;min-width:0}
+    .command-field .command {box-sizing:border-box;width:100%;padding-right:36px}
+    .command-field .mic {position:absolute;right:2px;top:50%;transform:translateY(-50%);width:30px;height:28px}
+    .language {color:var(--blue)}
     .sources {position:relative;overflow:visible}
     @media(max-width:1000px){
         .command-strip {order:1;flex-basis:100%;max-width:none}
@@ -1425,6 +1473,20 @@
     @media (prefers-reduced-motion:reduce) {.stage-caption .stage-close:hover {transform:none}}
     .inspector input {background:var(--bg)}
     .grid {display:grid;grid-template-columns:repeat(auto-fill,minmax(min(150px,100%),1fr));gap:16px 14px;padding:2px 3px 4px;-webkit-user-select:none;user-select:none}
+    .minimal {gap:6px}
+    .minimal article {position:relative;padding:2px}
+    .minimal .card {padding:0}
+    .minimal .poster {margin:0;padding:0;overflow:hidden}
+    .minimal .metadata,.minimal .file-line,.poster img:not([hidden]) ~ .fallback-name {display:none}
+    .minimal .fallback-name {position:absolute;top:56%;max-width:90%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+    .minimal .minimal-info {position:absolute;top:6px;left:6px;padding:2px 5px;border-radius:var(--radius);background:var(--bg);font-variant-numeric:tabular-nums}
+    .minimal-info b {margin-left:5px;color:var(--purple)}
+    .minimal-info .flag {color:var(--red)}
+    .minimal .card[aria-pressed=true] .poster {outline:2px solid var(--blue);outline-offset:-2px}
+    .minimal .card-tools {position:absolute;left:6px;bottom:6px;background:var(--bg);border-radius:var(--radius);opacity:0;pointer-events:none}
+    .minimal article:hover .card-tools,.minimal .card-tools:focus-within {opacity:1;pointer-events:auto}
+    .minimal article:hover .duration,.minimal article:has(.card-tools:focus-within) .duration {bottom:42px}
+    .stage-caption.quiet:not(:focus-within):not(:hover) {opacity:0}
     article {min-width:0;padding:4px;border-radius:6px}
     article.selected {background:color-mix(in srgb,var(--blue) 12%,var(--surface))}
     .card {display:block;width:100%;text-align:left;padding:2px 4px 4px}

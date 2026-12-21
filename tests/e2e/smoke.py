@@ -2011,7 +2011,7 @@ def test_today(page: Page) -> None:
     dialog.get_by_role("button", name="View full screen").click()
     expanded = dialog.get_by_role("button", name="Exit full screen")
     expect(expanded).to_be_visible()
-    expect(expanded.locator("img")).to_be_visible()
+    expect(dialog.locator(".media-stage.expanded img.full-image")).to_be_visible()
     page.keyboard.press("Escape")
     expect(dialog.get_by_role("button", name="View full screen")).to_be_visible()
     card = dialog.get_by_role("button", name="Open 2 b.png")
@@ -2420,11 +2420,30 @@ def test_today_picks_previews_share_feedback(page: Page) -> None:
     page.keyboard.press("Escape")
 
 
+def test_today_minimal(page: Page) -> None:
+    page.goto(URL+"?todayCloud=1")
+    page.get_by_role("button", name="Today Media review").click()
+    dialog = page.get_by_role("dialog", name="Today media review")
+    card = dialog.get_by_role("button", name="Open 2 b.png")
+    expect(card.get_by_text("In iCloud",exact=True)).to_be_visible()
+    card.press("Shift+Period")
+    expect(card.locator(".metadata")).to_be_hidden()
+    expect(card.locator(".fallback-name")).to_be_visible()
+    expect(card.locator(".minimal-info")).to_have_text("2")
+    card.press("x")
+    expect(card.locator(".flag")).to_be_visible()
+    dialog.get_by_label("Media command").press("Shift+Period")
+    expect(card.locator(".metadata")).to_be_hidden()
+    card.press("Shift+Period")
+    expect(card.locator(".metadata")).to_be_visible()
+    expect(card.locator(".minimal-info")).to_have_count(0)
+
+
 def test_today_microphone(page: Page) -> None:
     page.goto(URL)
     page.get_by_role("button", name="Today Media review").click()
     dialog = page.get_by_role("dialog", name="Today media review")
-    language = dialog.get_by_label("Speech language")
+    language = dialog.get_by_role("button", name=re.compile("^Speech language"))
     speak = dialog.get_by_role("button", name="Speak", exact=True)
     expect(speak.locator("svg")).to_be_visible()
     expect(speak).to_have_text("")
@@ -2434,8 +2453,8 @@ def test_today_microphone(page: Page) -> None:
         rects = dialog.locator(".media-search, .command, .mic").evaluate_all(
             "els => els.map(el => el.getBoundingClientRect().toJSON())")
         assert len(rects) == 3
-        assert max(r["y"] for r in rects)-min(r["y"] for r in rects) < 3, rects
-        assert rects[0]["right"] <= rects[1]["left"] and rects[1]["right"] <= rects[2]["left"]
+        assert max(r["y"]+r["height"]/2 for r in rects)-min(r["y"]+r["height"]/2 for r in rects) < 2, rects
+        assert rects[0]["right"] <= rects[1]["left"] and rects[1]["left"] < rects[2]["left"] < rects[2]["right"] < rects[1]["right"]
         assert dialog.evaluate("d => d.scrollWidth <= d.clientWidth")
     try:
         for width in (1200, 960, 620):
@@ -2444,12 +2463,15 @@ def test_today_microphone(page: Page) -> None:
         page.set_viewport_size({"width":1200,"height":800})
         page.screenshot(path=str(SHOTS / "today-mic-idle.png"))
         speak.click()
-        expect(language).to_have_value("en-US")
+        expect(language).to_have_text("EN")
         check_row()
-        language.select_option("ru-RU")
-        page.wait_for_function("window.__CULL_TODAY_LOCALE__ === 'ru-RU'")
-        expect(language).to_have_value("ru-RU")
-        expect(dialog.get_by_role("button",name="Picks 0")).to_be_visible()
+        for code, locale in [("RU","ru-RU"),("EN","en-US"),("RU","ru-RU")]:
+            language.click()
+            expect(language).to_have_text(code)
+            page.wait_for_function("lang => window.__CULL_TODAY_LOCALE__ === lang", arg=locale)
+            page.wait_for_timeout(40)  # let the cancelled session deliver its stale final
+            expect(dialog.get_by_role("button",name="Picks 0")).to_be_visible()
+            expect(language).to_be_enabled()
         page.screenshot(path=str(SHOTS / "today-mic-live.png"))
         dialog.get_by_role("button",name="Stop listening").click()
         expect(language).to_have_count(0)
@@ -2527,10 +2549,15 @@ def test_today_fullscreen_navigation(page: Page) -> None:
         page.evaluate("Element.prototype.requestFullscreen = undefined")
         def assert_fills_window(media):
             assert media.evaluate("""el => {
+                const stage = el.closest(".media-stage");
+                const outer = stage.getBoundingClientRect();
+                const bar = stage.querySelector(".stage-caption").getBoundingClientRect();
                 const r = el.getBoundingClientRect();
-                return Math.abs(r.left) < 1 && Math.abs(r.top) < 1 &&
-                    Math.abs(r.width - innerWidth) < 1 && Math.abs(r.height - innerHeight) < 1;
-            }"""), "Expanded media must cover the viewport, including the grid"
+                return Math.abs(outer.left)<1 && Math.abs(outer.top)<1 &&
+                    Math.abs(outer.width-innerWidth)<1 && Math.abs(outer.height-innerHeight)<1 &&
+                    Math.abs(r.left)<1 && Math.abs(r.width-innerWidth)<1 &&
+                    Math.abs(r.top-bar.bottom)<1 && Math.abs(r.bottom-innerHeight)<1;
+            }"""), "Stage should fill the window and media should fill the area below the controls"
 
         dialog.get_by_role("button", name="Open 1 a.png").press("Space")
         stage = dialog.locator(".media-stage.expanded")
@@ -2602,10 +2629,12 @@ def test_today_fullscreen_navigation(page: Page) -> None:
         dialog.get_by_role("button", name="View full screen").click()
         page.keyboard.press("Space")
         expect(keep).to_have_attribute("aria-pressed", "false")
-        expect(stage).to_contain_text("1 / 2 · blue.mp4")
+        expect(stage.locator(".stage-position")).to_have_text("1 / 2")
+        expect(stage.locator(".stage-name")).to_have_text("blue.mp4")
         page.keyboard.press("ArrowRight")
         expect(keep).to_have_attribute("aria-pressed", "true")
-        expect(stage).to_contain_text("2 / 2 · a.png")
+        expect(stage.locator(".stage-position")).to_have_text("2 / 2")
+        expect(stage.locator(".stage-name")).to_have_text("a.png")
         expect(stage.locator("img")).to_be_visible()
         page.keyboard.press("Escape")
         expect(dialog.get_by_role("button", name="Picks 1")).to_be_visible()
@@ -2880,6 +2909,7 @@ def main() -> int:
         smoke.step("Today iCloud file details and aligned full screen", lambda: test_today_cloud_file_details_and_fullscreen_alignment(page))
         smoke.step("Today cloud preview recovery", lambda: test_today_cloud_recovery(page))
         smoke.step("Today Picks previews and share feedback", lambda: test_today_picks_previews_share_feedback(page))
+        smoke.step("Today minimal grid", lambda: test_today_minimal(page))
         smoke.step("Today microphone", lambda: test_today_microphone(page))
         smoke.step("Today deletion marks", lambda: test_today_marks(page))
         smoke.step("Today deletion cloud icon and safe actions", lambda: test_today_deletion_cloud_icon_and_safe_actions(page))
