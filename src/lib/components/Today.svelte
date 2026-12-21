@@ -224,15 +224,31 @@
     let holding=false;
     const context=()=>JSON.stringify([grid.map(i=>i.id),active,name,picks]);
 
-    function save(){
+    let unsaved=$state(false);
+    let retryFailures=$state(0);
+    let recovered=$state(false);
+    $effect(()=>{
+        if(!recovered)return;
+        const timer=setTimeout(()=>{recovered=false},3000);
+        return ()=>clearTimeout(timer);
+    });
+    function save(retry=false){
         const paths:Record<string,string>={};
         for(const id of [...Object.values(sets).flat(),...Object.keys(notes),...undo.flatMap(entry=>entry.kind==='picks'?entry.ids:[])]){
             const path=index.get(id)?.path??pickPaths[id];
             if(path)paths[id]=path;
         }
         pickPaths=paths;
-        try{localStorage.setItem(key,JSON.stringify({name,sets,history,notes,locale,pickPaths,marked}));}
-        catch{status='Storage full. Changes are temporary.'}
+        try{
+            localStorage.setItem(key,JSON.stringify({name,sets,history,notes,locale,pickPaths,marked}));
+            recovered=unsaved;
+            unsaved=false;
+            retryFailures=0;
+        }catch{
+            recovered=false;
+            unsaved=true;
+            retryFailures=retry?retryFailures+1:0;
+        }
     }
     function reconnectPicks(items:TodayItem[]){
         const byPath=new Map(items.map(item=>[item.path,item.id]));
@@ -348,7 +364,7 @@
     export async function show(item?:TodayItem){
         if(dialog.open)return;
         try{
-            const previous=JSON.parse(localStorage.getItem(key)??'null');
+            const previous=!unsaved && JSON.parse(localStorage.getItem(key)??'null');
             if(previous)({name,sets,history,notes,locale,pickPaths={},marked=[]}=previous);
         }catch{ /* The review can still open without saved preferences. */ }
         const generation=++openGeneration;
@@ -815,7 +831,7 @@
             case 'note':
                 if(!current){status='Open an item first';return}
                 (notes[active]??=[]).push({text:a.text,at:player?.currentTime??0});
-                status='Private note saved';save();break;
+                save();status=unsaved?'':'Private note saved';break;
         }
     }
     function undoPick(){
@@ -988,6 +1004,16 @@
 </script>
 
 <svelte:window onkeydowncapture={previewKey} onkeydown={shortcut} onkeyup={e=>{if(e.code==='Space'&&holding){holding=false;if(recording)void mic();else resetMic()}}} />
+{#snippet saveFeedback()}
+    {#if unsaved}
+        <div class="save-warning">
+            <span role="alert">{retryFailures ? `Retry ${retryFailures} failed. Changes not saved.` : 'Changes not saved.'} Quitting will lose them.</span>
+            <button type="button" onclick={()=>save(true)}>Retry save</button>
+        </div>
+    {:else if recovered}
+        <div class="save-success" role="status">Changes saved</div>
+    {/if}
+{/snippet}
 <dialog bind:this={dialog} data-today aria-label="Today media review" onclose={close}>
     <header>
         <h2>Today</h2>
@@ -1057,6 +1083,7 @@
             <button type="button" class="quiet-action" onclick={clearSelection}>Clear</button>
         </div>
     {/if}
+    {#if !picksOpen}{@render saveFeedback()}{/if}
     <div class="feed-status" role="status">
         {#if historyLoaded || feed.items.length}<strong>{items.length} files</strong>{/if}
         {#if scanning}<span>{historyLoaded?'Refreshing files…':feed.items.length?'Showing recent files · checking other dates…':'Scanning files… Check for a macOS Documents prompt.'}</span>
@@ -1350,6 +1377,7 @@
             <span>{picks.length} {picks.length===1?'file':'files'}</span>
             {/if}
             </div>
+            {@render saveFeedback()}
             <div class="picks-list" bind:this={markedList}>
             {#if deletionPanel}
                 {#if marked.length}<p class="marked-hint">Marking and copying leave files in place.</p>
@@ -1618,6 +1646,10 @@
     .related-link svg {margin-top:3px;color:var(--text-secondary)}
     .related-link:hover:not(:disabled),.related-link:focus-visible {background:color-mix(in srgb,var(--text) 7%,var(--surface))}
     .related-link:focus-visible {outline-offset:-2px}
+    .save-success {flex:none;padding:8px;color:var(--text)}
+    .save-warning {display:flex;flex:none;align-items:center;gap:8px;padding:8px;color:var(--orange);border:1px solid currentColor;border-radius:4px}
+    .save-warning button:hover:not(:disabled) {background:var(--orange);filter:brightness(1.12)}
+    .save-warning button {flex:none;background:var(--orange);color:var(--bg)}
     .picks-panel {display:flex;flex-direction:column;min-height:0;gap:12px}
     .picks-header {display:flex;align-items:center;justify-content:space-between;gap:8px}
     .picks-header select {min-width:0;font-weight:600;padding-inline:0}

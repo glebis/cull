@@ -2090,6 +2090,59 @@ def test_today_spans_window_width(page: Page) -> None:
         page.set_viewport_size({"width": 1440, "height": 960})
 
 
+def test_today_retry_save(page: Page) -> None:
+    # The main smoke page clears localStorage on every navigation.
+    page = page.context.browser.new_page()
+    page.set_viewport_size({"width": 960, "height": 840})
+    try:
+        wait_for_app(page, URL)
+        page.evaluate("localStorage.removeItem('cull.today.v1')")
+        page.get_by_role("button", name="Today Media review").click()
+        dialog = page.get_by_role("dialog", name="Today media review")
+        expect(dialog.get_by_role("button", name="Open 2 b.png")).to_be_visible()
+        command = dialog.get_by_label("Media command")
+        command.fill("Keep 1 and 2")
+        command.press("Enter")
+        dialog.get_by_role("button", name="Picks 2").click()
+        read = "localStorage.getItem('cull.today.v1')"
+        before = page.evaluate(read)
+        assert before
+        page.evaluate("""() => {
+            const save = Storage.prototype.setItem
+            let failures = 2
+            Storage.prototype.setItem = function(key, value) {
+                if (this === localStorage && key === 'cull.today.v1' && failures-- > 0)
+                    throw new DOMException('test', 'QuotaExceededError')
+                return save.call(this, key, value)
+            }
+        }""")
+        dialog.get_by_role("button", name="Move pick 2 up").click()
+        panel = dialog.get_by_role("region", name="Picks and sharing")
+        retry = panel.get_by_role("button", name="Retry save")
+        expect(panel.get_by_text("1. b.png", exact=True)).to_be_visible()
+        expect(panel.get_by_role("alert")).to_contain_text("Changes not saved")
+        assert page.evaluate(read) == before
+        retry.click()
+        expect(panel.get_by_role("alert")).to_contain_text("Retry 1 failed")
+        expect(retry).to_be_visible()
+        assert page.evaluate(read) == before
+        dialog.get_by_role("button", name="Close Today").click()
+        page.get_by_role("button", name="Today Media review").click()
+        dialog.get_by_role("button", name="Picks 2").click()
+        expect(panel.get_by_text("1. b.png", exact=True)).to_be_visible()
+        retry.click()
+        expect(retry).to_have_count(0)
+        expect(panel.get_by_role("status")).to_have_text("Changes saved")
+        assert page.evaluate(read) != before
+        page.reload()
+        page.get_by_role("button", name="Today Media review").click()
+        dialog.get_by_role("button", name="Picks 2").click()
+        expect(panel.get_by_text("1. b.png", exact=True)).to_be_visible()
+        expect(panel.get_by_text("2. a.png", exact=True)).to_be_visible()
+    finally:
+        page.close()
+
+
 def test_today(page: Page) -> None:
     page.goto(URL)
     page.get_by_role("button", name="Today Media review").click(timeout=10000)
@@ -3081,6 +3134,7 @@ def main() -> int:
         smoke.step("Today adaptive corner marks", lambda: test_today_adaptive_corner_marks(page))
         smoke.step("Today spans window width", lambda: test_today_spans_window_width(page))
         smoke.step("Today media review", lambda: test_today(page))
+        smoke.step("Today retry save", lambda: test_today_retry_save(page))
         smoke.step("Today related chats layout and keyboard", lambda: test_today_chat_list(page))
         smoke.step("Today video filter and file evidence", lambda: test_today_video_evidence(page))
         smoke.step("Today source filter, calendar and file menu", lambda: test_today_filters(page))
