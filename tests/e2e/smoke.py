@@ -1996,6 +1996,23 @@ def test_selection_archive_restore(page: Page) -> None:
     expect_focused_state(page, ", Shortlisted,")
 
 
+def test_today_spans_window_width(page: Page) -> None:
+    try:
+        page.goto(URL)
+        page.get_by_role("button", name="Today Media review").click()
+        dialog = page.get_by_role("dialog", name="Today media review")
+        expect(dialog).to_be_visible()
+        for width in (1728, 1440, 620):
+            page.set_viewport_size({"width": width, "height": 780})
+            box = dialog.bounding_box()
+            assert box and abs(box["x"]) <= 1 and abs(box["width"] - width) <= 1, (width, box)
+            assert dialog.evaluate("el => el.scrollWidth <= el.clientWidth")
+        page.keyboard.press("Escape")
+        expect(dialog).not_to_be_visible()
+    finally:
+        page.set_viewport_size({"width": 1440, "height": 960})
+
+
 def test_today(page: Page) -> None:
     page.goto(URL)
     page.get_by_role("button", name="Today Media review").click(timeout=10000)
@@ -2897,6 +2914,7 @@ def main() -> int:
         page.on("pageerror", lambda error: page_errors.append(getattr(error, "stack", None) or str(error)))
 
         smoke = Smoke(page, page_errors, only=os.environ.get("CULL_E2E_ONLY", ""))
+        smoke.step("Today spans window width", lambda: test_today_spans_window_width(page))
         smoke.step("Today media review", lambda: test_today(page))
         smoke.step("Today related chats layout and keyboard", lambda: test_today_chat_list(page))
         smoke.step("Today video filter and file evidence", lambda: test_today_video_evidence(page))

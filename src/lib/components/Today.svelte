@@ -1352,7 +1352,7 @@
 <style>
     .launch,dialog {color:var(--text);background:var(--bg);font:inherit}
     .launch {display:flex;justify-content:space-between;width:100%;padding:var(--spacing);color:var(--blue)}
-    dialog {width:96vw;height:94vh;border:none;border-radius:var(--radius);padding:16px}
+    dialog {box-sizing:border-box;inset-inline:0;margin-inline:0;width:100%;max-width:none;height:94vh;border:none;border-radius:var(--radius);padding:16px}
     dialog[open] {display:flex;flex-direction:column;gap:12px}
     header,form,.row {display:flex;align-items:center;gap:var(--spacing);flex-wrap:wrap}
     h2,h3 {font-weight:600;margin:8px 0}
@@ -1373,7 +1373,7 @@
         .command-strip {order:1;flex-basis:100%;max-width:none}
     }
     .sources summary {padding:5px 2px}
-    .source-panel {position:absolute;right:0;top:calc(100% + 6px);width:min(360px,calc(96vw - 32px));max-height:42vh;overflow:auto;z-index:5;background:var(--surface);padding:10px 12px;border-radius:6px;box-shadow:0 9px 24px #0007}
+    .source-panel {position:absolute;right:0;top:calc(100% + 6px);width:min(360px,calc(100vw - 32px));max-height:42vh;overflow:auto;z-index:5;background:var(--surface);padding:10px 12px;border-radius:6px;box-shadow:0 9px 24px #0007}
     .activity-strip,.selection-actions {display:flex;align-items:center;gap:6px 12px;flex-wrap:wrap}
     .activity-strip {justify-content:space-between;min-height:28px}
     .activity-strip .feed-status {margin-left:auto}
