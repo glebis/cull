@@ -6,7 +6,7 @@
     import { openPath, revealItemInDir } from '@tauri-apps/plugin-opener';
     import { todayContext,todayCopyFiles,todayDuration,todayScan,todayPreview,todayPlayback,todayDownload,todayPrepare,todayShare,todayChat,todayFolder,startDictation,stopDictation,
         type TodayFeed,type TodayDraft,todayRelated,type RelatedChat } from '../api';
-    import { clipDuration,changeSet,dayKey,visible,parseAction,type MediaScope } from '../today';
+    import { resolvePicks,clipDuration,changeSet,dayKey,visible,parseAction,type MediaScope } from '../today';
     import type { TodayItem } from '../api';
     import ReviewDatePicker from './ReviewDatePicker.svelte';
     import ActionMenu,{type ActionMenuItem} from './ActionMenu.svelte';
@@ -35,6 +35,7 @@
     let playlistRun=0;
     let draft=$state<TodayDraft>(), name=$state('Picks'), newName=$state('');
     let sets=$state<Record<string,string[]>>({Picks:[]});
+    let pickPaths:Record<string,string>={};
     let history=$state<{set:string;at:string;path:string}[]>([]);
     let notes=$state<Record<string,{at:number;text:string}[]>>({});
     let undo=$state<string[][]>([]);
@@ -57,7 +58,7 @@
         if(token!==request||!dialog.open)return;
         contextThread=thread;
         contextText=text??'';
-        regeneration='Regenerate '+JSON.stringify(item.path)+' using the original brief in this conversation. Save a new version alongside it and leave the original intact.'+(text?'\n\nRequest for reference:\n'+text:'');
+        regeneration='Regenerate '+JSON.stringify(item.path)+' using the original brief in this conversation. Save a new version alongside it and leave the original intact.'+(text?'\n\nOriginal prompt or request:\n'+text:'');
     }
     async function copyFiles(ids:string[]){
         await todayCopyFiles(ids);
@@ -100,8 +101,37 @@
     const context=()=>JSON.stringify([grid.map(i=>i.id),active,name,picks]);
 
     function save(){
-        try{localStorage.setItem(key,JSON.stringify({name,sets,history,notes,locale}));}
+        const paths:Record<string,string>={};
+        for(const id of [...Object.values(sets).flat(),...Object.keys(notes),...undo.flat()]){
+            const path=index.get(id)?.path??pickPaths[id];
+            if(path)paths[id]=path;
+        }
+        pickPaths=paths;
+        try{localStorage.setItem(key,JSON.stringify({name,sets,history,notes,locale,pickPaths}));}
         catch{status='Storage full. Changes are temporary.'}
+    }
+    function reconnectPicks(items:TodayItem[]){
+        const byPath=new Map(items.map(item=>[item.path,item.id]));
+        const resolve=(ids:string[])=>resolvePicks(ids,pickPaths,byPath);
+        let changed=false;
+        for(const [set,ids] of Object.entries(sets)){
+            const next=resolve(ids);
+            if(next.some((id,i)=>id!==ids[i])||next.length!==ids.length){
+                sets[set]=next;
+                if(set===name){draft=undefined;shareIssue=''}
+                changed=true;
+            }
+        }
+        for(const id of Object.keys(notes)){
+            const next=byPath.get(pickPaths[id]);
+            if(next && next!==id){
+                notes[next]=[...(notes[next]??[]),...notes[id]];
+                delete notes[id];
+                changed=true;
+            }
+        }
+        undo=undo.map(resolve);
+        if(changed || Object.values(sets).some(ids=>ids.some(id=>!pickPaths[id]&&index.has(id))))save();
     }
     function selectSet(next:string){
         if(!next || Object.hasOwn(Object.prototype,next))return;
@@ -136,6 +166,7 @@
                     if(index.get(item.id)?.cloud && !item.cloud)refreshPoster(item.id);
                 }
                 feed=next;
+                reconnectPicks(next.items);
                 if(!quick)historyLoaded=true;
                 if(active&&!index.has(active)){active='';source='';related=[]}
             }
@@ -150,7 +181,7 @@
     async function show(){
         try{
             const previous=JSON.parse(localStorage.getItem(key)??'null');
-            if(previous)({name,sets,history,notes,locale}=previous);
+            if(previous)({name,sets,history,notes,locale,pickPaths={}}=previous);
         }catch{ /* The review can still open without saved preferences. */ }
         const generation=++openGeneration;
         day=dayKey(new Date());rangeEnd=''; search='';scope='all'; active='';source='';draft=undefined;clearSelection();cardFocus='';
@@ -816,7 +847,7 @@
                     onclick={()=>run(()=>showContext(thread))}>Context &amp; regenerate</button>
                 {#if contextThread===thread}
                     <div class="session-context">
-                        {#if contextText}<strong>Request from this turn</strong><p>{contextText}</p>
+                        {#if contextText}<strong>Prompt or request from this turn</strong><p>{contextText}</p>
                         {:else}<p>No request matched this file in the local session.</p>{/if}
                         <label>Regeneration draft
                             <textarea rows="4" bind:value={regeneration}></textarea>
@@ -899,6 +930,11 @@
                     </button>
                     <button disabled={!n||sharePending} aria-label={'Move pick '+(n+1)+' up'} title="Move up" onclick={()=>{const next=[...picks];next.splice(n,1);next.splice(n-1,0,id);change(next)}}>↑</button>
                     <button disabled={sharePending} aria-label={'Remove pick '+(n+1)} title="Remove from Picks" onclick={()=>change(picks.filter(i=>i!==id))}>×</button>
+                    {#if !item && historyLoaded && selectedItems.length===1 && !picks.includes(selectedItems[0].id)}
+                        {@const replacement=selectedItems[0]}
+                        <button class="relink" disabled={busy||sharePending||scanning}
+                            onclick={()=>change(picks.map(old=>old===id?replacement.id:old))}>Relink pick {n+1} to {base(replacement.path)}</button>
+                    {/if}
                 </div>
             {/each}
             {#if pickedVideos.length}<button class="play-picks" type="button" disabled={busy||playlistPending} onclick={()=>void playPickedVideos()}>▶ Play all videos · {pickedVideos.length}</button>{/if}
@@ -998,6 +1034,7 @@
     .playlist-stage {display:grid;place-items:center;min-height:0;flex:1;background:var(--surface);border-radius:3px}
     .playlist-stage video {max-height:100%;height:100%;min-height:0;object-fit:contain}
     .playlist-stage video[hidden] {display:none}
+    .relink {grid-column:1/-1;color:var(--blue);overflow-wrap:anywhere;text-align:left}
     .pick-row {display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;gap:2px;margin:4px 0}
     .pick-open {display:grid;grid-template-columns:52px minmax(0,1fr) auto;align-items:center;gap:7px;min-width:0;text-align:left;padding:4px 2px}
     .pick-name {min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}

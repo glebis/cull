@@ -67,3 +67,9 @@ export function clipDuration(seconds: number | null): string {
     const pad = (n: number) => String(n).padStart(2, '0');
     return (hours ? hours + ':' + pad(minutes) : minutes) + ':' + pad(total % 60);
 }
+
+// Keep versioned IDs for the backend. A Pick follows its original path only
+// when that path is present in the current scan, never just a matching name.
+export function resolvePicks(ids: string[], paths: Record<string,string>, byPath: Map<string,string>) {
+    return [...new Set(ids.map(id => byPath.get(paths[id]) ?? id))];
+}

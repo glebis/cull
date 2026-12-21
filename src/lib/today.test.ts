@@ -42,3 +42,11 @@ it('formats video lengths independently of the modification time',()=>{
     expect([null,NaN,Infinity,-1,0,0.2,56,59.9,3605].map(clipDuration))
         .toEqual(['','','','','','0:01','0:56','1:00','1:00:05']);
 });
+
+it('reconnects changed Picks by exact path and preserves order and missing slots', async () => {
+    const {resolvePicks}=await import('./today');
+    const paths={old:'/a/clip.mp4',missing:'/b/clip.mp4'};
+    const scan=new Map([['/a/clip.mp4','fresh'],['/c/clip.mp4','different']]);
+    expect(resolvePicks(['first','old','missing','fresh'],paths,scan)).toEqual(['first','fresh','missing']);
+    expect(resolvePicks(['old','missing'],paths,new Map())).toEqual(['old','missing']);
+});

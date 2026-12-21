@@ -2355,6 +2355,19 @@ def test_today_picks_previews_share_feedback(page: Page) -> None:
     page.get_by_role("button",name="Today Media review").click()
     dialog=page.get_by_role("dialog",name="Today media review")
     dialog.get_by_role("button",name="Keep 2",exact=True).click()
+    # The browser harness clears storage on page reload. Reopen Today instead.
+    dialog.get_by_role("button",name="Close Today",exact=True).click()
+    page.evaluate("""() => {
+        const state=JSON.parse(localStorage.getItem('cull.today.v1'));
+        state.sets.Picks=['old-version'];
+        state.pickPaths={'old-version':state.pickPaths.b};
+        state.notes={'old-version':[{text:'original note',at:1}]};
+        localStorage.setItem('cull.today.v1',JSON.stringify(state));
+    }""")
+    page.get_by_role("button",name="Today Media review").click()
+    expect(dialog.get_by_role("button",name="Keep 2",exact=True)).to_have_attribute("aria-pressed","true")
+    saved=page.evaluate("JSON.parse(localStorage.getItem('cull.today.v1'))")
+    assert saved['sets']['Picks']==['b'] and saved['notes']['b'][0]['text']=='original note'
     dialog.get_by_role("group",name="Media filters").get_by_role("button",name="Codex-generated only").click()
     expect(dialog.get_by_role("button",name="Open 2 b.png")).to_have_count(0)
     dialog.get_by_role("button",name="Picks 1").click()

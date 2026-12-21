@@ -165,7 +165,7 @@ fn references(home: &Path, root: &Path, rollout: &Path) -> Option<Arc<References
         }
     }
     let mut result = References::default();
-    read_events(&path, |line| {
+    read_events(&path, 512 * 1024, |line| {
         result.ingest(root, line);
         true
     })?;
@@ -185,7 +185,7 @@ fn references(home: &Path, root: &Path, rollout: &Path) -> Option<Arc<References
     Some(references)
 }
 
-fn read_events(path: &Path, mut visit: impl FnMut(&[u8]) -> bool) -> Option<()> {
+fn read_events(path: &Path, limit: u64, mut visit: impl FnMut(&[u8]) -> bool) -> Option<()> {
     let mut reader = BufReader::with_capacity(65536, fs::File::open(path).ok()?);
     let mut buf = Vec::new();
     // Bound a record even when a session contains inline media.
@@ -193,13 +193,13 @@ fn read_events(path: &Path, mut visit: impl FnMut(&[u8]) -> bool) -> Option<()> 
         buf.clear();
         let n = reader
             .by_ref()
-            .take(512 * 1024)
+            .take(limit)
             .read_until(b'\n', &mut buf)
             .ok()?;
         if n == 0 {
             break;
         }
-        if n == 512 * 1024 && buf.last() != Some(&b'\n') {
+        if n as u64 == limit && buf.last() != Some(&b'\n') {
             reader.skip_until(b'\n').ok()?;
             continue;
         }
@@ -208,6 +208,77 @@ fn read_events(path: &Path, mut visit: impl FnMut(&[u8]) -> bool) -> Option<()> 
         }
     }
     Some(())
+}
+
+// Extract only a single literal prompt. Never evaluate code from a session.
+fn image_prompt(input: &str) -> Option<String> {
+    static PROMPT: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r#"(?s)(?:^|[,{])\s*["']?prompt["']?\s*:\s*("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`)\s*[,}]"#).unwrap()
+    });
+    let (_, args) = input.split_once("image_gen__imagegen(")?;
+    if args.contains("image_gen__imagegen(") {
+        return None;
+    }
+    let literal = PROMPT.captures(args)?.get(1)?.as_str();
+    let text: String = if literal.starts_with('"') {
+        serde_json::from_str(literal).ok()?
+    } else {
+        let text = &literal[1..literal.len() - 1];
+        if literal.starts_with('`') && text.contains("${") {
+            return None;
+        }
+        text.replace("\\n", "\n")
+            .replace("\\'", "'")
+            .replace("\\`", "`")
+    };
+    (!text.trim().is_empty()).then_some(text)
+}
+
+// Image bytes can dwarf the text. Increase the line bound only for a selected
+// generated image, and deserialize large outputs only if they mention its path.
+fn generation_for(log: &Path, path: &Path) -> Option<String> {
+    let target = path.to_str()?;
+    let mut pending = HashMap::new();
+    let mut result = None;
+    read_events(log, 32 * 1024 * 1024, |line| {
+        if line.len() > 512 * 1024 && !String::from_utf8_lossy(line).contains(target) {
+            return true;
+        }
+        let Ok(event) = serde_json::from_slice::<serde_json::Value>(line) else {
+            return true;
+        };
+        if event["type"] != "response_item" {
+            return true;
+        }
+        let payload = &event["payload"];
+        let Some(id) = payload["call_id"].as_str() else {
+            return true;
+        };
+        match payload["type"].as_str() {
+            Some("custom_tool_call") => {
+                if let Some(prompt) = payload["input"].as_str().and_then(image_prompt) {
+                    pending.insert(id.to_owned(), prompt);
+                }
+            }
+            Some("custom_tool_call_output") => {
+                if let Some(prompt) = pending.remove(id) {
+                    let matched = payload["output"].as_array().is_some_and(|parts| {
+                        parts
+                            .iter()
+                            .filter_map(|part| part["text"].as_str())
+                            .any(|text| text.split_whitespace().any(|token| token == target))
+                    });
+                    if matched {
+                        result = Some(prompt);
+                        return false;
+                    }
+                }
+            }
+            _ => {}
+        }
+        true
+    })?;
+    result
 }
 
 // Only read request text for the file and chat the user explicitly opened.
@@ -226,9 +297,34 @@ pub(super) fn request_for(home: &Path, path: &Path, thread: &str) -> Option<Stri
     let mut found = None;
     let mut best = Evidence::Folder;
     let generated = home.join(".codex/generated_images").join(thread);
-    read_events(&log, |line| {
+    if path.parent() == Some(generated.as_path()) {
+        if let Some(prompt) = generation_for(&log, path) {
+            return Some(prompt);
+        }
+    }
+    read_events(&log, 512 * 1024, |line| {
         if let Ok(event) = serde_json::from_slice::<serde_json::Value>(line) {
             let payload = &event["payload"];
+            if event["type"] == "response_item"
+                && payload["type"] == "message"
+                && payload["role"] == "user"
+            {
+                request = payload["content"].as_array().and_then(|parts| {
+                    parts
+                        .iter()
+                        .rev()
+                        .filter(|part| part["type"] == "input_text")
+                        .filter_map(|part| part["text"].as_str())
+                        .map(str::trim)
+                        .find(|t| {
+                            !t.is_empty()
+                                && !t.starts_with("# AGENTS.md")
+                                && !t.starts_with("<environment_context>")
+                        })
+                        .map(|t| t.chars().take(4000).collect())
+                });
+                return true;
+            }
             if event["type"] == "event_msg" && payload["type"] == "user_message" {
                 request = payload["message"]
                     .as_str()
@@ -376,6 +472,30 @@ pub(super) fn related(home: &Path, path: &Path) -> rusqlite::Result<Vec<Related>
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn generation_matches_exact_output_and_call_across_large_inline_media() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("session.jsonl");
+        let call = |id: &str, text: &str| {
+            json!({"type":"response_item","payload":{"type":"custom_tool_call","call_id":id,"input":format!("await tools.image_gen__imagegen({{prompt:`{text}`}})")}}).to_string()
+        };
+        let output = json!({"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"first","output":[{"image":"a".repeat(900000)},{"text":"Saved as /image.png by default."}]}});
+        fs::write(
+            &log,
+            format!(
+                "{}\n{}\n{output}\n",
+                call("first", "Draw a square"),
+                call("other", "Wrong turn")
+            ),
+        )
+        .unwrap();
+        assert_eq!(
+            generation_for(&log, Path::new("/image.png")).as_deref(),
+            Some("Draw a square")
+        );
+        assert!(generation_for(&log, Path::new("/image.p")).is_none());
+        assert!(image_prompt("image_gen__imagegen({prompt:variable})").is_none());
+    }
     #[test]
     fn exact_evidence_beats_newer_folder_suggestions() {
         let t = tempfile::tempdir().unwrap();
