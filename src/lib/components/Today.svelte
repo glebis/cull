@@ -897,7 +897,14 @@
                 try{
                     const p=await todayPreview(id,true);
                     if(!alive)return;
-                    img.onload=()=>{delete cloudPosters[id];failedPosters.delete(id);img.hidden=false;label.hidden=true};
+                    img.onload=()=>{
+                        // Show the top of long page captures without cropping portrait videos.
+                        img.toggleAttribute('data-tall', !index.get(id)?.video && img.naturalHeight > 3 * img.naturalWidth);
+                        delete cloudPosters[id];
+                        failedPosters.delete(id);
+                        img.hidden=false;
+                        label.hidden=true;
+                    };
                     img.onerror=()=>{failedPosters.add(id);img.hidden=true;label.hidden=false;label.textContent='No preview'};
                     img.src=url(p);
                     posters[id]=img.src;
@@ -987,17 +994,6 @@
             <button type="button" class="quiet-action" onclick={clearSelection}>Clear</button>
         </div>
     {/if}
-    {#if !playlist && (offlineIds.length || bulkDownload)}
-        <div class="cloud-download-actions" role="group" aria-label="iCloud downloads for this view">
-            {#if bulkDownload}
-                <span role="status">{bulkDownload.state.ready} of {bulkDownload.state.total} ready{bulkDownload.state.failed?` · ${bulkDownload.state.failed} failed`:''}</span>
-                <button type="button" disabled={bulkDownload.stop} onclick={()=>{if(bulkDownload)bulkDownload.stop=true}}>{bulkDownload.stop?'Stopping after this file…':'Stop after this file'}</button>
-            {:else}
-                <button class="download-button" type="button" title="Download cloud-only files matching this date and filters"
-                    disabled={!!cloudJob?.polling||busy||sharePending||scanning} onclick={()=>void downloadOfflineView()}>Download all offline media ({offlineIds.length})</button>
-            {/if}
-        </div>
-    {/if}
     <div class="feed-status" role="status">
         {#if historyLoaded || feed.items.length}<strong>{items.length} files</strong>{/if}
         {#if scanning}<span>{historyLoaded?'Refreshing files…':feed.items.length?'Showing recent files · checking other dates…':'Scanning files… Check for a macOS Documents prompt.'}</span>
@@ -1005,6 +1001,17 @@
         {:else if scanFailed}<span>Couldn’t scan all sources. Try Refresh.</span>
         {:else if feedMessage}<span>{feedMessage}</span>{/if}
     </div>
+    {#if !playlist && (offlineIds.length || bulkDownload)}
+        <div class="cloud-download-actions" role="group" aria-label="iCloud downloads for this view">
+            {#if bulkDownload}
+                <span role="status">{bulkDownload.state.ready} of {bulkDownload.state.total} ready{bulkDownload.state.failed?` · ${bulkDownload.state.failed} failed`:''}</span>
+                <button type="button" disabled={bulkDownload.stop} onclick={()=>{if(bulkDownload)bulkDownload.stop=true}}>{bulkDownload.stop?'Stopping after this file…':'Stop after this file'}</button>
+            {:else}
+                <button class="quiet-action" type="button" title="Download cloud-only files matching this date and filters"
+                    disabled={!!cloudJob?.polling||busy||sharePending||scanning} onclick={()=>void downloadOfflineView()}>Download all offline media ({offlineIds.length})</button>
+            {/if}
+        </div>
+    {/if}
     <details class="sources" bind:this={sourcesDisclosure}>
         <summary>Sources</summary>
         <div class="source-panel">
@@ -1378,7 +1385,7 @@
 <style>
     .launch,dialog {color:var(--text);background:var(--bg);font:inherit}
     .launch {display:flex;justify-content:space-between;width:100%;padding:var(--spacing);color:var(--blue)}
-    dialog {box-sizing:border-box;inset-inline:0;margin-inline:0;width:100%;max-width:none;height:94vh;border:none;border-radius:var(--radius);padding:16px}
+    dialog {box-sizing:border-box;inset:0;margin:0;width:100%;max-width:none;height:100vh;max-height:none;border:none;border-radius:0;padding:16px}
     dialog[open] {display:flex;flex-direction:column;gap:12px}
     header,form,.row {display:flex;align-items:center;gap:var(--spacing);flex-wrap:wrap}
     h2,h3 {font-weight:600;margin:8px 0}
@@ -1402,13 +1409,10 @@
     .source-panel {position:absolute;right:0;top:calc(100% + 6px);width:min(360px,calc(100vw - 32px));max-height:42vh;overflow:auto;z-index:5;background:var(--surface);padding:10px 12px;border-radius:6px;box-shadow:0 9px 24px #0007}
     .activity-strip,.selection-actions {display:flex;align-items:center;gap:6px 12px;flex-wrap:wrap}
     .activity-strip {justify-content:space-between;min-height:28px}
-    .activity-strip .feed-status {margin-left:auto}
+    .activity-strip .feed-status {margin-right:auto;min-width:0}
     .selection-actions button {color:var(--blue)}
-    .selection-actions .quiet-action {color:var(--text-secondary)}
+    .activity-strip .quiet-action {color:var(--text-secondary)}
     .card:focus-visible {outline-offset:-1px}
-    @media(max-width:680px){
-        .activity-strip .feed-status {margin-left:0}
-    }
     .media-filters {display:flex;align-items:center;gap:2px;flex-shrink:0}
     .filter-icon {color:var(--text-secondary)}
     .filter-icon[aria-pressed=true],.download-button {color:var(--blue);background:color-mix(in srgb,var(--blue) 15%,var(--surface));border-radius:3px}
@@ -1503,6 +1507,7 @@
     .card {display:block;width:100%;text-align:left;padding:0}
     .grid .card:hover {background:transparent}
     .card .poster {height:var(--poster-height);margin:0;padding:0;overflow:hidden;border-radius:var(--radius)}
+    .card .poster img:global([data-tall]) {object-fit:cover;object-position:center top;mask-image:linear-gradient(to bottom,var(--bg) 83%,transparent)}
     .card .poster img {width:100%;max-height:var(--poster-height);min-width:0}
     .card .number {position:absolute;top:6px;left:6px;padding:2px 6px;border-radius:var(--radius);background:var(--bg);color:var(--text);font-variant-numeric:tabular-nums}
     .card[aria-current=true] .poster,article.selected .poster {outline:2px solid var(--blue);outline-offset:2px}
