@@ -851,8 +851,8 @@ const MOCK_HANDLERS: Record<string, (...args: any[]) => any> = {
     const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360"><rect width="640" height="360" fill="#0c0c12"/><text x="320" y="180" text-anchor="middle" fill="#e0e0e0">${args.imageId}</text></svg>`;
     return { bytes: Array.from(new TextEncoder().encode(svg)), mime_type: 'image/svg+xml' };
   },
-  today_scan: () => ({folders:[],skipped:0,items:(new URLSearchParams(location.search).has('todayDateRange')?['a','b','f','clip']:new URLSearchParams(location.search).has('todayFinder')?['a','b','clip','red','blue','f']:new URLSearchParams(location.search).has('todayPlaylist')?['a','red','blue']:new URLSearchParams(location.search).has('todayEvidence')?['a','b','clip']:['a','b']).map(id=>({
-    id,cloud:id==='clip'&&new URLSearchParams(location.search).has('cachedCloud'),path:'/mock/'+id+(['clip','red','blue'].includes(id)?'.mp4':'.png'),modified:new URLSearchParams(location.search).has('todayDateRange') ? (()=>{const d=new Date();d.setHours(id==='a'?23:0,id==='a'?59:0,0,0);d.setDate(d.getDate()+(['f','b','a','clip'].indexOf(id)-2));return d.getTime()})() : Date.now(),video:['clip','red','blue'].includes(id),generated:id==='a',codex_project:id!=='a',thread:id==='a'?id:null,title:'Test '+id
+  today_scan: () => ({folders:[],skipped:0,items:(new URLSearchParams(location.search).has('todayCloudView')?['a','b','f','clip']:new URLSearchParams(location.search).has('todayDateRange')?['a','b','f','clip']:new URLSearchParams(location.search).has('todayFinder')?['a','b','clip','red','blue','f']:new URLSearchParams(location.search).has('todayPlaylist')?['a','red','blue']:new URLSearchParams(location.search).has('todayEvidence')?['a','b','clip']:['a','b']).map(id=>({
+    id,size_bytes:2048,cloud:new URLSearchParams(location.search).has('todayCloudView')?id!=='a'&&!(window as any).__CULL_VIEW_READY__?.includes(id):id==='clip'&&new URLSearchParams(location.search).has('cachedCloud'),path:'/mock/'+id+(['clip','red','blue'].includes(id)?'.mp4':'.png'),modified:new URLSearchParams(location.search).has('todayDateRange') ? (()=>{const d=new Date();d.setHours(id==='a'?23:0,id==='a'?59:0,0,0);d.setDate(d.getDate()+(['f','b','a','clip'].indexOf(id)-2));return d.getTime()})() : Date.now(),video:['clip','red','blue'].includes(id),generated:id==='a',codex_project:id!=='a',thread:id==='a'?id:null,title:'Test '+id
   }))}),
   today_related: (_:any,args:{id:string}) => new URLSearchParams(location.search).has('todayPlaylist') && args.id==='red'
     ? [{id:'red-chat',title:'Red clip',evidence:'reply'}]
@@ -872,6 +872,8 @@ const MOCK_HANDLERS: Record<string, (...args: any[]) => any> = {
     return args.id==='clip' ? 56 : 1.2;
   },
   today_preview: (_: any, args: {id:string;playbackAudio?:boolean;poster:boolean}) => {
+    if(new URLSearchParams(location.search).has('todayCloudView') && args.id!=='a' && !(window as any).__CULL_VIEW_READY__?.includes(args.id))
+      throw new Error('File is in the cloud.');
     if(args.id==='red' && new URLSearchParams(location.search).has('todayCloud')){
       if(!(window as any).__CULL_CLOUD_READY__) throw new Error('File is in the cloud.');
       if(!args.poster) return '/__playlist/red.mp4';
@@ -882,6 +884,14 @@ const MOCK_HANDLERS: Record<string, (...args: any[]) => any> = {
   },
   today_download: (_: any, args: {id:string;request:boolean}) => {
     const w=window as any;
+    if(new URLSearchParams(location.search).has('todayCloudView')){
+      w.__CULL_VIEW_READY__??=['a']; w.__CULL_VIEW_REQUESTS__??=[];
+      if(w.__CULL_VIEW_READY__.includes(args.id))return 'ready';
+      if(args.request){w.__CULL_VIEW_REQUESTS__.push(args.id);return 'waiting'}
+      if(!w.__CULL_VIEW_REQUESTS__.includes(args.id))return 'waiting';
+      w.__CULL_VIEW_READY__.push(args.id);
+      return 'ready';
+    }
     if(!new URLSearchParams(location.search).has('todayCloud') || !['b','red'].includes(args.id) || w.__CULL_CLOUD_READY__) return 'ready';
     if(args.request){
       w.__CULL_CLOUD_REQUESTS__=(w.__CULL_CLOUD_REQUESTS__??0)+1;

@@ -2330,7 +2330,7 @@ export async function listInstalledPluginInfo(): Promise<InstalledPluginInfo[]> 
 }
 
 export type TodayItem = {
-    id: string; path: string; modified: number; video: boolean; cloud?: boolean; generated: boolean; codex_project: boolean;
+    id: string; path: string; modified: number; size_bytes?: number; video: boolean; cloud?: boolean; generated: boolean; codex_project: boolean;
     thread: string | null; title: string | null;
 };
 export const todayCopyFiles = (ids:string[]) => invoke<void>('today_copy_files',{ids});

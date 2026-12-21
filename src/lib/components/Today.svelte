@@ -8,6 +8,7 @@
         type TodayFeed,type TodayDraft,todayRelated,type RelatedChat } from '../api';
     import { resolvePicks,clipDuration,changeSet,dayKey,visible,parseAction,type MediaScope } from '../today';
     import type { TodayItem } from '../api';
+    import { cloudViewIds, downloadCloudView, type DownloadBatchResult } from '../today-download';
     import ReviewDatePicker from './ReviewDatePicker.svelte';
     import ActionMenu,{type ActionMenuItem} from './ActionMenu.svelte';
 
@@ -49,6 +50,12 @@
     let fromPicks=$state(false);
     let cloudJob=$state<{id:string;polling:boolean;message:string}>();
     let cloudGeneration=0;
+    let bulkDownload=$state<{state:DownloadBatchResult; stop:boolean}>();
+    const trackedCloud=new Set<string>();
+    let cloudWatch:ReturnType<typeof setTimeout>|undefined;
+    let previewLoad=0;
+    let cloudReadyRevision=0;
+    const cloudReadyAfter=new Map<string,number>();
     let sharePending=$state(false), shareIssue=$state(''), shareProgress=$state('');
     let request=0;
     let contextThread=$state<string|null>(), contextText=$state(''), regeneration=$state('');
@@ -122,6 +129,21 @@
     let micVersion=0;
     const key='cull.today.v1';
     const base=(s:string)=>s.split('/').pop();
+    function fileSize(bytes:number){
+        let size=bytes, unit=0;
+        const units=['B','KiB','MiB','GiB','TiB'];
+        while(size>=1024&&unit<units.length-1){size/=1024;unit++}
+        return new Intl.NumberFormat(undefined,{maximumFractionDigits:unit?1:0}).format(size)+' '+units[unit];
+    }
+    let pathFeedback=$state('');
+    async function copyPreviewPath(path:string){
+        try{
+            await navigator.clipboard.writeText(path);
+            if(current?.path===path)pathFeedback='Path copied';
+        }catch{
+            if(current?.path===path)pathFeedback='Couldn’t copy the path. Select it to copy manually.';
+        }
+    }
     const url=(s:string)=>convertFileSrc(s);
     const time=(ts:number)=>new Date(ts).toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit'});
     let items=$derived(visible(feed.items,day,search,scope,rangeEnd));
@@ -135,6 +157,7 @@
         return item?.video?[{id,name:base(item.path)??'Video'}]:[];
     }));
     let grid=$derived(items.slice(0,limit));
+    let offlineIds=$derived(cloudViewIds(items));
     let selectionSet=$derived(new Set(selection));
     let selectedItems=$derived(items.filter(item=>selectionSet.has(item.id)));
     let selectedIds=$derived(selectedItems.map(item=>item.id));
@@ -225,14 +248,15 @@
     async function scan(quick=false){
         if(scanning)return;
         const generation=openGeneration;
+        const downloadRevision=cloudReadyRevision;
         scanning=true;scanFailed=false;
         try{
             const next=await todayScan(quick);
             if(dialog.open && generation===openGeneration){
-                for(const item of next.items){
-                    if(index.get(item.id)?.cloud && !item.cloud)refreshPoster(item.id);
-                }
-                feed=next;
+                const nowLocal=next.items.filter(item=>index.get(item.id)?.cloud && !item.cloud).map(item=>item.id);
+                // A scan started before a completed download can carry an older cloud flag.
+                feed={...next,items:next.items.map(item=>(cloudReadyAfter.get(item.id)??0)>downloadRevision?{...item,cloud:false}:item)};
+                for(const id of nowLocal) refreshDownloaded(id);
                 reconnectPicks(next.items);
                 if(!quick)historyLoaded=true;
                 if(active&&!index.has(active)){active='';source='';related=[]}
@@ -286,7 +310,7 @@
         listeners=[];
     }
     function close(){
-        resetContext();collapsePreview();stopPlaylist();request++;openGeneration++;cloudGeneration++;cloudJob=undefined;clearInterval(timer);menu=undefined;resetMic();player?.pause(); source='';active='';draft=undefined;
+        resetContext();collapsePreview();stopPlaylist();request++;openGeneration++;cloudGeneration++;cloudJob=undefined;bulkDownload=undefined;trackedCloud.clear();cloudReadyAfter.clear();clearTimeout(cloudWatch);cloudWatch=undefined;clearInterval(timer);menu=undefined;resetMic();player?.pause(); source='';active='';draft=undefined;
     }
     onDestroy(close);
     async function mic(){
@@ -323,14 +347,14 @@
         const reason=String(error);
         if(/File changed|Source changed|no longer matches|Missing source/.test(reason))return 'changed';
         return reason.includes('File is in the cloud')?'cloud':
-            reason.includes('Not enough space')?'space':'other';
+            /Not enough (?:free )?space/i.test(reason)?'space':'other';
     }
     async function inspect(id:string,play=false,fromCollection=false){
         const item=index.get(id);
         if(!item){status='This file is no longer in the list. Refresh and try again.';return}
         const token=++request;
         resetContext();
-        chosenChat='';draftMessage='';
+        chosenChat='';draftMessage='';pathFeedback='';
         fromDeletion=fromCollection && (picksOpen?deletionPanel:fromDeletion);
         active=id;fromPicks=fromCollection;picksOpen=false;source='';related=[];previewPending=true;previewIssue=undefined;
         checkingChats=!item.generated;chatCheckFailed=false;
@@ -339,18 +363,55 @@
             .catch(()=>{if(token===request)chatCheckFailed=true})
             .finally(()=>{if(token===request)checkingChats=false});
         status='';
+        await loadInspectorPreview(id,token,play);
+    }
+    async function loadInspectorPreview(id:string,token=request,play=false){
+        const revision=++previewLoad;
+        previewPending=true;previewIssue=undefined;
+        const currentRequest=()=>dialog.open && token===request && revision===previewLoad && active===id;
         try{
             const path=await todayPreview(id,false);
-            if(!dialog.open||token!==request)return;
+            if(!currentRequest())return;
             if(failedPosters.has(id))refreshPoster(id);
-            source=url(path);status=item.video?'Muted review copy':'Review copy';
+            source=url(path);status=index.get(id)?.video?'Muted review copy':'Review copy';
             await tick();
-            if(play&&token===request)await player?.play();
+            if(play&&currentRequest())await player?.play();
         }catch(e){
-            if(token===request)previewIssue=issueFor(e);
+            if(currentRequest())previewIssue=issueFor(e);
         }finally{
-            if(token===request)previewPending=false;
+            if(currentRequest())previewPending=false;
         }
+    }
+    function refreshDownloaded(id:string){
+        trackedCloud.delete(id);
+        const item=index.get(id);
+        if(!item)return;
+        if(item.cloud){
+            cloudReadyAfter.set(id,++cloudReadyRevision);
+            feed={...feed,items:feed.items.map(row=>row.id===id?{...row,cloud:false}:row)};
+        }
+        refreshPoster(id);
+        if(active===id && showPreview){
+            if(expanded && document.activeElement?.closest('.stage-download'))stage?.focus({preventScroll:true});
+            void loadInspectorPreview(id);
+        }
+    }
+    function watchCloud(generation=openGeneration){
+        if(cloudWatch || !trackedCloud.size || !dialog.open)return;
+        cloudWatch=setTimeout(async()=>{
+            cloudWatch=undefined;
+            if(!dialog.open || generation!==openGeneration)return;
+            if(!cloudJob?.polling&&!bulkDownload&&!sharePending){
+                for(const id of [...trackedCloud]){
+                    if(!dialog.open||generation!==openGeneration)break;
+                    try{
+                        const state=await todayDownload(id,false);
+                        if(dialog.open && generation===openGeneration && state==='ready')refreshDownloaded(id);
+                    }catch{if(generation===openGeneration)trackedCloud.delete(id)}
+                }
+            }
+            if(dialog.open&&generation===openGeneration)watchCloud(generation);
+        },4000);
     }
     async function ensureLocal(id:string,start:boolean,current:()=>boolean,waiting:()=>void){
         const deadline=Date.now()+90_000;
@@ -358,7 +419,7 @@
         let state=await todayDownload(id,start);
         if(!current())return false;
         const requested=state==='waiting';
-        if(requested)waiting();
+        if(requested){trackedCloud.add(id);watchCloud();waiting()}
         while(state==='waiting' && Date.now()<deadline){
             await new Promise<void>(resolve=>setTimeout(resolve,1500));
             if(!current())return false;
@@ -366,15 +427,11 @@
             if(!current())return false;
         }
         if(state!=='ready')return false;
-        const item=index.get(id);
-        if(requested||item?.cloud){
-            if(item)item.cloud=false;
-            refreshPoster(id);
-        }
+        if(requested||index.get(id)?.cloud)refreshDownloaded(id);
         return true;
     }
     async function downloadFile(id:string, start=true) {
-        if(cloudJob?.polling)return;
+        if(cloudJob?.polling||bulkDownload||sharePending)return;
         const token=++cloudGeneration;
         cloudJob={id,polling:true,message:start?'Requesting download…':'Checking iCloud…'};
         const stillHere=()=>dialog.open && token===cloudGeneration;
@@ -385,8 +442,8 @@
             if(!stillHere())return;
             if(ready){
                 cloudJob=undefined;
-                if(active===id && showPreview)await inspect(id,false,fromPicks);
-                else status='The downloaded file is ready to preview.';
+                if(active!==id || !showPreview)status='The downloaded file is ready to preview.';
+                else if(previewIssue==='cloud')refreshDownloaded(id);
             }else{
                 cloudJob={id,polling:false,message:'Still waiting for iCloud. The download may continue in the background.'};
             }
@@ -395,6 +452,26 @@
             if(issueFor(e)==='changed'&&active===id){cloudJob=undefined;previewIssue='changed';return}
             cloudJob={id,polling:false,message:String(e)};
         }
+    }
+    async function downloadOfflineView(){
+        if(bulkDownload||cloudJob?.polling||busy||sharePending||scanning)return;
+        const ids=[...offlineIds];
+        if(!ids.length)return;
+        const generation=openGeneration;
+        const current=()=>dialog.open&&generation===openGeneration;
+        bulkDownload={state:{total:ids.length,ready:0,failed:0,stopped:false,waiting:false,reason:''},stop:false};
+        const result=await downloadCloudView(ids,{
+            ensure:id=>ensureLocal(id,true,current,()=>{}),
+            current,stop:()=>bulkDownload?.stop??true,
+            progress:state=>{if(bulkDownload&&current())bulkDownload.state=state},
+        });
+        if(!current())return;
+        bulkDownload=undefined;
+        status=`${result.ready} of ${result.total} ready.`
+            +(result.failed?` ${result.failed} couldn’t download.`:'')
+            +(result.waiting?' iCloud is still downloading one file. Remaining downloads weren’t started.':
+                result.stopped?' Queue stopped.':'')
+            +(result.reason?` ${result.reason}`:'');
     }
     const filters = [
         {key:'videos', label:'Videos', icon:'M2.5 4h8.5v8H2.5zM11 7l3-2v6l-3-2'},
@@ -677,6 +754,11 @@
     function previewKey(e:KeyboardEvent){
         if(!expanded || e.altKey || e.ctrlKey || e.metaKey)return;
         if(e.isComposing || e.target instanceof HTMLSelectElement)return;
+        if(!e.shiftKey && (e.code==='KeyD'||e.key.toLowerCase()==='d') && current && previewIssue!=='changed' && (current.cloud||previewIssue==='cloud')){
+            e.preventDefault();e.stopPropagation();
+            if(!e.repeat&&!busy)void downloadFile(active);
+            return;
+        }
         if(current && markKey(e,[active]))return;
         if(!e.shiftKey && (e.key===LOUPE_REGENERATE_KEY || e.code==='KeyR')){
             e.preventDefault();e.stopPropagation();
@@ -684,6 +766,7 @@
             return;
         }
         if(e.key===LOUPE_TOGGLE_KEY && !e.shiftKey){
+            if(e.target instanceof HTMLButtonElement)return;
             e.preventDefault();e.stopPropagation();
             if(!e.repeat && current && !busy && !sharePending)togglePick(active);
             return;
@@ -842,6 +925,17 @@
             <button type="button" class="quiet-action" onclick={clearSelection}>Clear</button>
         </div>
     {/if}
+    {#if !playlist && (offlineIds.length || bulkDownload)}
+        <div class="cloud-download-actions" role="group" aria-label="iCloud downloads for this view">
+            {#if bulkDownload}
+                <span role="status">{bulkDownload.state.ready} of {bulkDownload.state.total} ready{bulkDownload.state.failed?` · ${bulkDownload.state.failed} failed`:''}</span>
+                <button type="button" disabled={bulkDownload.stop} onclick={()=>{if(bulkDownload)bulkDownload.stop=true}}>{bulkDownload.stop?'Stopping after this file…':'Stop after this file'}</button>
+            {:else}
+                <button class="download-button" type="button" title="Download cloud-only files matching this date and filters"
+                    disabled={!!cloudJob?.polling||busy||sharePending||scanning} onclick={()=>void downloadOfflineView()}>Download all offline media ({offlineIds.length})</button>
+            {/if}
+        </div>
+    {/if}
     <div class="feed-status" role="status">
         {#if historyLoaded || feed.items.length}<strong>{items.length} files</strong>{/if}
         {#if scanning}<span>{historyLoaded?'Refreshing files…':feed.items.length?'Showing recent files · checking other dates…':'Scanning files… Check for a macOS Documents prompt.'}</span>
@@ -929,12 +1023,12 @@
                 onfullscreenchange={()=>{if(expanded && !document.fullscreenElement)finishPreview()}}>
             {#if source && current.video}
                 <video controls controlslist="nofullscreen" muted playsinline bind:this={player} src={source} aria-label="Review clip"></video>
+            {:else if source && expanded}
+                <img class="full-image" src={source} alt={base(current.path)}/>
             {:else if source}
-                <button class="image-preview"
-                    aria-label={expanded?'Exit full screen':'View full screen'}
-                    onclick={()=>expanded?collapsePreview():expandPreview()}>
+                <button class="image-preview" aria-label="View full screen" onclick={expandPreview}>
                     <img src={source} alt={base(current.path)}/>
-                    <span aria-hidden="true">{expanded?'×':'⤢'}</span>
+                    <span aria-hidden="true">⤢</span>
                 </button>
             {:else if previewPending}<p role="status">Preparing preview…</p>
             {:else if previewIssue==='changed'}
@@ -945,13 +1039,24 @@
                 <p class="cloud-note" role="status"><strong>In iCloud</strong><span>{job?.message||'Download this file to preview it on this Mac.'}</span></p>
             {:else if previewIssue==='space'}<p role="status">There isn’t enough disk space to make a preview. Free some space, then retry.</p>
             {:else if previewIssue}<p role="status">Couldn’t preview this file. You can try again or open it in Finder.</p>{/if}
-            {#if (current.video && source) || (expanded && !source)}
-                <button class="stage-toggle" aria-label={expanded?'Exit full screen':'View full screen'}
-                    onclick={()=>expanded?collapsePreview():expandPreview()}>{expanded?'×':'⤢'}</button>
+            {#if expanded && previewIssue!=='changed' && (current.cloud||previewIssue==='cloud')}
+                <div class="stage-download">
+                    <button class="download-button" type="button" aria-keyshortcuts="D" title="Download from iCloud (D)"
+                        disabled={!!cloudJob?.polling||!!bulkDownload||busy||sharePending} onclick={()=>void downloadFile(active)}>
+                        {cloudJob?.id===active&&cloudJob.polling?'Waiting for iCloud…':'Download from iCloud'} <kbd>D</kbd>
+                    </button>
+                    {#if source && cloudJob?.id===active}<span role="status">{cloudJob.message}</span>{/if}
+                </div>
+            {/if}
+            {#if !expanded && current.video && source}
+                <button class="stage-toggle" aria-label="View full screen" onclick={expandPreview}>⤢</button>
             {/if}
             {#if expanded}
-                <div class="stage-caption" aria-live="polite">
-                    <span>{position+1} / {sequence.length} · {base(current.path)}</span>
+                <div class="stage-caption">
+                    <div class="stage-identity" aria-live="polite">
+                        <span class="stage-position">{position+1} / {sequence.length}</span> <span class="stage-name" title={base(current.path)}>{base(current.path)}</span>
+                    </div>
+                    <div class="stage-actions" role="group" aria-label="Full-screen actions">
                     <button class="keep" aria-pressed={picks.includes(active)} aria-keyshortcuts="Space"
                         aria-label={'Keep in '+name} title={(picks.includes(active)?'Remove from ':'Add to ')+name+' (Space)'}
                         disabled={busy||sharePending} onclick={()=>togglePick(active)}>
@@ -977,7 +1082,11 @@
                             Regenerate ↗ <kbd>R</kbd>
                         </button>
                     {/if}
-                    {#if draftMessage}<span role="status">{draftMessage}</span>{/if}
+                    </div>
+                    <button class="stage-close" type="button" aria-label="Exit full screen" title="Exit full screen (Esc)" onclick={collapsePreview}>
+                        <svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M5 5l8 8m0-8-8 8"/></svg>
+                    </button>
+                    {#if draftMessage}<span class="stage-message" role="status">{draftMessage}</span>{/if}
                 </div>
             {/if}
             </div>
@@ -987,7 +1096,7 @@
                     <button class="download-button" disabled={scanning} onclick={()=>void refreshSelection()}>Refresh file</button>
                 {:else if previewIssue==='cloud'||current.cloud}
                     {@const job=cloudJob?.id===active?cloudJob:undefined}
-                    <button class="download-button" type="button" disabled={cloudJob?.polling||busy} onclick={()=>void downloadFile(active)}>{job?.polling?'Waiting for iCloud…':'Download'}</button>
+                    <button class="download-button" type="button" disabled={!!cloudJob?.polling||!!bulkDownload||busy||sharePending} onclick={()=>void downloadFile(active)}>{job?.polling?'Waiting for iCloud…':'Download'}</button>
                     {#if job?.message.startsWith('Still waiting')}<button type="button" onclick={()=>void downloadFile(active,false)}>Check status</button>{/if}
                 {:else if previewIssue}<button onclick={()=>void inspect(active,false,fromPicks)}>Retry preview</button>{/if}
                 <button onclick={()=>run(()=>revealItemInDir(current!.path))}>Reveal in Finder</button>
@@ -1047,7 +1156,21 @@
             {/if}
             <details>
                 <summary>File details</summary>
-                <p class="file-path" title={current.path}>{current.path.replace(/^\/Users\/[^/]+\//,'~/')}</p>
+                <div class="file-path-row">
+                    <p class="file-path" title={current.path}>{current.path}</p>
+                    <button type="button" class="icon copy-path" aria-label="Copy file path" title="Copy file path" onclick={()=>void copyPreviewPath(current!.path)}>
+                        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1"/><path d="M10.5 3.5v-1h-8v8h1"/></svg>
+                    </button>
+                </div>
+                {#if pathFeedback}<p class="path-feedback" role="status">{pathFeedback}</p>{/if}
+                <dl class="file-metadata">
+                    {#if current.size_bytes!==undefined}<dt>File size</dt><dd title={current.size_bytes.toLocaleString()+' bytes'}>{fileSize(current.size_bytes)}</dd>{/if}
+                    <dt>Format</dt><dd>{current.path.split('.').pop()?.toUpperCase()}</dd>
+                    <dt>Modified</dt><dd>{new Date(current.modified).toLocaleString()}</dd>
+                    <dt>Availability</dt><dd>{current.cloud?'In iCloud':'On this Mac'}</dd>
+                    {#if durations[active]}<dt>Duration</dt><dd>{durations[active]}</dd>{/if}
+                    {#if current.thread && current.title}<dt>Codex session</dt><dd>{current.title}</dd>{/if}
+                </dl>
             </details>
             {#each notes[active]??[] as note}
                 <p><button onclick={()=>{if(player)player.currentTime=note.at}}>{note.at.toFixed(1)} s</button> {note.text}</p>
@@ -1136,7 +1259,7 @@
                 {:else if missingPicks && historyLoaded}<p>{missingPicks} {missingPicks===1?'pick is':'picks are'} unavailable.</p>
                 {:else if draft}<p>{#if pickedVideos.length}{pickedVideos.length} {pickedVideos.length===1?'video':'videos'} · Audio kept when available{/if}{#if picks.length>pickedVideos.length}{pickedVideos.length?' · ':''}{picks.length-pickedVideos.length} {picks.length-pickedVideos.length===1?'image':'images'}{/if}</p>{/if}
                 {#if !draft}
-                    <button class="share" disabled={busy||cloudJob?.polling} onclick={()=>run(prepare)}>{sharePending?'Preparing…':'Prepare share'}</button>
+                    <button class="share" disabled={busy||!!cloudJob?.polling||!!bulkDownload} onclick={()=>run(prepare)}>{sharePending?'Preparing…':'Prepare share'}</button>
                 {:else}
                 <button class="share" disabled={busy} onclick={()=>run(async()=>{
                     const copy=draft!, set=name;
@@ -1193,6 +1316,11 @@
     .media-filters {display:flex;align-items:center;gap:2px;flex-shrink:0}
     .filter-icon {color:var(--text-secondary)}
     .filter-icon[aria-pressed=true],.download-button {color:var(--blue);background:color-mix(in srgb,var(--blue) 15%,var(--surface));border-radius:3px}
+    .cloud-download-actions {display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+    .stage-download {position:absolute;bottom:24px;left:50%;transform:translateX(-50%);z-index:2;display:grid;justify-items:center;gap:6px;max-width:90%;text-align:center}
+    .stage-download button {background:var(--surface);padding:10px 14px;border:1px solid var(--border)}
+    .stage-download span {background:var(--bg);padding:4px 8px}
+    .stage-download kbd {font:inherit;margin-left:6px}
     .cloud-note {display:grid;gap:3px;margin:12px 0 6px}
     .cloud-note strong {color:var(--text);font-weight:600}
     .play-picks,.playlist-back {color:var(--blue)}
@@ -1235,25 +1363,42 @@
     .inspector .chat+.chat {margin-left:10px}
     .match {font-size:13px}
     .inspector details:last-of-type {border-top:1px solid var(--border);padding-top:12px;font-size:12px}
-    .file-path {font-size:11px;user-select:text;line-height:1.6}
+    .file-path-row {display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:start;gap:8px;margin-top:8px}
+    .file-path {margin:3px 0;font-size:11px;user-select:text;line-height:1.6;overflow-wrap:anywhere}
+    .copy-path {width:28px;height:28px;color:var(--text-caption)}
+    .path-feedback {margin:4px 0}
+    .file-metadata {display:grid;grid-template-columns:max-content minmax(0,1fr);gap:4px 12px;margin:10px 0 0}
+    .file-metadata dt {color:var(--text-caption)}
+    .file-metadata dd {margin:0;overflow-wrap:anywhere}
     .image-preview {display:block;position:relative;width:100%;padding:0;cursor:zoom-in}
     .image-preview span,.poster .cloud-mark {position:absolute;top:6px;right:6px;background:var(--bg);color:var(--text);border-radius:var(--radius);padding:4px 6px;display:grid;place-items:center}
     /* A transformed or scrolling inspector can trap the fixed preview in WebKit. */
     .inspector.reviewing {overflow:visible}
     .media-stage {position:relative;outline:none}
-    .media-stage.expanded {position:fixed;inset:0;z-index:10;height:100%;width:100%;background:var(--bg);display:flex;flex-direction:column;align-items:center;justify-content:center}
-    .expanded .image-preview {height:100%;cursor:zoom-out;background:var(--bg)}
+    .media-stage.expanded {--stage-bar:48px;position:fixed;inset:0;z-index:10;height:100%;width:100%;box-sizing:border-box;padding-top:var(--stage-bar);background:var(--bg);display:flex;flex-direction:column;align-items:center;justify-content:center}
     .expanded img,.expanded video {height:100%;max-height:100%;object-fit:contain;min-height:0}
     .media-stage video::-webkit-media-controls-fullscreen-button {display:none}
     .stage-toggle {position:absolute;top:6px;right:6px;background:var(--bg);color:var(--text);padding:4px 6px}
-    .expanded .image-preview span,.expanded .stage-toggle {font-size:24px;right:16px;top:16px}
-    .stage-caption {position:absolute;left:16px;top:16px;max-width:calc(100% - 88px);display:flex;align-items:center;gap:12px;padding:2px 6px 2px 10px;border-radius:var(--radius);background:var(--bg);color:var(--text-caption);font-size:12px;white-space:nowrap}
-    .stage-caption span {overflow:hidden;text-overflow:ellipsis}
-    .stage-caption .keep {flex:none;min-width:108px}
-    .stage-caption .chat {flex:none}
-    .stage-caption select {max-width:22vw;min-width:0}
-    .stage-caption [role=status] {position:absolute;top:100%;left:0;background:var(--bg);padding:4px 10px;max-width:80vw}
+    .stage-caption {position:absolute;inset:0 0 auto;min-height:var(--stage-bar);box-sizing:border-box;display:grid;grid-template-columns:minmax(0,1fr) auto 34px;align-items:center;gap:8px 14px;padding:4px 16px 4px 76px;background:var(--bg);color:var(--text-caption);font-size:12px}
+    .stage-identity,.stage-actions {display:flex;align-items:center;gap:8px;min-width:0}
+    .stage-position {font-variant-numeric:tabular-nums;white-space:nowrap;flex:none}
+    .stage-name {white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;color:var(--text)}
+    .stage-actions button,.stage-actions select {height:30px;box-sizing:border-box;line-height:18px;margin:0;padding:5px 7px;white-space:nowrap}
+    .stage-actions select {max-width:22vw;min-width:0}
+    .stage-caption .stage-close {display:grid;place-items:center;justify-self:end;width:34px;height:34px;padding:0;background:transparent;color:var(--text-caption)}
+    .stage-caption .stage-close:hover {background:transparent;color:var(--text);transform:scale(1.12)}
+    .stage-caption .stage-close:focus-visible {outline:2px solid var(--blue);outline-offset:1px}
+    .stage-message {position:absolute;top:100%;right:16px;background:var(--bg);color:var(--text);padding:5px 8px;max-width:75vw;overflow-wrap:anywhere}
     .stage-caption kbd {font:inherit;font-size:11px;color:var(--text-caption);margin-left:4px}
+    @media (max-width:800px) {
+        .media-stage.expanded {--stage-bar:80px}
+        .stage-caption {grid-template-columns:minmax(0,1fr) 34px;gap:0 6px;padding-left:16px}
+        .stage-identity {grid-column:1;grid-row:1;padding-left:60px}
+        .stage-caption .stage-close {grid-column:2;grid-row:1}
+        .stage-actions {grid-column:1/-1;grid-row:2;gap:2px;overflow-x:auto}
+        .stage-actions kbd {display:none}
+    }
+    @media (prefers-reduced-motion:reduce) {.stage-caption .stage-close:hover {transform:none}}
     .inspector input {background:var(--bg)}
     .grid {display:grid;grid-template-columns:repeat(auto-fill,minmax(min(150px,100%),1fr));gap:16px 14px;padding:2px 3px 4px;-webkit-user-select:none;user-select:none}
     article {min-width:0;padding:4px;border-radius:6px}
@@ -1300,7 +1445,6 @@
     .mark[aria-pressed=true],.mark[aria-expanded=true] {color:var(--red);background:color-mix(in srgb,var(--red) 12%,var(--surface))}
     article .mark {vertical-align:middle;padding:6px;line-height:0}
     article .chat,article .keep {font-size:12px;padding-inline:4px;vertical-align:middle}
-    .stage-caption .mark {flex:none}
     .keep {font-size:12px;margin:2px 0}
     .keep[aria-pressed=true] {color:var(--purple);background:color-mix(in srgb,var(--purple) 12%,var(--surface))}
     .picks-toggle[aria-expanded=true] {color:var(--purple);background:color-mix(in srgb,var(--purple) 12%,var(--surface))}

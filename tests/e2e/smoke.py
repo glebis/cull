@@ -2713,6 +2713,98 @@ def test_review_shell(page: Page) -> None:
     wait_for_app(page, URL)
 
 
+
+def test_today_cloud_download_refreshes_sidebar_grid_and_fullscreen(page: Page) -> None:
+    for mode in ("sidebar", "full-screen button", "full-screen shortcut"):
+        wait_for_app(page, f"{URL}?todayCloudView=1")
+        page.get_by_role("button", name="Today Media review").click()
+        dialog = page.get_by_role("dialog", name="Today media review")
+        card = dialog.locator('button.card[data-item-id="b"]')
+        card.wait_for()
+        if mode == "sidebar":
+            card.click()
+            dialog.get_by_role("button", name="Download", exact=True).click()
+        else:
+            card.press("f")
+            stage = dialog.locator(".media-stage.expanded")
+            button = stage.get_by_role("button", name="Download from iCloud", exact=False)
+            expect(button).to_be_visible()
+            if mode == "full-screen button":
+                button.click()
+            else:
+                page.keyboard.press("d")
+            expect(stage.locator("img.full-image")).to_be_visible(timeout=8000)
+            stage.get_by_role("button", name="Exit full screen", exact=True).click()
+        expect(dialog.locator(".media-stage button.image-preview img")).to_be_visible(timeout=8000)
+        expect(card.locator(".poster img")).to_be_visible(timeout=8000)
+        assert page.evaluate("window.__CULL_VIEW_REQUESTS__") == ["b"]
+
+
+def test_today_cloud_bulk_uses_original_filtered_scope(page: Page) -> None:
+    wait_for_app(page, f"{URL}?todayCloudView=1")
+    page.get_by_role("button", name="Today Media review").click()
+    dialog = page.get_by_role("dialog", name="Today media review")
+    dialog.get_by_role("button", name="Codex images", exact=True).click()
+    dialog.get_by_role("button", name="Download all offline media (2)", exact=True).click()
+    page.wait_for_function("window.__CULL_VIEW_REQUESTS__?.length === 1")
+    dialog.get_by_role("button", name="Videos", exact=True).click()
+    expect(dialog.get_by_text("2 of 2 ready.", exact=True)).to_be_visible(timeout=12000)
+    assert sorted(page.evaluate("window.__CULL_VIEW_REQUESTS__")) == ["b", "f"]
+    expect(dialog.get_by_role("button", name="Download all offline media (1)", exact=True)).to_be_visible()
+
+
+
+def test_today_cloud_completion_does_not_replace_another_open_file(page: Page) -> None:
+    wait_for_app(page, f"{URL}?todayCloudView=1")
+    page.get_by_role("button", name="Today Media review").click()
+    dialog=page.get_by_role("dialog",name="Today media review")
+    dialog.locator('button.card[data-item-id="b"]').press("f")
+    stage=dialog.locator(".media-stage.expanded")
+    expect(stage.get_by_role("button", name="Download from iCloud", exact=False)).to_be_visible()
+    page.keyboard.press("d")
+    page.keyboard.press("d")
+    page.keyboard.press("ArrowLeft")
+    expect(stage.get_by_role("img",name="a.png")).to_be_visible()
+    page.wait_for_function("window.__CULL_VIEW_READY__?.includes('b')")
+    expect(stage.get_by_role("img",name="a.png")).to_be_visible()
+    assert page.evaluate("window.__CULL_VIEW_REQUESTS__") == ["b"]
+    page.keyboard.press("ArrowRight")
+    expect(stage.get_by_role("img",name="b.png")).to_be_visible()
+    stage.get_by_role("button",name="Exit full screen",exact=True).click()
+    expect(dialog.locator('button.card[data-item-id="b"] .poster img')).to_be_visible()
+
+
+def test_today_cloud_file_details_and_fullscreen_alignment(page: Page) -> None:
+    wait_for_app(page, f"{URL}?todayCloudView=1")
+    page.context.grant_permissions(["clipboard-read", "clipboard-write"], origin=URL)
+    page.get_by_role("button", name="Today Media review").click()
+    dialog=page.get_by_role("dialog",name="Today media review")
+    card=dialog.locator('button.card[data-item-id="a"]')
+    card.click()
+    details=dialog.get_by_role("region",name="File preview").locator("details").filter(has_text="File details")
+    details.get_by_text("File details",exact=True).click()
+    expect(details.get_by_text("2 KiB",exact=True)).to_be_visible()
+    expect(details.get_by_text("PNG",exact=True)).to_be_visible()
+    details.get_by_role("button",name="Copy file path").click()
+    expect(details.get_by_role("status")).to_have_text("Path copied")
+    assert page.evaluate("navigator.clipboard.readText()") == "/mock/a.png"
+    assert page.evaluate("window.__CULL_VIEW_REQUESTS__ || []") == []
+    card.press("f")
+    stage=dialog.locator(".media-stage.expanded")
+    close=stage.get_by_role("button",name="Exit full screen",exact=True)
+    expect(close).to_be_visible()
+    title=stage.locator(".stage-identity")
+    mid=lambda r: r["y"]+r["height"]/2
+    assert abs(mid(title.bounding_box())-mid(close.bounding_box())) < 2
+    assert close.evaluate("e=>getComputedStyle(e).backgroundColor") == "rgba(0, 0, 0, 0)"
+    close.hover()
+    assert close.evaluate("e=>getComputedStyle(e).backgroundColor") == "rgba(0, 0, 0, 0)"
+    assert close.evaluate("e=>getComputedStyle(e).transform") != "none"
+    page.screenshot(path=str(SHOTS/"today-fullscreen-aligned.png"))
+    close.click()
+    expect(card).to_be_focused()
+
+
 def main() -> int:
     SHOTS.mkdir(parents=True, exist_ok=True)
     with sync_playwright() as p:
@@ -2744,6 +2836,10 @@ def main() -> int:
         smoke.step("Today source filter, calendar and file menu", lambda: test_today_filters(page))
         smoke.step("Today inclusive calendar ranges", lambda: test_today_date_range(page))
         smoke.step("Today Finder-style mouse and keyboard selection", lambda: test_today_finder_selection(page))
+        smoke.step("Today iCloud view and full-screen download", lambda: test_today_cloud_download_refreshes_sidebar_grid_and_fullscreen(page))
+        smoke.step("Today iCloud filtered bulk download", lambda: test_today_cloud_bulk_uses_original_filtered_scope(page))
+        smoke.step("Today iCloud completion follows the requested file", lambda: test_today_cloud_completion_does_not_replace_another_open_file(page))
+        smoke.step("Today iCloud file details and aligned full screen", lambda: test_today_cloud_file_details_and_fullscreen_alignment(page))
         smoke.step("Today cloud preview recovery", lambda: test_today_cloud_recovery(page))
         smoke.step("Today Picks previews and share feedback", lambda: test_today_picks_previews_share_feedback(page))
         smoke.step("Today microphone", lambda: test_today_microphone(page))
