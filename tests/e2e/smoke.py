@@ -2202,7 +2202,21 @@ def test_today_retry_save(page: Page) -> None:
             localStorage.setItem(key, JSON.stringify(snapshot))
         }""")
         dialog.get_by_role("button", name="Move pick 2 up").click()
-        expect(panel.get_by_role("alert")).to_contain_text("Picks (3)")
+        inline = panel.get_by_role("textbox", name="New collection name")
+        inline_save = panel.get_by_role("button", name="Save Both", exact=True)
+        expect(inline).to_have_value("Picks (3)")
+        before_inline = page.evaluate(read)
+        button_y = inline_save.bounding_box()["y"]
+        for invalid in ("   ", "picks", " Picks (2) "):
+            inline.fill(invalid)
+            expect(inline_save).to_be_disabled()
+            inline.press("Enter")
+            assert page.evaluate(read) == before_inline
+            assert inline_save.bounding_box()["y"] == button_y
+        inline.fill("Вариант")
+        inline.press("Escape")
+        expect(inline).to_have_value("Picks (3)")
+        expect(dialog).to_be_visible()
         page.evaluate(request_quit)
         save_both = prompt.get_by_role("button", name="Save Both and Quit")
         expect(save_both).to_be_visible()
@@ -2251,6 +2265,26 @@ def test_today_retry_save(page: Page) -> None:
         saved = page.evaluate(f"JSON.parse({read})")
         assert saved["sets"]["Для печати"] == saved["sets"]["Picks (3)"][::-1]
         assert saved["sets"]["Extra"] == []
+
+        # Save directly from the list, without requesting quit.
+        page.evaluate("""() => {
+            const key = 'cull.today.v1'
+            const data = JSON.parse(localStorage.getItem(key))
+            data.sets.More = []
+            localStorage.setItem(key, JSON.stringify(data))
+        }""")
+        dialog.get_by_role("button", name="Move pick 2 up").click()
+        expect(inline).to_have_value("Для печати (2)")
+        inline.fill("  Для сайта  ")
+        inline.press("Enter")
+        expect(collection).to_have_value("Для сайта")
+        expect(prompt).not_to_be_visible()
+        expect(dialog).to_be_visible()
+        expect(panel.get_by_role("status")).to_contain_text("Для сайта")
+        after_inline = page.evaluate(f"JSON.parse({read})")
+        assert after_inline["sets"]["Для сайта"] == saved["sets"]["Для печати"][::-1]
+        assert after_inline["sets"]["Для печати"] == saved["sets"]["Для печати"]
+        assert after_inline["sets"]["More"] == []
     finally:
         page.close()
 

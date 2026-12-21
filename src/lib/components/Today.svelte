@@ -247,7 +247,16 @@
     });
     let copyDraft=$state<string>();
     const copyValue=$derived(copyDraft??bothName);
-    const copyError=$derived(bothName && conflict ? collectionNameError(copyValue,sets,JSON.parse(conflict).sets) : '');
+    function validateCopy(value:string){
+        return bothName && conflict ? collectionNameError(value,sets,JSON.parse(conflict).sets) : '';
+    }
+    const copyError=$derived(validateCopy(copyValue));
+    let inlineDraft=$state<string>();
+    const inlineValue=$derived(inlineDraft??bothName);
+    const inlineError=$derived(validateCopy(inlineValue));
+    function saveInline(){
+        if(bothName && !inlineError && !quitDialog.open)save(true,true,inlineValue);
+    }
     let savedCopy=$state('');
     let bothError=$state('');
     let recovery:Promise<void>;
@@ -271,7 +280,7 @@
             if(payload!==label || quitDialog.open || quitting)return;
             if(!unsaved){void finishQuit(true);return}
             quitError='';
-            copyDraft=undefined;
+            copyDraft=inlineDraft;
             checkConflict();
             quitDialog.showModal();
             if(conflict!==undefined)cancelQuit.focus();
@@ -345,6 +354,7 @@
                 throw new Error('Picks changed in another window');
             }
             localStorage.setItem(key,next);
+            inlineDraft=undefined;
             conflict=undefined;
             if(combined){
                 ({name,sets,history,notes,locale,pickPaths,marked}=combined);
@@ -391,6 +401,7 @@
     function selectSet(next:string){
         if(!next || Object.hasOwn(Object.prototype,next))return;
         if(!Object.hasOwn(sets,next)) sets[next]=[];
+        if(name!==next)inlineDraft=undefined;
         name=next; newName=''; undo=[]; draft=undefined; shareIssue=''; save();
     }
     function change(next:string[]){
@@ -1128,9 +1139,28 @@
     {#if unsaved}
         <div class="save-warning" class:conflicted={conflict!==undefined}>
             {#if conflict!==undefined}
-                <span role="alert">Another window saved changes. {bothName?`Save your version as “${bothName}”.`:'Replacing will overwrite them.'} {bothError}</span>
+                <span role="alert" id="inline-copy-feedback">{inlineError||bothError||(bothName?'Another window saved changes.':'Another window saved changes. Replacing will overwrite them.')}</span>
+                {#if bothName}
+                    <label class="copy-field">
+                        New collection name
+                        <input value={inlineValue} autocomplete="off" spellcheck="false"
+                            aria-invalid={!!inlineError} aria-describedby="inline-copy-feedback"
+                            oninput={e=>{inlineDraft=e.currentTarget.value;bothError=''}}
+                            onkeydown={e=>{
+                                if(e.isComposing)return;
+                                if(e.key==='Enter'){
+                                    e.preventDefault();
+                                    if(!e.repeat)saveInline();
+                                }else if(e.key==='Escape'){
+                                    e.preventDefault();
+                                    inlineDraft=undefined;bothError='';
+                                    e.currentTarget.blur();
+                                }
+                            }}/>
+                    </label>
+                {/if}
                 <div class="save-actions">
-                    {#if bothName}<button type="button" class="both" onclick={()=>save(true,true)}>Save Both</button>{/if}
+                    {#if bothName}<button type="button" class="both" disabled={!!inlineError} onclick={saveInline}>Save Both</button>{/if}
                     <button type="button" onclick={()=>save(true)}>Replace saved</button>
                 </div>
             {:else}
@@ -1825,6 +1855,9 @@
     .save-success {flex:none;padding:8px;color:var(--text)}
     .save-warning {display:flex;flex:none;align-items:center;gap:8px;padding:8px;color:var(--orange);border:1px solid currentColor;border-radius:4px}
     .save-warning.conflicted {flex-wrap:wrap;overflow-wrap:anywhere}
+    .save-warning .copy-field {flex:1 1 206px;color:var(--text)}
+    .save-warning .copy-field input {color:var(--text)}
+    .picks-panel #inline-copy-feedback {flex-basis:100%;min-height:2lh}
     .save-actions {display:flex;gap:6px;flex-wrap:wrap}
     .save-actions button:not(.both) {background:transparent;color:var(--text);border:1px solid var(--border)}
     .save-actions button:not(.both):hover:not(:disabled) {background:var(--surface)}
