@@ -2,6 +2,7 @@
     import { clampFocusIndex, loupeStep, LOUPE_REGENERATE_KEY, LOUPE_TOGGLE_KEY } from '../keys-utils';
     import { onDestroy, onMount, tick } from 'svelte';
     import { convertFileSrc, invoke } from '@tauri-apps/api/core';
+    import { copyName, keepBoth } from '../picks-conflict';
     import { recoverPicks } from '../picks-recovery';
     import { getCurrentWindow } from '@tauri-apps/api/window';
     import { listen, type UnlistenFn } from '@tauri-apps/api/event';
@@ -236,6 +237,16 @@
     });
     let loaded:string|null=null;
     let conflict=$state<string|null|undefined>();
+    let bothName=$derived.by(()=>{
+        if(!conflict)return '';
+        try{
+            const saved=JSON.parse(conflict).sets;
+            if(!Array.isArray(saved[name]) || JSON.stringify(saved[name])===JSON.stringify(picks))return '';
+            return copyName(name,saved,sets);
+        }catch{return ''}
+    });
+    let savedCopy=$state('');
+    let bothError=$state('');
     let recovery:Promise<void>;
     function checkConflict(){
         try{
@@ -279,11 +290,11 @@
             }
         }
     }
-    async function retryAndQuit(){
+    async function retryAndQuit(both=false){
         const previous=conflict===undefined?loaded:conflict;
-        save(true);
+        save(true,both);
         if(unsaved){
-            if(conflict!==undefined){quitError='';return}
+            if(conflict!==undefined){quitError=bothError;return}
             quitError=`Retry ${retryFailures} failed. Your changes are still unsaved.`;
             return;
         }
@@ -305,7 +316,8 @@
         quitting=false;
         await finishQuit(true);
     }
-    function save(retry=false){
+    function save(retry=false,both=false){
+        bothError='';savedCopy='';
         const wasUnsaved=unsaved;
         const paths:Record<string,string>={};
         for(const id of [...Object.values(sets).flat(),...Object.keys(notes),...undo.flatMap(entry=>entry.kind==='picks'?entry.ids:[])]){
@@ -315,13 +327,25 @@
         pickPaths=paths;
         try{
             const current=localStorage.getItem(key);
-            const next=JSON.stringify({name,sets,history,notes,locale,pickPaths,marked});
+            const local={name,sets,history,notes,locale,pickPaths,marked};
+            if(both && (!current || current!==conflict || !bothName)){
+                conflict=current;
+                bothError='The saved version changed. Review it and try again.';
+                throw new Error('Stale conflict');
+            }
+            const combined=both?keepBoth(JSON.parse(loaded??'null'),JSON.parse(current!),local):undefined;
+            const next=JSON.stringify(combined??local);
             if(current!==loaded && current!==next && !(retry && conflict===current)){
                 conflict=current;
                 throw new Error('Picks changed in another window');
             }
-            conflict=undefined;
             localStorage.setItem(key,next);
+            conflict=undefined;
+            if(combined){
+                ({name,sets,history,notes,locale,pickPaths,marked}=combined);
+                savedCopy=name;
+                undo=[];draft=undefined;shareIssue='';status='';
+            }
             loaded=next;
             recovered=unsaved;
             unsaved=false;
@@ -329,6 +353,7 @@
         }catch{
             recovered=false;
             unsaved=true;
+            if(retry && conflict!==undefined && !bothError)bothError='Could not save. Your changes are still here.';
             retryFailures=retry?retryFailures+1:0;
         }
         if(unsaved || wasUnsaved){
@@ -1096,17 +1121,20 @@
 <svelte:window onkeydowncapture={previewKey} onkeydown={shortcut} onkeyup={e=>{if(e.code==='Space'&&holding){holding=false;if(recording)void mic();else resetMic()}}} />
 {#snippet saveFeedback()}
     {#if unsaved}
-        <div class="save-warning">
+        <div class="save-warning" class:conflicted={conflict!==undefined}>
             {#if conflict!==undefined}
-                <span role="alert">Another window saved changes. Replacing will overwrite them.</span>
-                <button type="button" onclick={()=>save(true)}>Replace saved</button>
+                <span role="alert">Another window saved changes. {bothName?`Save your version as “${bothName}”.`:'Replacing will overwrite them.'} {bothError}</span>
+                <div class="save-actions">
+                    {#if bothName}<button type="button" class="both" onclick={()=>save(true,true)}>Save Both</button>{/if}
+                    <button type="button" onclick={()=>save(true)}>Replace saved</button>
+                </div>
             {:else}
             <span role="alert">{retryFailures ? `Retry ${retryFailures} failed. Changes not saved.` : 'Changes not saved.'} Quitting will lose them.</span>
             <button type="button" onclick={()=>save(true)}>Retry save</button>
             {/if}
         </div>
     {:else if recovered}
-        <div class="save-success" role="status">Changes saved</div>
+        <div class="save-success" role="status">{savedCopy?`Saved both. Now viewing “${savedCopy}”.`:'Changes saved'}</div>
     {/if}
 {/snippet}
 <dialog bind:this={dialog} data-today aria-label="Today media review" onclose={close}>
@@ -1574,11 +1602,12 @@
     oncancel={e=>{e.preventDefault();void finishQuit(false)}}>
     <h2 id="quit-title">Save changes before quitting Cull?</h2>
     <p id="quit-description">Your changes to {name} haven’t been saved. If you quit without saving, you’ll lose them.</p>
-    {#if conflict!==undefined}<p class="quit-error" role="alert">Another window saved changes. Replacing will overwrite that version.</p>{/if}
+    {#if conflict!==undefined}<p class="quit-error" role="alert">Another window saved changes. {bothName?`Keep “${name}” and save this window’s version as “${bothName}”.`:'Replacing will overwrite that version.'}</p>{/if}
     {#if quitError}<p class="quit-error" role="alert">{quitError}</p>{/if}
     <div class="quit-actions">
-        <button disabled={quitting} class="retry-quit" class:replace={conflict!==undefined} onclick={retryAndQuit}>{conflict!==undefined?'Replace Saved Version and Quit':'Retry Save and Quit'}</button>
-        <button bind:this={cancelQuit} disabled={quitting} onclick={()=>finishQuit(false)}>Cancel</button>
+        {#if bothName}<button disabled={quitting} class="retry-quit both" onclick={()=>retryAndQuit(true)}>Save Both and Quit</button>{/if}
+        <button disabled={quitting} class="retry-quit" class:replace={conflict!==undefined} onclick={()=>retryAndQuit()}>{conflict!==undefined?'Replace Saved Version and Quit':'Retry Save and Quit'}</button>
+        <button class="cancel-quit" bind:this={cancelQuit} disabled={quitting} onclick={()=>finishQuit(false)}>Cancel</button>
         <button disabled={quitting} class="discard" onclick={()=>finishQuit(true)}>Quit Without Saving</button>
     </div>
 </dialog>
@@ -1767,6 +1796,12 @@
     .related-link:focus-visible {outline-offset:-2px}
     .save-success {flex:none;padding:8px;color:var(--text)}
     .save-warning {display:flex;flex:none;align-items:center;gap:8px;padding:8px;color:var(--orange);border:1px solid currentColor;border-radius:4px}
+    .save-warning.conflicted {flex-wrap:wrap;overflow-wrap:anywhere}
+    .save-actions {display:flex;gap:6px;flex-wrap:wrap}
+    .save-actions button:not(.both) {background:transparent;color:var(--text);border:1px solid var(--border)}
+    .save-actions button:not(.both):hover:not(:disabled) {background:var(--surface)}
+    .save-actions .both,.save-actions .both:hover:not(:disabled) {background:var(--blue)}
+    .save-success,.quit-picks p {overflow-wrap:anywhere}
     .save-warning button:hover:not(:disabled) {background:var(--orange);filter:brightness(1.12)}
     .save-warning button {flex:none;background:var(--orange);color:var(--bg)}
     .picks-panel {display:flex;flex-direction:column;min-height:0;gap:12px}

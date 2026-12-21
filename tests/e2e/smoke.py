@@ -2193,6 +2193,30 @@ def test_today_retry_save(page: Page) -> None:
         dialog.get_by_role("button", name="Picks 2").click()
         expect(panel.get_by_text("1. b.png", exact=True)).to_be_visible()
         assert page.evaluate(read) == newer
+
+        # A concurrent save must not overwrite an existing numbered collection.
+        page.evaluate("""() => {
+            const key = 'cull.today.v1'
+            const snapshot = JSON.parse(localStorage.getItem(key))
+            snapshot.sets['Picks (2)'] = snapshot.sets.Picks.slice(0, 1)
+            localStorage.setItem(key, JSON.stringify(snapshot))
+        }""")
+        dialog.get_by_role("button", name="Move pick 2 up").click()
+        expect(panel.get_by_role("alert")).to_contain_text("Picks (3)")
+        page.evaluate(request_quit)
+        expect(prompt.get_by_role("button", name="Save Both and Quit")).to_be_visible()
+        expect(prompt.get_by_role("button", name="Cancel")).to_be_focused()
+        page.keyboard.press("Escape")
+        panel.get_by_role("button", name="Save Both", exact=True).click()
+        collection = panel.get_by_role("combobox", name="Active collection")
+        expect(collection).to_have_value("Picks (3)")
+        expect(panel.get_by_text("1. a.png", exact=True)).to_be_visible()
+        collection.select_option("Picks")
+        expect(panel.get_by_text("1. b.png", exact=True)).to_be_visible()
+        collection.select_option("Picks (2)")
+        expect(panel.locator(".pick-open")).to_have_count(1)
+        collection.select_option("Picks (3)")
+        expect(panel.get_by_text("2. b.png", exact=True)).to_be_visible()
     finally:
         page.close()
 
