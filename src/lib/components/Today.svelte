@@ -2,7 +2,7 @@
     import { clampFocusIndex, loupeStep, LOUPE_REGENERATE_KEY, LOUPE_TOGGLE_KEY } from '../keys-utils';
     import { onDestroy, onMount, tick } from 'svelte';
     import { convertFileSrc, invoke } from '@tauri-apps/api/core';
-    import { copyName, keepBoth } from '../picks-conflict';
+    import { collectionNameError, copyName, keepBoth } from '../picks-conflict';
     import { recoverPicks } from '../picks-recovery';
     import { getCurrentWindow } from '@tauri-apps/api/window';
     import { listen, type UnlistenFn } from '@tauri-apps/api/event';
@@ -245,6 +245,9 @@
             return copyName(name,saved,sets);
         }catch{return ''}
     });
+    let copyDraft=$state<string>();
+    const copyValue=$derived(copyDraft??bothName);
+    const copyError=$derived(bothName && conflict ? collectionNameError(copyValue,sets,JSON.parse(conflict).sets) : '');
     let savedCopy=$state('');
     let bothError=$state('');
     let recovery:Promise<void>;
@@ -268,6 +271,7 @@
             if(payload!==label || quitDialog.open || quitting)return;
             if(!unsaved){void finishQuit(true);return}
             quitError='';
+            copyDraft=undefined;
             checkConflict();
             quitDialog.showModal();
             if(conflict!==undefined)cancelQuit.focus();
@@ -291,8 +295,9 @@
         }
     }
     async function retryAndQuit(both=false){
+        if(quitting || (both && copyError))return;
         const previous=conflict===undefined?loaded:conflict;
-        save(true,both);
+        save(true,both,both?copyValue:undefined);
         if(unsaved){
             if(conflict!==undefined){quitError=bothError;return}
             quitError=`Retry ${retryFailures} failed. Your changes are still unsaved.`;
@@ -316,7 +321,7 @@
         quitting=false;
         await finishQuit(true);
     }
-    function save(retry=false,both=false){
+    function save(retry=false,both=false,requested?:string){
         bothError='';savedCopy='';
         const wasUnsaved=unsaved;
         const paths:Record<string,string>={};
@@ -333,7 +338,7 @@
                 bothError='The saved version changed. Review it and try again.';
                 throw new Error('Stale conflict');
             }
-            const combined=both?keepBoth(JSON.parse(loaded??'null'),JSON.parse(current!),local):undefined;
+            const combined=both?keepBoth(JSON.parse(loaded??'null'),JSON.parse(current!),local,requested):undefined;
             const next=JSON.stringify(combined??local);
             if(current!==loaded && current!==next && !(retry && conflict===current)){
                 conflict=current;
@@ -1602,10 +1607,28 @@
     oncancel={e=>{e.preventDefault();void finishQuit(false)}}>
     <h2 id="quit-title">Save changes before quitting Cull?</h2>
     <p id="quit-description">Your changes to {name} haven’t been saved. If you quit without saving, you’ll lose them.</p>
-    {#if conflict!==undefined}<p class="quit-error" role="alert">Another window saved changes. {bothName?`Keep “${name}” and save this window’s version as “${bothName}”.`:'Replacing will overwrite that version.'}</p>{/if}
-    {#if quitError}<p class="quit-error" role="alert">{quitError}</p>{/if}
+    {#if conflict!==undefined}<p class="quit-error" role="alert">Another window saved changes. {bothName?'':'Replacing will overwrite that version.'}</p>{/if}
+    {#if bothName}
+        <label class="copy-field">
+            New collection name
+            <input value={copyValue} disabled={quitting} autocomplete="off" spellcheck="false"
+                aria-invalid={!!copyError} aria-describedby="copy-feedback"
+                oninput={e=>{copyDraft=e.currentTarget.value;quitError=''}}
+                onkeydown={e=>{
+                    if(e.key==='Enter' && !e.isComposing){
+                        e.preventDefault();
+                        if(!e.repeat && !copyError)void retryAndQuit(true);
+                    }
+                }}/>
+        </label>
+        <p id="copy-feedback" role="status" class:quit-error={!!(copyError||quitError)}>
+            {copyError||quitError||`Save Both keeps “${name}” and adds your new collection.`}
+        </p>
+    {:else if quitError}
+        <p class="quit-error" role="alert">{quitError}</p>
+    {/if}
     <div class="quit-actions">
-        {#if bothName}<button disabled={quitting} class="retry-quit both" onclick={()=>retryAndQuit(true)}>Save Both and Quit</button>{/if}
+        {#if bothName}<button disabled={quitting || !!copyError} class="retry-quit both" onclick={()=>retryAndQuit(true)}>Save Both and Quit</button>{/if}
         <button disabled={quitting} class="retry-quit" class:replace={conflict!==undefined} onclick={()=>retryAndQuit()}>{conflict!==undefined?'Replace Saved Version and Quit':'Retry Save and Quit'}</button>
         <button class="cancel-quit" bind:this={cancelQuit} disabled={quitting} onclick={()=>finishQuit(false)}>Cancel</button>
         <button disabled={quitting} class="discard" onclick={()=>finishQuit(true)}>Quit Without Saving</button>
@@ -1617,6 +1640,11 @@
     .quit-picks::backdrop {background:#0007}
     .quit-picks h2 {font-size:16px;margin:0}
     .quit-picks p {margin:0;line-height:1.5}
+    #copy-feedback {min-height:3em;margin-top:-5px;color:var(--text-secondary)}
+    #copy-feedback.quit-error {color:var(--orange)}
+    .copy-field {display:grid;gap:6px;min-width:0}
+    .copy-field input {box-sizing:border-box;width:100%;min-height:34px;background:var(--bg);border-radius:6px}
+    .copy-field input[aria-invalid=true] {border-color:var(--orange)}
     .quit-actions {display:grid;gap:8px;margin-top:4px}
     .quit-actions button {background:var(--bg);border-radius:7px;min-height:34px}
     .quit-actions .retry-quit {background:var(--blue);color:var(--bg);font-weight:600}

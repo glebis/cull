@@ -2204,7 +2204,23 @@ def test_today_retry_save(page: Page) -> None:
         dialog.get_by_role("button", name="Move pick 2 up").click()
         expect(panel.get_by_role("alert")).to_contain_text("Picks (3)")
         page.evaluate(request_quit)
-        expect(prompt.get_by_role("button", name="Save Both and Quit")).to_be_visible()
+        save_both = prompt.get_by_role("button", name="Save Both and Quit")
+        expect(save_both).to_be_visible()
+        field = prompt.get_by_role("textbox", name="New collection name")
+        expect(field).to_have_value("Picks (3)")
+        expect(prompt.get_by_role("button", name="Cancel")).to_be_focused()
+        initial_y = save_both.bounding_box()["y"]
+        for invalid in ("   ", "pIcKs", " Picks (2) "):
+            field.fill(invalid)
+            expect(save_both).to_be_disabled()
+            assert save_both.bounding_box()["y"] == initial_y
+            field.press("Enter")
+            expect(prompt).to_be_visible()
+        field.fill("Для печати")
+        expect(save_both).to_be_enabled()
+        page.keyboard.press("Escape")
+        page.evaluate(request_quit)
+        expect(field).to_have_value("Picks (3)")
         expect(prompt.get_by_role("button", name="Cancel")).to_be_focused()
         page.keyboard.press("Escape")
         panel.get_by_role("button", name="Save Both", exact=True).click()
@@ -2217,6 +2233,24 @@ def test_today_retry_save(page: Page) -> None:
         expect(panel.locator(".pick-open")).to_have_count(1)
         collection.select_option("Picks (3)")
         expect(panel.get_by_text("2. b.png", exact=True)).to_be_visible()
+
+        # Submitting a custom name saves the current order without replacing the other one.
+        page.evaluate("""() => {
+            const key = 'cull.today.v1'
+            const data = JSON.parse(localStorage.getItem(key))
+            data.sets.Extra = []
+            localStorage.setItem(key, JSON.stringify(data))
+        }""")
+        dialog.get_by_role("button", name="Move pick 2 up").click()
+        expect(panel.get_by_role("alert")).to_contain_text("Another window")
+        page.evaluate(request_quit)
+        field.fill("  Для печати  ")
+        field.press("Enter")
+        expect(prompt).not_to_be_visible()
+        expect(collection).to_have_value("Для печати")
+        saved = page.evaluate(f"JSON.parse({read})")
+        assert saved["sets"]["Для печати"] == saved["sets"]["Picks (3)"][::-1]
+        assert saved["sets"]["Extra"] == []
     finally:
         page.close()
 
