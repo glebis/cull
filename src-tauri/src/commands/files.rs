@@ -1436,6 +1436,10 @@ fn list_applications_for_path(_path: &Path) -> Result<Vec<OpenWithApplication>, 
     Err("Open With application discovery is currently available on macOS only".to_string())
 }
 
+#[cfg(any(target_os = "macos", test))]
+#[path = "share_preview.rs"]
+mod share_preview;
+
 #[cfg(target_os = "macos")]
 pub(super) fn share_paths(
     app: AppHandle,
@@ -1466,7 +1470,7 @@ fn show_share_picker_on_main(
 ) -> Result<(), String> {
     use objc2::AllocAnyThread;
     use objc2_app_kit::{NSSharingServicePicker, NSView};
-    use objc2_foundation::{NSArray, NSRectEdge, NSURL};
+    use objc2_foundation::NSRectEdge;
     use tauri::Manager;
 
     let _mtm = objc2::MainThreadMarker::new()
@@ -1480,21 +1484,10 @@ fn show_share_picker_on_main(
     let view = unsafe { (ns_view as *mut NSView).as_ref() }
         .ok_or_else(|| "Native view is unavailable".to_string())?;
 
-    let urls = paths
-        .iter()
-        .map(|path| {
-            NSURL::from_file_path(path)
-                .ok_or_else(|| format!("Could not create file URL for {}", path.display()))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    let url_refs = urls.iter().map(|url| url.as_ref()).collect::<Vec<&NSURL>>();
-    let items = NSArray::from_slice(&url_refs);
-    let picker = unsafe {
-        NSSharingServicePicker::initWithItems(
-            NSSharingServicePicker::alloc(),
-            items.cast_unchecked(),
-        )
-    };
+    let items = share_preview::items(paths)?;
+    // SAFETY: the array contains file URLs and at most one AppKit preview of a file URL.
+    let picker =
+        unsafe { NSSharingServicePicker::initWithItems(NSSharingServicePicker::alloc(), &items) };
 
     picker.showRelativeToRect_ofView_preferredEdge(view.bounds(), view, NSRectEdge::NSMinYEdge);
     Ok(())
