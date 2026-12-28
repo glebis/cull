@@ -804,6 +804,8 @@
     async function moveGridFocus(id:string){
         cardFocus=id;
         await tick();
+        // A later click or shortcut into the dock wins over queued grid navigation.
+        if(!dialog.open || dialog.querySelector('.dock :focus'))return;
         const card=gridElement?.querySelector<HTMLButtonElement>('[data-item-id="'+CSS.escape(id)+'"]');
         card?.focus({preventScroll:true});
         card?.scrollIntoView({block:'nearest',inline:'nearest'});
@@ -831,7 +833,7 @@
             if(e.repeat)return;
             if(active!==item.id||!showPreview||!source)void inspect(item.id);
             await tick();
-            if(item.id===active&&showPreview)expandPreview();
+            if(item.id===active&&showPreview&&!dialog.querySelector('.dock :focus'))expandPreview();
             return;
         }
         const lengths=gridElement?getComputedStyle(gridElement).gridTemplateColumns.split(' ').length:1;
@@ -1085,7 +1087,7 @@
                 if(expanded)stage?.focus({preventScroll:true});
                 else if(e.target instanceof HTMLElement){
                     const card=e.target.closest('article')?.querySelector<HTMLButtonElement>('.card');
-                    if(card)void tick().then(()=>{card.focus({preventScroll:true});card.scrollIntoView({block:'nearest'})});
+                    if(card?.dataset.itemId)void moveGridFocus(card.dataset.itemId);
                 }
             }
             return;
@@ -1131,8 +1133,8 @@
         if(quitDialog?.open)return;
         if(dialog?.open&&!expanded&&!menu&&!e.isComposing&&!e.altKey){
             const edit=e.target instanceof HTMLElement&&(e.target.isContentEditable||e.target.matches('input,textarea,select'));
-            if(!e.shiftKey&&(e.metaKey||e.ctrlKey)&&(e.code==='KeyF'||e.key.toLowerCase()==='f')){e.preventDefault();e.stopPropagation();focusDock('.media-search');return}
-            if(!edit&&!e.metaKey&&!e.ctrlKey&&(e.key==='/'||(!e.shiftKey&&e.code==='Slash'))){e.preventDefault();e.stopPropagation();focusDock('.command');return}
+            if(!e.shiftKey&&(e.metaKey||e.ctrlKey)&&(e.code==='KeyF'||e.key.toLowerCase()==='f')){e.preventDefault();e.stopPropagation();dialog.querySelector<HTMLInputElement>('.media-search')?.focus({preventScroll:true});return}
+            if(!edit&&!e.metaKey&&!e.ctrlKey&&(e.key==='/'||(!e.shiftKey&&e.code==='Slash'))){e.preventDefault();e.stopPropagation();dialog.querySelector<HTMLInputElement>('.command')?.focus({preventScroll:true});return}
         }
         if(e.key==='Escape'&&sourcesDisclosure?.open&&sourcesDisclosure.contains(document.activeElement)){
             e.preventDefault();sourcesDisclosure.open=false;sourcesDisclosure.querySelector('summary')?.focus();return;
@@ -1291,7 +1293,7 @@
     {/if}
     {#if !picksOpen}{@render saveFeedback()}{/if}
     <div class="feed-status" role="status">
-        {#if historyLoaded || feed.items.length}<strong>{items.length} files</strong>{/if}
+        {#if historyLoaded || feed.items.length}<strong>{items.length} {items.length===1?'file':'files'}</strong>{/if}
         {#if scanning}<span>{historyLoaded?'Refreshing files…':feed.items.length?'Showing recent files · checking other dates…':'Scanning files… Check for a macOS Documents prompt.'}</span>
         {:else if feed.projects_unavailable}<span>Can’t read Documents/Codex. Check Documents access in System Settings → Privacy &amp; Security → Files and Folders.</span>
         {:else if scanFailed}<span>Couldn’t scan all sources. Try Refresh.</span>

@@ -2086,8 +2086,24 @@ def test_today_command_safety(page: Page) -> None:
     page.get_by_role("button", name="Today Media review").click()
     dialog = page.get_by_role("dialog", name="Today media review")
     expect(dialog.locator(".card").first).to_have_attribute("data-item-id", "a")
-    page.keyboard.press("/")
+    generated = dialog.get_by_role("button", name="Codex-generated only", exact=True)
+    generated.click()
+    expect(dialog.get_by_text("1 file", exact=True)).to_be_visible()
+    generated.click()
+    expect(dialog.get_by_text("6 files", exact=True)).to_be_visible()
+    # Transfer focus while arrow navigation still has a post-render focus queued.
+    dialog.locator(".card").first.evaluate("""card => {
+        card.focus();
+        card.dispatchEvent(new KeyboardEvent('keydown', {key:'ArrowRight', bubbles:true}));
+        card.closest('dialog').querySelector('.command').focus();
+    }""")
     field = dialog.get_by_label("Media command")
+    expect(field).to_be_focused()
+    page.keyboard.type("Keep 1 and 2")
+    expect(field).to_have_value("Keep 1 and 2")
+    field.press("Escape")
+    dialog.locator(".card").first.focus()
+    page.keyboard.press("/")
     expect(field).to_be_focused()
     field.fill("Mark 1")
     dialog.get_by_role("button", name="Videos", exact=True).click()
