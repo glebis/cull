@@ -2031,10 +2031,14 @@ def test_today_adaptive_corner_marks(page: Page) -> None:
     card = dialog.locator('[data-item-id="b"]')
     expect(card).to_have_attribute("aria-describedby", "cloud-b")
     expect(card.locator("#cloud-b")).to_have_attribute("aria-label", "Original in iCloud")
-    for selector in (".number", ".cloud-mark"):
-        styles = card.locator(selector).evaluate("el => [getComputedStyle(el).backgroundColor, getComputedStyle(el).mixBlendMode]")
-        assert styles == ["rgba(0, 0, 0, 0)", "difference"], (selector, styles)
-    # Use solid, synthetic thumbnails to verify the rendered foreground actually flips.
+    number = card.locator(".number")
+    expect(number).to_have_css("mix-blend-mode", "normal")
+    expect(number).to_have_css("text-shadow", "none")
+    expect(number).to_have_css("filter", "none")
+    expect(card.locator(".cloud-mark")).to_have_css("mix-blend-mode", "difference")
+    # Number pixels must stay identical over light and dark photos. The cloud
+    # glyph still adapts to the underlying image.
+    samples = []
     poster = card.locator(".poster")
     for bg in (24, 231):
         poster.evaluate("""(el, bg) => {
@@ -2042,21 +2046,27 @@ def test_today_adaptive_corner_marks(page: Page) -> None:
             el.querySelector('img').hidden = false;
             for (const node of el.querySelectorAll('img, .preview-message')) node.style.visibility = 'hidden';
         }""", bg)
+        page.evaluate("document.fonts.ready")
         sample = base64.b64encode(poster.screenshot(scale="css")).decode()
-        corners = page.evaluate("""async data => {
+        corners, digits = page.evaluate("""async data => {
             const img = new Image();
             img.src = 'data:image/png;base64,' + data;
             await img.decode();
             const canvas = document.createElement('canvas');
             canvas.width = img.width; canvas.height = img.height;
             const ctx = canvas.getContext('2d'); ctx.drawImage(img, 0, 0);
-            return [5, img.width - 26].map(x => {
+            const corners = [5, img.width - 26].map(x => {
                 const px = ctx.getImageData(x, 6, 21, 17).data;
                 const reds = Array.from(px).filter((_, i) => (i % 4) === 0);
                 return {min: Math.min(...reds), max: Math.max(...reds)};
             });
+            // Exclude the rounded corners, where the underlying photo is visible.
+            return [corners, Array.from(ctx.getImageData(11, 10, 12, 14).data)];
         }""", sample)
-        assert all(corner["max"] > 160 if bg < 100 else corner["min"] < 100 for corner in corners), (bg, corners)
+        samples.append(digits)
+        assert corners[0]["max"] > 160 and corners[0]["min"] < 100, corners
+        assert (corners[1]["max"] > 160 if bg < 100 else corners[1]["min"] < 100), corners
+    assert samples[0] == samples[1], "Thumbnail numbers must not invert with the image"
     poster.evaluate("""el => el.style.background =
         'linear-gradient(to right,#181818 calc(100% - 15.5px),#e7e7e7 calc(100% - 15.5px))'""")
     mixed = base64.b64encode(poster.screenshot(scale="css")).decode()
@@ -2069,6 +2079,49 @@ def test_today_adaptive_corner_marks(page: Page) -> None:
         return [Math.max(...reds(img.width - 24, 8)), Math.min(...reds(img.width - 15, 8))];
     }""", mixed)
     assert extremes[0] > 160 and extremes[1] < 100, extremes
+
+
+def test_today_command_safety(page: Page) -> None:
+    wait_for_app(page, URL+"?todayFinder=1")
+    page.get_by_role("button", name="Today Media review").click()
+    dialog = page.get_by_role("dialog", name="Today media review")
+    expect(dialog.locator(".card").first).to_have_attribute("data-item-id", "a")
+    page.keyboard.press("/")
+    field = dialog.get_by_label("Media command")
+    expect(field).to_be_focused()
+    field.fill("Mark 1")
+    dialog.get_by_role("button", name="Videos", exact=True).click()
+    expect(dialog.locator(".card").first).to_have_attribute("data-item-id", "clip")
+    expect(dialog.get_by_role("button", name="Run command")).to_be_disabled()
+    field.press("Enter")
+    expect(dialog.get_by_text("File numbers changed.", exact=False)).to_be_visible()
+    expect(dialog.locator("article .mark[aria-pressed=true]")).to_have_count(0)
+    field.press("Meta+a")
+    page.keyboard.type("Keep one")
+    field.press("Enter")
+    expect(dialog.get_by_role("button", name="Keep 1", exact=True)).to_have_attribute("aria-pressed","true")
+    page.keyboard.press("Meta+f")
+    expect(dialog.locator(".media-search")).to_be_focused()
+
+
+def test_today_local_copies(page: Page) -> None:
+    wait_for_app(page, URL+"?todayCloudView=1")
+    page.get_by_role("button", name="Today Media review").click()
+    dialog = page.get_by_role("dialog", name="Today media review")
+    expect(dialog.locator(".card")).to_have_count(4)
+    command = dialog.get_by_label("Media command")
+    command.fill("Keep 1 and 2")
+    command.press("Enter")
+    command.fill("Prepare share")
+    command.press("Enter")
+    expect(dialog.get_by_text("Repeat “Prepare share”", exact=False)).to_be_visible()
+    dialog.get_by_role("button", name="Prepare local copies only (1)").click()
+    expect(dialog.get_by_role("button", name="Open share sheet · 1")).to_be_visible()
+    assert page.evaluate("window.__CULL_VIEW_REQUESTS__ || []") == []
+    expect(dialog.locator(".pick-open")).to_have_count(2)
+    dialog.get_by_role("button", name="Back to all picks").click()
+    expect(dialog.get_by_role("button", name="Download and prepare share")).to_be_focused()
+    expect(dialog.get_by_role("button", name="Download and prepare share")).to_be_visible()
 
 
 def test_today_spans_window_width(page: Page) -> None:
@@ -2832,6 +2885,8 @@ def test_today_microphone(page: Page) -> None:
             page.set_viewport_size({"width":width,"height":800})
             check_row()
         page.set_viewport_size({"width":1200,"height":800})
+        # Start dictation after the numbered targets have loaded.
+        expect(dialog.get_by_role("button", name="Open 1 a.png")).to_be_visible()
         page.screenshot(path=str(SHOTS / "today-mic-idle.png"))
         speak.click()
         expect(language).to_have_text("EN")
@@ -3298,6 +3353,8 @@ def main() -> int:
         smoke = Smoke(page, page_errors, only=os.environ.get("CULL_E2E_ONLY", ""))
         smoke.step("First screen recent items", lambda: test_first_screen_recent_items(page))
         smoke.step("Today adaptive corner marks", lambda: test_today_adaptive_corner_marks(page))
+        smoke.step("Today command safety", lambda: test_today_command_safety(page))
+        smoke.step("Today local copies", lambda: test_today_local_copies(page))
         smoke.step("Today spans window width", lambda: test_today_spans_window_width(page))
         smoke.step("Today media review", lambda: test_today(page))
         smoke.step("Today retry save", lambda: test_today_retry_save(page))

@@ -223,6 +223,54 @@
     let feedMessage=$derived(picksOpen&&deletionPanel&&
         (status==='Review copy'||status==='Muted review copy'||status.startsWith('In Finder,'))?'':status);
     let frozen:string[]=[];
+    let commandIds=$derived(grid.map(a=>a.id));
+
+    // Resolve typed numbers against the view at the first keystroke. A later
+    // filter or background scan must never redirect an unfinished command.
+    let typed=$state<string[]|undefined>();
+    let dictationChanged=$state(false);
+    function clearBinding(){
+        typed=undefined;
+        dictationChanged=false;
+    }
+    let action=$derived(parseAction(input,typed??commandIds));
+    let stale=$derived.by(()=>{
+        const original=typed;
+        if(!original || !action || !('ids' in action))return false;
+        return action.ids.some(id=>commandIds[original.indexOf(id)]!==id);
+    });
+    let editing=$derived(!!input.trim() || recording || finishing);
+    let targets=$derived(!dictationChanged && !stale && action && 'ids' in action?action.ids:[]);
+    let suggested=$derived(grid.length>1?'Try “Keep 1 and 2”':grid.length?'Try “Keep 1”':'Try “Today”');
+    function cancelInput(){
+        if(recording||finishing){holding=false;resetMic()}
+        input='';clearBinding();confirmSet='';status='Cancelled';
+    }
+    function bindCommand(value:string){
+        if(!value.trim())clearBinding();
+        else if(!typed)typed=commandIds.slice()
+    }
+    let dense=$state(true);
+    onMount(()=>{try{dense=localStorage.getItem('cull.today.compact')!=='false'}catch{}});
+    function flipDensity(){dense=!dense;try{localStorage.setItem('cull.today.compact',String(dense))}catch{}}
+    function focusDock(selector:string){void tick().then(()=>dialog.querySelector<HTMLElement>(selector)?.focus({preventScroll:true}))}
+
+    let cloudPosters=$state<Record<string,boolean>>({});
+    function needsDownload(id:string){return !!(index.get(id)?.cloud || cloudPosters[id])}
+    let cloudPicks=$derived(picks.filter(needsDownload));
+    let confirmSet=$state('');
+    let shareSignature=$derived(JSON.stringify([name,picks,cloudPicks]));
+    let unknownBytes=$derived(cloudPicks.some(id=>index.get(id)?.size_bytes===undefined));
+    function beforeEdit(e:InputEvent){
+        const field=e.currentTarget as HTMLInputElement;
+        if(field.selectionStart===0 && field.selectionEnd===field.value.length)clearBinding();
+    }
+    $effect(()=>{if(confirmSet && (!picksOpen||deletionPanel||confirmSet!==shareSignature))confirmSet=''});
+
+    let bytesNeeded=$derived(cloudPicks.reduce((sum,id)=>sum+(index.get(id)?.size_bytes??0),0));
+    let localPicks=$derived(picks.filter(id=>index.has(id)&&!needsDownload(id)));
+    let localDraft=$state(false);
+
     let savedContext='';
     let holding=false;
     const context=()=>JSON.stringify([grid.map(i=>i.id),active,name,picks]);
@@ -497,7 +545,7 @@
         const generation=++openGeneration;
         day=dayKey(item?new Date(item.modified):new Date());rangeEnd=''; search='';scope='all'; active='';source='';draft=undefined;clearSelection();cardFocus='';
         detail='compact';picksOpen=false;fromPicks=false;deletionPanel=false;fromDeletion=false;shareIssue='';limit=48;status='';historyLoaded=false;scanFailed=false;
-        feed={items:[],folders:[],skipped:0};
+        confirmSet='';clearBinding();input='';feed={items:[],folders:[],skipped:0};
         dialog.showModal();
         if(recentScan)await recentScan.catch(()=>{});
         if(scanJob)await scanJob;
@@ -567,7 +615,7 @@
         }
         if(finishing||busy)return;
         const version=++micVersion;
-        player?.pause(); frozen=grid.map(i=>i.id);savedContext=context();input='';
+        player?.pause(); clearBinding();frozen=commandIds.slice();savedContext=context();input='';
         const pending:UnlistenFn[]=[];
         try{
             pending.push(await listen<{session:number;message:string}>('today-dictation-error',e=>{
@@ -576,10 +624,10 @@
             }));
             pending.push(await listen<{session:number;text:string;is_final:boolean}>('today-dictation-result',e=>{
                 if(e.payload.session!==micVersion||(!recording&&!finishing))return;
-                input=e.payload.text;
+                typed=frozen;input=e.payload.text;
                 if(!e.payload.is_final)return;
                 resetMic();
-                if(savedContext!==context()){status='View changed. Check numbers and run again.';return}
+                if(savedContext!==context()){dictationChanged=true;status='View changed. Clear the command and re-enter it.';return}
                 void run(()=>execute(frozen));
             }));
             if(!dialog.open||version!==micVersion)return;
@@ -894,7 +942,8 @@
         if(playlistPosition+1<playlist.length)void loadPlaylistClip(playlistPosition+1);
         else playlistFinished=true;
     }
-    async function prepare(){
+    async function prepare(localOnly=false){
+        confirmSet='';
         stopPlaylist();deletionPanel=false;picksOpen=true;player?.pause();draft=undefined;shareIssue='';
         if(!picks.length){shareIssue='Keep at least one file before preparing a share.';return}
         if(missingPicks){
@@ -904,8 +953,12 @@
             return;
         }
         sharePending=true;
-        const ids=[...picks], set=name, generation=openGeneration;
-        const sameCollection=()=>dialog.open&&generation===openGeneration&&set===name&&JSON.stringify(ids)===JSON.stringify(picks);
+        localDraft=localOnly;
+        const sourceIds=[...picks];
+        const ids=localOnly?[...localPicks]:sourceIds, set=name, generation=openGeneration;
+        // Downloads are authorized only for originals disclosed in this view.
+        const allowed=new Set(localOnly?[]:cloudPicks);
+        const sameCollection=()=>dialog.open&&generation===openGeneration&&set===name&&JSON.stringify(sourceIds)===JSON.stringify(picks);
         let file='';
         try{
             if(ids.length>100)throw new Error('Select up to 100 files.');
@@ -913,6 +966,12 @@
                 if(!sameCollection())return;
                 file=base(index.get(id)?.path??'')||('Pick '+(n+1));
                 shareProgress='Checking files…';
+                if(!allowed.has(id)){
+                    if(await todayDownload(id,false)!=='ready'){
+                        throw new Error('Original is no longer local. Refresh files and check Picks.');
+                    }
+                    continue;
+                }
                 const ready=await ensureLocal(id,true,sameCollection,()=>{
                     shareProgress=`Downloading ${file} from iCloud (${n+1}/${ids.length})…`;
                 });
@@ -931,9 +990,10 @@
 
     }
     async function execute(ids:string[]){
-        const a=parseAction(input,ids);
+        if(stale||dictationChanged){status='View changed. Re-enter the command.';return}
+        const a=parseAction(input,typed??ids);
         if(!a){status='Unrecognized command or hidden number. Nothing changed.';return}
-        input='';
+        input='';clearBinding();
         switch(a.kind){
             case 'today':day=dayKey(new Date());rangeEnd='';search='';scope='all';await refresh();break;
             case 'keep':case 'drop':case 'first':change(changeSet(picks,a.kind,a.ids));break;
@@ -951,7 +1011,14 @@
                 status=checkingChats?'Finding chats…':first?'Choose a chat in the preview.':'No linked chat for this file.';
                 break;
             }
-            case 'prepare':await prepare();break;
+            case 'prepare':
+                if(cloudJob?.polling||bulkDownload||sharePending){status='Wait for the current download to finish.';break}
+                if(cloudPicks.length && confirmSet!==shareSignature){
+                    stopPlaylist();player?.pause();draft=undefined;picksOpen=true;deletionPanel=false;
+                    confirmSet=shareSignature;
+                    status='Check the iCloud download in Picks.';
+                }else await prepare();
+                break;
             case 'pause':(playlistPlayer??player)?.pause();break;
             case 'resume':await (playlistPlayer??player)?.play();break;
             case 'back':{const media=playlistPlayer??player;if(media)media.currentTime=Math.max(0,media.currentTime-2);break}
@@ -1062,6 +1129,11 @@
     }
     function shortcut(e:KeyboardEvent){
         if(quitDialog?.open)return;
+        if(dialog?.open&&!expanded&&!menu&&!e.isComposing&&!e.altKey){
+            const edit=e.target instanceof HTMLElement&&(e.target.isContentEditable||e.target.matches('input,textarea,select'));
+            if(!e.shiftKey&&(e.metaKey||e.ctrlKey)&&(e.code==='KeyF'||e.key.toLowerCase()==='f')){e.preventDefault();e.stopPropagation();focusDock('.media-search');return}
+            if(!edit&&!e.metaKey&&!e.ctrlKey&&(e.key==='/'||(!e.shiftKey&&e.code==='Slash'))){e.preventDefault();e.stopPropagation();focusDock('.command');return}
+        }
         if(e.key==='Escape'&&sourcesDisclosure?.open&&sourcesDisclosure.contains(document.activeElement)){
             e.preventDefault();sourcesDisclosure.open=false;sourcesDisclosure.querySelector('summary')?.focus();return;
         }
@@ -1079,12 +1151,11 @@
             return;
         }
         if(e.key==='Escape'&&playlist&&!recording&&!finishing){e.preventDefault();returnToPicks();return}
-        if(e.key==='Escape'&&(recording||finishing)){e.preventDefault();resetMic();input='';status='Cancelled'}
+        if(e.key==='Escape'&&(recording||finishing)){e.preventDefault();cancelInput()}
         if(e.altKey&&e.code==='Space'){e.preventDefault();if(!e.repeat&&!recording&&!busy&&!finishing){holding=true;void mic()}}
     }
     // Render only cards near the viewport. Bound parallel native decodes.
     const failedPosters=new Set<string>();
-    let cloudPosters=$state<Record<string,boolean>>({});
     let revisions=$state<Record<string,number>>({});
     let posters=$state<Record<string,string>>({});
     let durations=$state<Record<string,string>>({});
@@ -1186,42 +1257,13 @@
         <div class="media-filters" role="group" aria-label="Media filters">
             {#each filters as filter (filter.key)}
                 <button class="icon filter-icon" type="button" aria-label={filter.label} title={filter.label} aria-pressed={scope===filter.key} onclick={()=>toggleFilter(filter.key)}>
-                    <svg aria-hidden="true" width="17" height="17" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><path d={filter.icon}/></svg>
+                    <svg aria-hidden="true" width="17" height="17" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><path d={filter.icon}/></svg><span>{filter.key==='generated'?'Generated':filter.label}</span>
                 </button>
             {/each}
         </div>
         </div>
-        <div class="command-strip">
-            <input class="media-search" type="search" aria-label="Search folders or chat titles" placeholder="Folder or chat" bind:value={search}/>
-            <form onsubmit={e=>{e.preventDefault();void run(()=>execute(grid.map(i=>i.id)))}}>
-                <div class="command-field">
-                    <input class="command" aria-label="Media command" bind:value={input} placeholder="Try “Keep 2 and 5”" />
-                    <button type="button" class="icon mic" class:live={recording} disabled={finishing||busy}
-                        aria-label={recording?'Stop listening':finishing?'Finishing dictation':'Speak'} aria-keyshortcuts="Alt+Space"
-                        title={recording?'Stop listening':finishing?'Finishing…':'Speak · Hold ⌥ Space'} onclick={mic}>
-                        <svg aria-hidden="true" width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
-                            {#if recording}
-                                <rect x="4" y="4" width="12" height="12" rx="2" fill="currentColor" stroke="none"/>
-                            {:else}
-                                <rect x="7" y="1.5" width="6" height="11" rx="3"/>
-                                <path d="M4 9a6 6 0 0 0 12 0M10 15v3.5M7 18.5h6"/>
-                            {/if}
-                        </svg>
-                    </button>
-                </div>
-                {#if recording}
-                    <button class="language" type="button" disabled={switchingLanguage}
-                        aria-label={'Speech language '+(locale==='ru-RU'?'RU':'EN')}
-                        title={locale==='ru-RU'?'Switch to English':'Switch to Russian'} onclick={switchLanguage}>
-                        {locale==='ru-RU'?'RU':'EN'}
-                    </button>
-                {/if}
-                <button class="icon" type="submit" aria-label="Run command" title="Run command (Enter)" disabled={busy||recording||finishing||!input.trim()}>
-                    <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="currentColor"><path d="M5 2.5a.7.7 0 0 0-1 .6v9.8a.7.7 0 0 0 1 .6l7.2-4.9a.7.7 0 0 0 0-1.2L5 2.5Z"/></svg>
-                </button>
-            </form>
-        </div>
         <div class="window-tools">
+        <button title="Compact grid" aria-label="Compact grid" aria-pressed={dense} onclick={flipDensity}><svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor">{#each [1,6,11] as x}{#each [1,6,11] as y}<rect {x} {y} width="3.5" height="3.5" rx=".5"/>{/each}{/each}</svg></button>
         <button class="icon" type="button" aria-label="Refresh files" title="Refresh files" disabled={busy||scanning} onclick={()=>void refresh()}>
             <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M13.5 6A5.7 5.7 0 1 0 14 9"/><path d="M13.5 2.4V6H9.9"/></svg>
         </button>
@@ -1253,7 +1295,7 @@
         {#if scanning}<span>{historyLoaded?'Refreshing files…':feed.items.length?'Showing recent files · checking other dates…':'Scanning files… Check for a macOS Documents prompt.'}</span>
         {:else if feed.projects_unavailable}<span>Can’t read Documents/Codex. Check Documents access in System Settings → Privacy &amp; Security → Files and Folders.</span>
         {:else if scanFailed}<span>Couldn’t scan all sources. Try Refresh.</span>
-        {:else if feedMessage}<span>{feedMessage}</span>{/if}
+        {:else if feedMessage && (input.trim()||recording||finishing)}<span>{feedMessage}</span>{/if}
     </div>
     {#if bulkDownload || !playlist}
         <div class="cloud-download-actions" role="group" aria-label="iCloud downloads for this view">
@@ -1303,9 +1345,9 @@
             </section>
         {:else}
         <section aria-label="Numbered media">
-            <div class="grid" class:minimal class:detailed={detail==='details'} bind:this={gridElement}>
+            <div class="grid" class:dense class:minimal class:detailed={detail==='details'} bind:this={gridElement}>
                 {#each grid as item,n (item.id)}
-                    <article class:selected={selectionSet.has(item.id)} use:trackCloudCard={item.cloud?item.id:undefined}>
+                    <article class:target={targets.includes(item.id)} class:danger={action?.kind==="mark"} class:selected={selectionSet.has(item.id)} use:trackCloudCard={item.cloud?item.id:undefined}>
                         <button class="card" data-item-id={item.id} tabindex={focusableCard===item.id?0:-1}
                             aria-pressed={selectionSet.has(item.id)} aria-describedby={[
                                 item.cloud||cloudPosters[item.id]?'cloud-'+item.id:'',
@@ -1616,9 +1658,19 @@
                 {#if shareIssue}<p role="alert">{shareIssue}</p>
                 {:else if sharePending}<p role="status">{shareProgress}</p>
                 {:else if missingPicks && historyLoaded}<p>{missingPicks} {missingPicks===1?'pick is':'picks are'} unavailable.</p>
-                {:else if draft}<p>{#if pickedVideos.length}{pickedVideos.length} {pickedVideos.length===1?'video':'videos'} · Audio kept when available{/if}{#if picks.length>pickedVideos.length}{pickedVideos.length?' · ':''}{picks.length-pickedVideos.length} {picks.length-pickedVideos.length===1?'image':'images'}{/if}</p>{/if}
+                {:else if draft && localDraft}<p>Only {draft.paths.length} local · Cloud originals skipped</p><button disabled={busy} onclick={()=>{draft=undefined;focusDock('.share-actions .share')}}>Back to all picks</button>{:else if draft}<p>{#if pickedVideos.length}{pickedVideos.length} {pickedVideos.length===1?'video':'videos'} · Audio kept when available{/if}{#if picks.length>pickedVideos.length}{pickedVideos.length?' · ':''}{picks.length-pickedVideos.length} {picks.length-pickedVideos.length===1?'image':'images'}{/if}</p>{/if}
                 {#if !draft}
-                    <button class="share" disabled={busy||!!cloudJob?.polling||!!bulkDownload} onclick={()=>run(prepare)}>{sharePending?'Preparing…':'Prepare share'}</button>
+                    {#if cloudPicks.length}<p>{cloudPicks.length} in iCloud · {unknownBytes?"Size unavailable":fileSize(bytesNeeded)+" to download"}</p>{/if}
+                    {#if confirmSet===shareSignature && cloudPicks.length}
+                    <p role="status">Repeat “Prepare share” to download and prepare.</p>
+                    <button onclick={()=>{confirmSet='';status='Cancelled';focusDock(dialog.querySelector('.share-actions .share:not(:disabled)')?'.share-actions .share':'.picks-toggle')}}>Cancel preparation</button>
+                    {/if}
+                    <button class="share" disabled={busy||!!cloudJob?.polling||!!bulkDownload} onclick={()=>run(()=>prepare())}>
+                        {sharePending?'Preparing…':cloudPicks.length?'Download and prepare share':'Prepare share'}
+                    </button>
+                    {#if cloudPicks.length && localPicks.length && !sharePending}
+                        <button disabled={busy||!!cloudJob?.polling||!!bulkDownload} onclick={()=>run(()=>prepare(true))}>Prepare local copies only ({localPicks.length})</button>
+                    {/if}
                 {:else}
                 <button class="share" disabled={busy} onclick={()=>run(async()=>{
                     const copy=draft!, set=name;
@@ -1630,6 +1682,55 @@
             {/if}
         </section>
         {/if}
+        {/if}
+    </div>
+    <div class="dock">
+        <div class="command-strip">
+            <input class="media-search" type="search" aria-label="Search folders or chat titles" title="Search folders or chats (⌘F)" aria-keyshortcuts="Meta+f Control+f" placeholder="Folder or chat  ⌘F" bind:value={search}/>
+
+        </div>
+
+        <form onsubmit={e=>{e.preventDefault();void run(()=>execute(commandIds))}}>
+                <div class="command-field">
+                    <input class="command" aria-label="Media command" title="Command (/)" aria-keyshortcuts="/" bind:value={input} placeholder={suggested} onbeforeinput={beforeEdit} oninput={e=>bindCommand(e.currentTarget.value)} onkeydown={e=>{if(e.key==='Escape'&&(input||recording||finishing)){e.preventDefault();e.stopPropagation();cancelInput()}}} />
+                    <button type="button" class="icon mic" class:live={recording} disabled={finishing||busy}
+                        aria-label={recording?'Stop listening':finishing?'Finishing dictation':'Speak'} aria-keyshortcuts="Alt+Space"
+                        title={recording?'Stop listening':finishing?'Finishing…':'Speak · Hold ⌥ Space'} onclick={mic}>
+                        <svg aria-hidden="true" width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
+                            {#if recording}
+                                <rect x="4" y="4" width="12" height="12" rx="2" fill="currentColor" stroke="none"/>
+                            {:else}
+                                <rect x="7" y="1.5" width="6" height="11" rx="3"/>
+                                <path d="M4 9a6 6 0 0 0 12 0M10 15v3.5M7 18.5h6"/>
+                            {/if}
+                        </svg>
+                    </button>
+                </div>
+                {#if recording}
+                    <button class="language" type="button" disabled={switchingLanguage}
+                        aria-label={'Speech language '+(locale==='ru-RU'?'RU':'EN')}
+                        title={locale==='ru-RU'?'Switch to English':'Switch to Russian'} onclick={switchLanguage}>
+                        {locale==='ru-RU'?'RU':'EN'}
+                    </button>
+                {/if}
+                <button class="icon" type="submit" aria-label="Run command" title="Run command (Enter)" disabled={busy||recording||finishing||stale||dictationChanged||!action||!input.trim()}>
+                    <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="currentColor"><path d="M5 2.5a.7.7 0 0 0-1 .6v9.8a.7.7 0 0 0 1 .6l7.2-4.9a.7.7 0 0 0 0-1.2L5 2.5Z"/></svg>
+                </button>
+            </form>
+        <span class="dock-result" class:intent={editing} role="status" aria-atomic="true">
+            {#if recording}Listening…
+            {:else if finishing}Finishing…
+            {:else if dictationChanged}View changed. Clear and re-enter.
+            {:else if stale}File numbers changed. Clear and re-enter.
+            {:else if editing && action}
+                {action.kind}{targets.length?' · '+targets.map(id=>'#'+(commandIds.indexOf(id)+1)).join(', '):''}
+            {:else if !editing}{feedMessage}{/if}
+        </span>
+        {#if editing}
+            {#if !action && !recording && !finishing && !dictationChanged}<span class="intent">Check the command and visible file numbers.</span>{/if}
+            <button onclick={()=>{cancelInput();focusDock('.command')}}>Cancel</button>
+        {:else if !feedMessage && !playlist}
+            <span class="hint">/ Command　 ·　 On a tile　 Space preview　 X mark　 &gt; cycle details</span>
         {/if}
     </div>
     {#if menu}
@@ -1698,18 +1799,15 @@
     header {gap:8px 12px}
     .browse-tools,.window-tools {display:flex;align-items:center;gap:4px;flex-shrink:0}
     .window-tools {margin-left:auto}
-    .command-strip {display:flex;align-items:center;gap:8px;flex:1 1 340px;min-width:0;max-width:760px}
+    .command-strip {display:flex;align-items:center;flex:0 1 232px;min-width:110px}
     .media-search {flex:1 1 0;min-width:0}
-    .command-strip form {flex:1.4 1 75px;flex-wrap:nowrap;gap:4px;min-width:0}
-    .command-strip .icon,.command-strip .language {flex:none}
+
+    .dock .icon,.dock .language {flex:none}
     .command-field {position:relative;flex:1;min-width:0}
     .command-field .command {box-sizing:border-box;width:100%;padding-right:36px}
     .command-field .mic {position:absolute;right:2px;top:50%;transform:translateY(-50%);width:30px;height:28px}
     .language {color:var(--blue)}
     .sources {position:relative;overflow:visible}
-    @media(max-width:1000px){
-        .command-strip {order:1;flex-basis:100%;max-width:none}
-    }
     .sources summary {padding:5px 2px}
     .source-panel {position:absolute;right:0;top:calc(100% + 6px);width:min(360px,calc(100vw - 32px));max-height:42vh;overflow:auto;z-index:5;background:var(--surface);padding:10px 12px;border-radius:6px;box-shadow:0 9px 24px #0007}
     .activity-strip,.selection-actions {display:flex;align-items:center;gap:6px 12px;flex-wrap:wrap}
@@ -1806,8 +1904,7 @@
     }
     @media (prefers-reduced-motion:reduce) {.stage-caption .stage-close:hover {transform:none}}
     .inspector input {background:var(--bg)}
-    .grid {display:grid;grid-template-columns:repeat(auto-fill,minmax(min(172px,100%),1fr));gap:18px 16px;padding:5px;-webkit-user-select:none;user-select:none;--poster-height:126px}
-    .grid.minimal {--poster-height:142px;row-gap:16px}
+    .grid {display:grid;padding:5px;-webkit-user-select:none;user-select:none}
     .stage-caption.quiet:not(:focus-within):not(:hover) {opacity:0}
     article {min-width:0;position:relative}
     .card {display:block;width:100%;text-align:left;padding:0}
@@ -1816,10 +1913,10 @@
     .card .poster img:global([data-tall]) {object-fit:cover;object-position:center top;mask-image:linear-gradient(to bottom,var(--bg) 83%,transparent)}
     .card .poster img {width:100%;max-height:var(--poster-height);min-width:0}
     .card .poster {isolation:isolate}
-    /* Invert the pixels underneath the corner marks, not the whole thumbnail. */
-    .card .poster .number,.card .poster .cloud-mark {position:absolute;top:7px;color:white;mix-blend-mode:difference;pointer-events:none}
-    .card .poster .number {left:8px;font-variant-numeric:tabular-nums;font-weight:650;line-height:1}
-    .card .poster .cloud-mark {right:8px;display:grid;place-items:center;pointer-events:auto}
+    /* A fixed backing keeps the digit edges independent of the image below. */
+    .card .poster .number,.card .poster .cloud-mark {position:absolute;top:7px;color:white;pointer-events:none}
+    .card .poster .number {left:7px;min-width:20px;padding:2px 5px;text-align:center;border-radius:4px;background:var(--bg);color:var(--text);font:500 12px/16px 'JetBrains Mono',monospace;font-variant-numeric:tabular-nums}
+    .card .poster .cloud-mark {right:8px;display:grid;place-items:center;pointer-events:auto;mix-blend-mode:difference}
     @media(forced-colors:active){
         .card .poster .number,.card .poster .cloud-mark {color:CanvasText;mix-blend-mode:normal}
     }
@@ -1912,4 +2009,43 @@
         .columns.with-inspector {grid-template-columns:minmax(0,1fr) minmax(0,40%)}
         .inspector {padding-inline:8px}
     }
+    dialog[data-today]:not(.quit-picks){--text-secondary:var(--text-caption);--radius:6px;gap:7px;padding:0 16px;font:14px -apple-system,BlinkMacSystemFont,Arial,sans-serif}
+    header{min-height:56px;border-bottom:1px solid var(--border)}
+    header h2{font-size:21px;letter-spacing:-.6px}
+    .media-search,.dock .command {background:var(--surface);border:1px solid var(--text-secondary);border-radius:3px}
+    .dock{display:flex;align-items:center;gap:14px;border-top:1px solid var(--border);min-height:55px;font-size:13px;color:var(--text-secondary)}
+    .dock form{display:flex;flex:0 1 354px;flex-wrap:nowrap;min-width:210px}
+    .intent{color:var(--blue);overflow:auto;max-height:46px}
+    .activity-strip{font-size:13px;gap:6px 10px}
+    .picks-toggle{background:color-mix(in srgb,var(--purple) 15%,var(--surface));color:var(--purple)}
+    .grid{grid-template-columns:repeat(auto-fill,minmax(min(272px,100%),1fr));gap:16px 12px;--poster-height:clamp(146px,12vw,190px)}
+    .with-inspector .grid{grid-template-columns:repeat(auto-fill,minmax(min(202px,100%),1fr))}
+    .grid .file-line,.dock .command{font:12px 'JetBrains Mono',monospace}
+    .grid article.target .poster{outline:2px dashed var(--purple);outline-offset:2px}
+    .grid article.target.danger .poster{outline-color:var(--red)}
+    .dock .hint{white-space:nowrap;margin-left:auto}
+    @media(max-width:1050px){.dock .hint{font-size:12px}.selection-actions{gap:4px}.activity-strip{gap:4px}.selection-actions button{padding-inline:4px}}
+
+    .grid.dense, .with-inspector .grid.dense {grid-template-columns:repeat(auto-fill,minmax(min(172px,100%),1fr));--poster-height:126px}
+    .window-tools button[aria-pressed=true]{color:var(--blue);background:var(--surface)}
+    .dock .intent{font-weight:500}
+
+    .dock .media-search{width:100%;height:31px;font-size:13px}
+    .dock .hint{font:12px -apple-system,BlinkMacSystemFont,Arial,sans-serif}
+    .media-filters .filter-icon{width:auto;display:flex;gap:6px;align-items:center;padding:0 10px;font:13px -apple-system,BlinkMacSystemFont,Arial,sans-serif}
+    .grid.minimal{--poster-height:clamp(162px,13.4vw,210px)}
+    .grid.dense.minimal,.with-inspector .grid.dense.minimal{--poster-height:142px}
+    .window-tools .picks-toggle{font-weight:600}
+    .dock .intent{min-width:0;overflow-wrap:anywhere}
+    @media(max-width:1150px){.dock .hint{display:none}.media-filters .filter-icon{padding:0 6px}}
+    @media(max-width:890px){.media-filters .filter-icon span{display:none}.dock{gap:6px}.dock .command-strip{flex-basis:152px}.dock form{flex-basis:240px}.dock .intent{font-size:11px}.media-filters .filter-icon{width:28px}}
+
+    .dock-result:empty{position:absolute;width:1px;height:1px;overflow:hidden}
+    .dock-result{min-width:0;max-height:46px;line-height:1.35;overflow:auto;overflow-wrap:anywhere;color:var(--text)}
+    .grid article.selected.target .poster::after{
+        content:'';position:absolute;inset:0;border:2px solid var(--blue);
+        border-radius:inherit;pointer-events:none
+    }
+    .grid article.selected.target .filename{color:var(--blue)}
+    @media(max-width:1150px){.dock .dock-result{font-size:12px}}
 </style>

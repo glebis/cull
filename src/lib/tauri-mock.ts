@@ -906,12 +906,12 @@ const MOCK_HANDLERS: Record<string, (...args: any[]) => any> = {
     w.__CULL_CLOUD_READY__=true;
     return 'ready';
   },
-  today_prepare: async () => {
+  today_prepare: async (_:any,args:{ids:string[]}) => {
     if(new URLSearchParams(location.search).has('shareFailure')){
       await new Promise(resolve=>setTimeout(resolve,300));
       throw new Error('File is in the cloud.');
     }
-    return {key:'test',paths:['/mock/001.jpg','/mock/002.jpg']};
+    return {key:'test',paths:args.ids.map((_,i)=>'/mock/'+String(i+1).padStart(3,'0')+'.jpg')};
   },
   today_share: () => undefined,
   start_dictation: (_:any,args:{locale:string,today:boolean,session:number})=>{
