@@ -20,7 +20,19 @@
         ? label.formatRange(dateFor(value),dateFor(end))
         : label.format(dateFor(value)));
     let span = $derived(anchor ? [anchor, hovered || dayKey(cursor)].sort() : [value, end || value]);
-    let today = $derived(dayKey(new Date()));
+    let today = $state('');
+    $effect(()=>{
+        if(!open)return;
+        let timer:ReturnType<typeof setTimeout>;
+        function updateToday(){
+            const now=new Date();
+            today=dayKey(now);
+            const midnight=new Date(now.getFullYear(),now.getMonth(),now.getDate()+1);
+            timer=setTimeout(updateToday,midnight.getTime()-now.getTime());
+        }
+        updateToday();
+        return ()=>clearTimeout(timer);
+    });
     let dates = $derived.by(()=>{
         const first = new Date(cursor.getFullYear(),cursor.getMonth(),1,12);
         const offset=(first.getDay()+6)%7;
@@ -108,7 +120,7 @@
                 {/each}
             </div>
             {#if range}<p class="range-hint" aria-live="polite">{anchor ? 'Choose the other date' : 'Choose the first date'}</p>{/if}
-            <div class="presets"><button onclick={()=>apply(today)}>Today</button><button onclick={()=>apply('')}>All dates</button></div>
+            <div class="presets"><button onclick={()=>apply(dayKey(new Date()))}>Today</button><button onclick={()=>apply('')}>All dates</button></div>
         </div>
     {/if}
 </div>
