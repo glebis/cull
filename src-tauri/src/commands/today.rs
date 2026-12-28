@@ -16,8 +16,33 @@ use tauri_plugin_opener::OpenerExt;
 #[path = "today_policy.rs"]
 mod policy;
 
+// iCloud can restore a slightly different sub-microsecond timestamp when
+// materializing a placeholder. Keep this identity evidence native only.
+#[cfg(target_os = "macos")]
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct FileVersion {
+    device: u64,
+    inode: u64,
+    modified_ns: i128,
+}
+
+#[cfg(target_os = "macos")]
+impl FileVersion {
+    fn read(meta: &fs::Metadata) -> Self {
+        use std::os::unix::fs::MetadataExt;
+        Self {
+            device: meta.dev(),
+            inode: meta.ino(),
+            modified_ns: i128::from(meta.mtime()) * 1_000_000_000 + i128::from(meta.mtime_nsec()),
+        }
+    }
+}
+
 #[derive(Clone, Serialize)]
 pub struct Item {
+    #[cfg(target_os = "macos")]
+    #[serde(skip)]
+    version: FileVersion,
     pub id: String,
     pub path: PathBuf,
     pub modified: u64,
@@ -89,8 +114,49 @@ fn inspect_with_metadata(path: &Path) -> Option<(String, u64, bool, fs::Metadata
     Some((id, time.as_millis() as u64, video, meta))
 }
 
+#[cfg(target_os = "macos")]
+impl Item {
+    fn same_source(&self, version: FileVersion, size: u64, cloud: bool) -> bool {
+        self.size_bytes == size
+            && self.version.device == version.device
+            && self.version.inode == version.inode
+            && (self.version.modified_ns == version.modified_ns
+                || (self.cloud
+                    && !cloud
+                    && self.version.modified_ns.abs_diff(version.modified_ns) < 1_000))
+    }
+}
+
+// Reuse the UI key across hydration and subsequent scans. Store the new
+// exact local timestamp so later edits do not inherit the rounding allowance.
+#[cfg(target_os = "macos")]
+fn reconcile_downloads(items: &mut [Item], previous: &HashMap<String, Item>) {
+    if previous.is_empty() {
+        return;
+    }
+    let by_path: HashMap<_, _> = previous.values().map(|old| (&old.path, old)).collect();
+    for item in items {
+        if let Some(old) = by_path.get(&item.path) {
+            if old.id != item.id && old.same_source(item.version, item.size_bytes, item.cloud) {
+                item.id.clone_from(&old.id);
+            }
+        }
+    }
+}
+
 fn checked_source(item: &Item, changed: &str) -> Result<fs::Metadata, String> {
     match inspect_with_metadata(&item.path) {
+        #[cfg(target_os = "macos")]
+        Some((_, _, _, meta))
+            if item.same_source(
+                FileVersion::read(&meta),
+                meta.len(),
+                policy::source_is_dataless(&meta),
+            ) =>
+        {
+            Ok(meta)
+        }
+        #[cfg(not(target_os = "macos"))]
         Some((id, _, _, meta)) if id == item.id => Ok(meta),
         _ => Err(changed.into()),
     }
@@ -182,6 +248,8 @@ fn scan(home: &Path, folders: Vec<PathBuf>, quick: bool) -> Feed {
             found.insert(
                 id.clone(),
                 Item {
+                    #[cfg(target_os = "macos")]
+                    version: FileVersion::read(&meta),
                     id,
                     path: path.to_owned(),
                     modified,
@@ -216,7 +284,14 @@ pub async fn today_scan(
     let feed = tauri::async_runtime::spawn_blocking(move || scan(&home, folders, quick))
         .await
         .map_err(|e| e.to_string())?;
-    *review.files.lock().unwrap() = feed
+    let mut files = review.files.lock().unwrap();
+    #[cfg(target_os = "macos")]
+    let feed = {
+        let mut feed = feed;
+        reconcile_downloads(&mut feed.items, &files);
+        feed
+    };
+    *files = feed
         .items
         .iter()
         .map(|i| (i.id.clone(), i.clone()))
@@ -743,10 +818,10 @@ pub async fn today_download(
         .cloned()
         .ok_or("File changed. Refresh Today and select it again.")?;
     let data = state.app_data_dir.clone();
-    tauri::async_runtime::spawn_blocking(move || {
+    let local = tauri::async_runtime::spawn_blocking(move || {
         let metadata = checked_source(&item, "File changed. Refresh Today and select it again.")?;
         if !policy::source_is_dataless(&metadata) {
-            return Ok(DownloadState::Ready);
+            return Ok::<_, String>(Some(metadata));
         }
         if request {
             #[cfg(target_os = "macos")]
@@ -760,10 +835,28 @@ pub async fn today_download(
                 return Err("Download this file through your cloud provider.".into());
             }
         }
-        Ok(DownloadState::Waiting)
+        Ok(None)
     })
     .await
-    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())??;
+    let Some(_metadata) = local else {
+        return Ok(DownloadState::Waiting);
+    };
+    #[cfg(target_os = "macos")]
+    {
+        // Pin the exact local version immediately, even before the next scan.
+        let mut files = review.files.lock().unwrap();
+        let current = files
+            .get_mut(&id)
+            .ok_or("File changed. Refresh Today and select it again.")?;
+        let version = FileVersion::read(&_metadata);
+        if !current.same_source(version, _metadata.len(), false) {
+            return Err("File changed. Refresh Today and select it again.".into());
+        }
+        current.version = version;
+        current.cloud = false;
+    }
+    Ok(DownloadState::Ready)
 }
 
 #[derive(Serialize)]
@@ -881,6 +974,42 @@ mod tests {
         assert!(thread_url("new", Some(text)).is_err());
         assert!(thread_url(&id, Some("  ")).is_err());
     }
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn hydration_preserves_preview_and_selection_but_rejects_replacements() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path().canonicalize().unwrap();
+        let path = data.join("still.png");
+        fs::write(&path, b"original").unwrap();
+        let mut local = scan(&data, vec![data.clone()], false).items;
+        let mut placeholder = local[0].clone();
+        placeholder.cloud = true;
+        placeholder.version.modified_ns += 6;
+        placeholder.id = "placeholder".into();
+        assert!(checked_source(&placeholder, "changed").is_ok());
+        let mut previous = HashMap::from([(placeholder.id.clone(), placeholder.clone())]);
+        reconcile_downloads(&mut local, &previous);
+        assert_eq!(local[0].id, placeholder.id);
+        assert!(checked_source(&local[0], "changed").is_ok());
+        previous.insert(local[0].id.clone(), local[0].clone());
+        let mut again = scan(&data, vec![data.clone()], false).items;
+        reconcile_downloads(&mut again, &previous);
+        assert_eq!(again[0].id, placeholder.id);
+
+        let version = local[0].version;
+        assert!(!placeholder.same_source(version, 8, true));
+        assert!(!placeholder.same_source(version, 9, false));
+        assert!(!local[0].same_source(placeholder.version, 8, false));
+        placeholder.version.modified_ns = version.modified_ns + 1_000;
+        assert!(checked_source(&placeholder, "changed").is_err());
+        placeholder.version = version;
+        fs::rename(&path, data.join("other.png")).unwrap();
+        fs::write(&path, b"replaced").unwrap();
+        placeholder.version.modified_ns =
+            FileVersion::read(&fs::metadata(&path).unwrap()).modified_ns;
+        assert!(checked_source(&placeholder, "changed").is_err());
+    }
+
     #[tokio::test]
     async fn offloaded_duration_uses_versioned_cache_without_the_original() {
         let tmp = tempfile::tempdir().unwrap();
