@@ -916,12 +916,14 @@ const MOCK_HANDLERS: Record<string, (...args: any[]) => any> = {
   today_share: () => undefined,
   start_dictation: (_:any,args:{locale:string,today:boolean,session:number})=>{
     if(args.today)(globalThis as any).__CULL_TODAY_LOCALE__=args.locale;
+    if(args.today && new URLSearchParams(location.search).has('todayVoiceDate'))
+      setTimeout(()=>emitMockEvent("today-dictation-result",{session:args.session,text:"Yesterday",is_final:false}),20);
   },
   stop_dictation: (_:any,args?:{session:number,discard:boolean}) => {
     if((globalThis as any).__CULL_TODAY_LOCALE__){
       delete (globalThis as any).__CULL_TODAY_LOCALE__;
       // Exercise late callbacks from a cancelled recognizer after a language change.
-      setTimeout(()=>emitMockEvent("today-dictation-result",{session:args?.session,text:args?.discard?"Keep 2":"Keep 1",is_final:true}),10);
+      setTimeout(()=>emitMockEvent("today-dictation-result",{session:args?.session,text:args?.discard?"Keep 2":new URLSearchParams(location.search).has("todayVoiceDate")?"Yesterday.":"Keep 1",is_final:true}),10);
     }
   },
 

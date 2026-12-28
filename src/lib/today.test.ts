@@ -1,8 +1,21 @@
 import {describe,it,expect} from 'vitest';
-import {clipDuration,parseAction,dayKey,changeSet,visible} from './today';
+import {clipDuration,parseAction,dayKey,reviewDay,changeSet,visible} from './today';
 import type {TodayItem} from './api';
 
 describe('Today',()=>{
+    it('recognizes complete spoken date commands in both languages',()=>{
+        for (const phrase of ['Yesterday.', 'yesterday!', 'Вчера', 'Покажи всё за вчера.', 'show me everything we generated yesterday'])
+            expect(parseAction(phrase,[])).toEqual({kind:'yesterday'});
+        expect(parseAction('Yesterday and today',[])).toBeNull();
+        expect(parseAction('Today.',[])).toEqual({kind:'today'});
+    });
+    it('uses the previous local calendar date across year and leap-day boundaries',()=>{
+        const now = new Date(2026,0,1,0,10);
+        expect(reviewDay('yesterday',now)).toBe('2025-12-31');
+        expect(reviewDay('today',now)).toBe('2026-01-01');
+        expect(reviewDay('yesterday',new Date(2024,2,1))).toBe('2024-02-29');
+        expect(reviewDay('yesterday',new Date(2026,2,9,0,10))).toBe('2026-03-08');
+    });
     const ids=['a','b','c'];
     it('uses local calendar boundaries and separates folder activity',()=>{
         const d=new Date(2026,11,20,0,0,0);

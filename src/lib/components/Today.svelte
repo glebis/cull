@@ -9,7 +9,7 @@
     import { openPath, revealItemInDir } from '@tauri-apps/plugin-opener';
     import { todayContext,todayCopyFiles,todayDuration,todayScan,todayPreview,todayPlayback,todayDownload,todayPrepare,todayShare,todayChat,todayFolder,startDictation,stopDictation,
         type TodayFeed,type TodayDraft,todayRelated,type RelatedChat } from '../api';
-    import { resolvePicks,clipDuration,changeSet,dayKey,visible,parseAction,type MediaScope } from '../today';
+    import { resolvePicks,clipDuration,changeSet,dayKey,reviewDay,visible,parseAction,type MediaScope } from '../today';
     import type { TodayItem } from '../api';
     import { cloudViewIds, downloadCloudView, type DownloadBatchResult } from '../today-download';
     import ReviewDatePicker from './ReviewDatePicker.svelte';
@@ -241,7 +241,7 @@
     });
     let editing=$derived(!!input.trim() || recording || finishing);
     let targets=$derived(!dictationChanged && !stale && action && 'ids' in action?action.ids:[]);
-    let suggested=$derived(grid.length>1?'Try “Keep 1 and 2”':grid.length?'Try “Keep 1”':'Try “Today”');
+    let suggested=$derived(grid.length>1?'Try “Keep 1 and 2”':grid.length?'Try “Keep 1”':'Try “Today” or “Yesterday”');
     function cancelInput(){
         if(recording||finishing){holding=false;resetMic()}
         input='';clearBinding();confirmSet='';status='Cancelled';
@@ -997,7 +997,11 @@
         if(!a){status='Unrecognized command or hidden number. Nothing changed.';return}
         input='';clearBinding();
         switch(a.kind){
-            case 'today':day=dayKey(new Date());rangeEnd='';search='';scope='all';await refresh();break;
+            case 'today':
+            case 'yesterday':
+                day=reviewDay(a.kind);rangeEnd='';search='';scope='all';
+                void refresh(); // Filtering is immediate. Keep the dock available during the scan.
+                break;
             case 'keep':case 'drop':case 'first':change(changeSet(picks,a.kind,a.ids));break;
             case 'mark':case 'unmark':setMarks(changeSet(marked,a.kind==='mark'?'keep':'drop',a.ids));break;
             case 'undo': undoPick();break;

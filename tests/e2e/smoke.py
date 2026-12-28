@@ -2879,6 +2879,35 @@ def test_today_card_detail_cycle(page: Page) -> None:
     expect(card.locator(".file-line")).to_be_visible()
 
 
+def test_today_voice_date(page: Page) -> None:
+    wait_for_app(page, URL+"?todayDateRange=1&todayVoiceDate=1")
+    page.get_by_role("button", name="Today Media review").click()
+    dialog = page.get_by_role("dialog", name="Today media review")
+    field = dialog.get_by_label("Media command")
+    tile = dialog.locator(".card").first
+    expect(tile).to_have_attribute("data-item-id", "a")
+    tile.focus()
+    page.keyboard.down("Alt")
+    page.keyboard.down("Space")
+    try:
+        expect(field).to_have_value("Yesterday")
+        expect(tile).to_be_focused()
+        expect(tile).to_have_attribute("data-item-id", "a")
+    finally:
+        page.keyboard.up("Space")
+        page.keyboard.up("Alt")
+    expect(tile).to_have_attribute("data-item-id", "b")
+    expect(dialog.locator(".card")).to_have_count(1)
+    expect(field).to_have_value("")
+    expect(dialog.get_by_role("button", name="Speak", exact=True)).to_be_enabled()
+    field.fill("Today")
+    field.press("Enter")
+    expect(tile).to_have_attribute("data-item-id", "a")
+    field.fill("Yesterday")
+    field.press("Enter")
+    expect(tile).to_have_attribute("data-item-id", "b")
+
+
 def test_today_microphone(page: Page) -> None:
     page.goto(URL)
     page.get_by_role("button", name="Today Media review").click()
@@ -3387,6 +3416,7 @@ def main() -> int:
         smoke.step("Today cloud preview recovery", lambda: test_today_cloud_recovery(page))
         smoke.step("Today Picks previews and share feedback", lambda: test_today_picks_previews_share_feedback(page))
         smoke.step("Today card detail cycle", lambda: test_today_card_detail_cycle(page))
+        smoke.step("Today unfocused voice date", lambda: test_today_voice_date(page))
         smoke.step("Today microphone", lambda: test_today_microphone(page))
         smoke.step("Today deletion marks", lambda: test_today_marks(page))
         smoke.step("Today deletion cloud icon and safe actions", lambda: test_today_deletion_cloud_icon_and_safe_actions(page))

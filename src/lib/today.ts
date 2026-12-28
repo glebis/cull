@@ -4,6 +4,13 @@ export function dayKey(date: Date) {
     return [date.getFullYear(), String(date.getMonth()+1).padStart(2,'0'), String(date.getDate()).padStart(2,'0')].join('-');
 }
 
+export function reviewDay(kind: 'today' | 'yesterday', now = new Date()) {
+    // Step by local calendar date, including days with a daylight-saving transition.
+    const date = new Date(now);
+    if (kind === 'yesterday') date.setDate(date.getDate() - 1);
+    return dayKey(date);
+}
+
 export type MediaScope = 'all' | 'videos' | 'codex-images' | 'generated';
 
 export function visible(items: TodayItem[], day: string, search: string, scope: MediaScope, rangeEnd = '') {
@@ -24,6 +31,7 @@ const words = [
 ];
 const simple = {
     today:['today','show me everything we generated today','сегодня','покажи всё за сегодня'],
+    yesterday:['yesterday','show me everything we generated yesterday','вчера','покажи всё за вчера','покажи все за вчера'],
     playlist:['play all','play all picks','включи все выбранное','включи все выбранное видео'],
     undo:['undo','отмени','отмена'], pause:['pause','пауза'], resume:['play','продолжить'],
     back:['back two seconds','назад на две секунды'], prepare:['prepare share','подготовь к отправке'],
