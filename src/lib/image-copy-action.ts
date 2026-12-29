@@ -1,8 +1,7 @@
-import { get } from 'svelte/store';
 import { copyImageToClipboard } from './api';
 import { filenameForPath } from './clipboard-actions';
-import { images, showToast } from './stores';
-import { currentImageIndex } from './current-image-target';
+import { showToast } from './stores';
+import { currentImageTarget } from './current-image-target';
 import type { ImageWithFile } from './api';
 
 export async function copyImageWithToast(image: ImageWithFile | null | undefined) {
@@ -29,5 +28,5 @@ export async function copyImageWithToast(image: ImageWithFile | null | undefined
 }
 
 export function copyCurrentImageToClipboard() {
-    return copyImageWithToast(get(images)[currentImageIndex()]);
+    return copyImageWithToast(currentImageTarget());
 }

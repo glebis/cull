@@ -125,12 +125,14 @@ export const imageLoadState = writable<ImageLoadState>({
 });
 
 // Navigation history stack
-export const viewHistory = writable<{ mode: ViewMode; focusedIndex: number }[]>([]);
+export const viewHistory = writable<{ mode: ViewMode; focusedIndex: number; anchorId?: string }[]>([]);
 
 export function navigateTo(mode: ViewMode) {
     const currentMode = get(viewMode);
     if (currentMode === mode) return;
-    viewHistory.update(h => [...h, { mode: currentMode, focusedIndex: get(focusedIndex) }]);
+    const index = get(focusedIndex);
+    const anchorId = currentMode === 'lineage' ? get(images)[index]?.image.id : undefined;
+    viewHistory.update(h => [...h, { mode: currentMode, focusedIndex: index, anchorId }]);
     if (mode === 'loupe') resetLoupeTransform();
     viewMode.set(mode);
 }
@@ -156,7 +158,13 @@ export function navigateBack(): boolean {
     const prev = history[history.length - 1];
     viewHistory.update(h => h.slice(0, -1));
     viewMode.set(prev.mode);
-    focusedIndex.set(prev.focusedIndex);
+    if (prev.anchorId) {
+        const items = get(images);
+        const anchor = items.findIndex(item => item.image.id === prev.anchorId);
+        focusedIndex.set(anchor >= 0 ? anchor : Math.min(prev.focusedIndex, Math.max(0, items.length - 1)));
+    } else {
+        focusedIndex.set(prev.focusedIndex);
+    }
     return true;
 }
 

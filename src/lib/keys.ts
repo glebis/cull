@@ -119,9 +119,7 @@ function scrollFocusedIntoView() {
 }
 
 function toggleSelect() {
-    const imgs = get(images);
-    const idx = get(focusedIndex);
-    const img = imgs[idx];
+    const img = get(focusedImage);
     if (!img) return;
     selectedIds.update(ids => {
         const next = new Set(ids);
@@ -132,7 +130,8 @@ function toggleSelect() {
         }
         return next;
     });
-    selectionAnchorIndex.set(idx);
+    const index = get(images).findIndex(item => item.image.id === img.image.id);
+    selectionAnchorIndex.set(index >= 0 ? index : null);
 }
 
 function showSelectionHistoryStatus(label: string) {
@@ -144,9 +143,7 @@ function showSelectionHistoryStatus(label: string) {
 }
 
 export async function handleStarRating(n: number, imageIndex?: number) {
-    const imgs = get(images);
-    const idx = imageIndex ?? get(focusedIndex);
-    const img = imgs[idx];
+    const img = imageIndex === undefined ? get(focusedImage) : get(images)[imageIndex];
     if (!img) return;
     // The shared action serializes same-image writes and repaints by id; the
     // images array and session can change while the save is queued or in
@@ -155,9 +152,7 @@ export async function handleStarRating(n: number, imageIndex?: number) {
 }
 
 export async function handleDecision(decision: ImageDecision, imageIndex?: number) {
-    const imgs = get(images);
-    const idx = imageIndex ?? get(focusedIndex);
-    const img = imgs[idx];
+    const img = imageIndex === undefined ? get(focusedImage) : get(images)[imageIndex];
     if (!img) return;
     try {
         await setDecision(img.image.id, decision, get(activeSession)?.id ?? null);
