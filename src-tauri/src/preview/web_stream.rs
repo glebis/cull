@@ -517,6 +517,28 @@ fn preview_web_stream_snapshot(
                 let provider = generation_run.as_ref().and_then(|run| run.provider.clone());
                 let model = generation_run.as_ref().and_then(|run| run.model.clone());
                 let mut fields = public_fields(&preview, slot, token, image);
+                if image.image.format.eq_ignore_ascii_case("pdf")
+                    && (preview.overlay.show_filename || preview.overlay.show_dimensions)
+                {
+                    let index = if slot == 0 {
+                        preview.pdf_page_index.unwrap_or(0)
+                    } else {
+                        0
+                    };
+                    if let Ok(Some((count, width, height))) =
+                        state.db.presentation_page(&image.image.id, index)
+                    {
+                        if preview.overlay.show_filename {
+                            fields["page"] =
+                                serde_json::json!(format!("Page {}/{}", index + 1, count));
+                        }
+                        if preview.overlay.show_dimensions {
+                            if let (Some(w), Some(h)) = (width, height) {
+                                fields["points"] = serde_json::json!(format!("{w:.0} × {h:.0} pt"));
+                            }
+                        }
+                    }
+                }
                 if preview.overlay.show_tags {
                     fields["tags"] = serde_json::json!(tags);
                 }
@@ -567,7 +589,7 @@ fn public_fields(
     if overlay.show_format {
         fields["format"] = json!(image.image.format);
     }
-    if overlay.show_dimensions {
+    if overlay.show_dimensions && !image.image.format.eq_ignore_ascii_case("pdf") {
         fields["width"] = json!(image.image.width);
         fields["height"] = json!(image.image.height);
     }
@@ -828,6 +850,7 @@ function details(snapshot) {
   });
   const parts = [];
   if (preview.overlay.showFilename) parts.push(text(item.filename));
+  if (item.page) parts.push(item.page);
   if (preview.overlay.showRating) parts.push(item.rating ? `${item.rating}★` : 'unrated');
   if (preview.overlay.showDecision) parts.push(text(item.decision));
   overlay.textContent = parts.join('  |  ');
@@ -843,12 +866,12 @@ function details(snapshot) {
     if (preview.overlay.showFilename) rows.push(`<div class="label">Filename</div><div class="value accent">${escapeHtml(item.filename)}</div>`);
     if (preview.overlay.showDecision) rows.push(`<div class="label">Status</div><div class="value">${escapeHtml(item.decision)}</div>`);
     if (preview.overlay.showRating) rows.push(`<div class="label">Rating</div><div class="value">${item.rating ? `${item.rating} star` : 'unrated'}</div>`);
-    if (preview.overlay.showDimensions) rows.push(`<div class="label">Size</div><div class="value">${item.width} × ${item.height}</div>`);
+    if (preview.overlay.showDimensions) rows.push(`<div class="label">Size</div><div class="value">${escapeHtml(item.points || (item.width ? item.width + ' × ' + item.height + ' px' : '—'))}</div>`);
     if (preview.overlay.showFormat) rows.push(`<div class="label">Format</div><div class="value">${escapeHtml(item.format)}</div>`);
     if (preview.overlay.showSource) rows.push(`<div class="label">Source</div><div class="value line-clamp">${escapeHtml(source)}</div>`);
     if (preview.overlay.showPrompt) rows.push(`<div class="label">Prompt</div><div class="value line-clamp">${escapeHtml(item.prompt)}</div>`);
     if (preview.overlay.showTags) rows.push(`<div class="label">Tags</div><div class="value line-clamp">${escapeHtml(item.tags.join(', '))}</div>`);
-    if (preview.overlay.showHistogram) rows.push(`<div class="label">Histogram</div><div class="value">${item.histogram ? `${item.histogram.pixel_count} px / ${item.histogram.source}` : 'unavailable'}</div>`);
+    if (preview.overlay.showHistogram && item.histogram) rows.push(`<div class="label">Histogram</div><div class="value">${item.histogram ? `${item.histogram.pixel_count} px / ${item.histogram.source}` : 'unavailable'}</div>`);
     rail.innerHTML = rows.join('');
   } else {
     rail.classList.remove('visible');

@@ -183,10 +183,10 @@ export async function handlePreviewDisplayMoveMonitor() {
         showToast('Move Preview Display', {
             detail: 'Choose display',
             duration: 12000,
-            actions: monitors.slice(0, 4).map((monitor, index) => ({
-                label: displayLabel(monitor, index),
+            actions: monitors.map((monitor, index) => ({
+                label: displayLabel(monitor, index) + ` · ${monitor.x}, ${monitor.y}`,
                 onclick: () => {
-                    placePreviewDisplay(monitor.id, false).catch((e) => {
+                    placePreviewDisplay(monitor.id, null).catch((e) => {
                         showToast('Preview Display move failed', { detail: String(e), type: 'error', duration: 8000 });
                     });
                 },

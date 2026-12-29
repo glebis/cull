@@ -430,7 +430,7 @@ export async function listPreviewDisplayMonitors(): Promise<PreviewDisplayMonito
     return invoke<PreviewDisplayMonitor[]>('list_preview_display_monitors');
 }
 
-export async function placePreviewDisplay(monitorId: string | null, fullscreen: boolean): Promise<string> {
+export async function placePreviewDisplay(monitorId: string | null, fullscreen: boolean | null): Promise<string> {
     return invoke<string>('place_preview_display', { monitorId, fullscreen });
 }
 

@@ -8,6 +8,7 @@
     import { toPng } from 'html-to-image';
     import {
         renderPdfPage,
+        listPdfPages,
         getMediaAssetForImage,
         getGenerationRun,
         getImageHistogram,
@@ -75,7 +76,7 @@
     let headerHideTimer: ReturnType<typeof setTimeout> | null = null;
     let captureRoot: HTMLDivElement;
 
-    type PdfFrame = { id: string; index: number; url: string; width: number; height: number };
+    type PdfFrame = { edge: number; count: number; points: string; id: string; index: number; url: string; width: number; height: number };
     let unavailableId = $state<string | null>(null);
     let pendingFrame = $state(false);
     let pdfFrame = $state<PdfFrame | null>(null);
@@ -86,20 +87,33 @@
         if (old && old !== frame) void tick().then(() => URL.revokeObjectURL(old.url));
     }
 
+    let density = $state(1);
+    let renderEdge = $derived(Math.min(4096, Math.max(1536, 512 * Math.ceil(
+        Math.max(stageWidth, stageHeight) * density * Math.max(1, previewZoom) / 512
+    ))));
+    $effect(() => {
+        const current = pdfFrame;
+        if (!current || current.edge === renderEdge || pendingFrame || unavailableId || !previewState) return;
+        const state = previewState;
+        const timer = setTimeout(() => void applyPreviewState(state, true), 160);
+        return () => clearTimeout(timer);
+    });
     async function renderPage(id: string, index: number, seq: number): Promise<PdfFrame | null> {
-        if (pdfFrame?.id === id && pdfFrame.index === index) return pdfFrame;
+        const edge = renderEdge;
+        if (pdfFrame?.id === id && pdfFrame.index === index && pdfFrame.edge === edge) return pdfFrame;
         const asset = await getMediaAssetForImage(id);
         if (seq !== requestSeq) return null;
         if (!asset) throw new Error('Missing PDF asset');
-        const edge = Math.min(4096, Math.max(2048, Math.ceil(Math.max(stageWidth, stageHeight) * window.devicePixelRatio)));
-        const bytes = await renderPdfPage(asset.id, index, edge);
+        const [bytes, pages] = await Promise.all([renderPdfPage(asset.id, index, edge), listPdfPages(asset.id).catch(() => [])]);
+        const page = pages.find(p => p.page_index === index);
+        const points = page?.width_points && page.height_points ? `${Math.round(page.width_points)} × ${Math.round(page.height_points)} pt` : '';
         if (seq !== requestSeq) return null;
         const url = URL.createObjectURL(new Blob([bytes], { type: 'image/png' }));
         const decoded = new Image();
         decoded.src = url;
         try {
             await decoded.decode();
-            if (seq === requestSeq) return { id, index, url, width: decoded.naturalWidth, height: decoded.naturalHeight };
+            if (seq === requestSeq) return { id, index, url, edge, points, count: pages.length || asset.page_count || 0, width: decoded.naturalWidth, height: decoded.naturalHeight };
         } catch (error) {
             URL.revokeObjectURL(url);
             throw error;
@@ -112,7 +126,7 @@
     let filename = $derived(image?.path.split('/').pop() ?? '');
     let rating = $derived(image?.selection?.star_rating ?? 0);
     let decision = $derived(image?.selection?.decision ?? 'undecided');
-    let dimensions = $derived(pdfFrame ? `${pdfFrame.width}x${pdfFrame.height}` : image ? `${image.image.width}x${image.image.height}` : '');
+    let dimensions = $derived(pdfFrame ? [pdfFrame.points, `${pdfFrame.width} × ${pdfFrame.height} px`].filter(Boolean).join(' · ') : image ? `${image.image.width}x${image.image.height}` : '');
     let promptPreview = $derived(generationRun?.prompt ?? image?.image.ai_prompt ?? '');
     let sourceSummary = $derived([
         image?.source_label,
@@ -375,7 +389,7 @@
         const tagsPromise = next.overlay.showTags
             ? listImageTags(imageId).catch(() => [])
             : Promise.resolve([]);
-        const histogramPromise = next.overlay.showHistogram
+        const histogramPromise = next.overlay.showHistogram && image?.image.format.toLowerCase() !== 'pdf'
             ? getImageHistogram(imageId).catch(() => null)
             : Promise.resolve(null);
 
@@ -566,6 +580,32 @@
     }
 
     onMount(() => {
+        let pixelQuery: MediaQueryList;
+        function observeDensity() {
+            pixelQuery?.removeEventListener('change', observeDensity);
+            density = window.devicePixelRatio || 1;
+            pixelQuery = matchMedia(`(resolution: ${density}dppx)`);
+            pixelQuery.addEventListener('change', observeDensity);
+        }
+        observeDensity();
+        let refreshing = false;
+        const refresh = setInterval(async () => {
+            if (refreshing || pendingFrame || !previewState || !image || loadState !== 'ready') return;
+            const state = previewState;
+            const seq = requestSeq;
+            const overlay = state.overlay;
+            if (!(overlay.showRating || overlay.showDecision || overlay.showFilename || railVisible)) return;
+            refreshing = true;
+            try {
+                const records = await getImagesByIds(previewStateImageIds(state));
+                if (seq !== requestSeq || disposed) return;
+                const byId = new Map(records.map(record => [record.image.id, record]));
+                displayImages = displayImages.map(old => byId.get(old.image.id) ?? old);
+                image = displayImages[0];
+                if (image && railVisible) await loadDetails(state,image.image.id,seq);
+            } catch (error) { console.warn('Preview metadata refresh failed',error); }
+            finally { refreshing = false; }
+        }, 1200);
         const observer = new ResizeObserver((entries) => {
             const rect = entries[0]?.contentRect;
             if (!rect) return;
@@ -608,6 +648,8 @@
             stateUnlisten.then((fn) => fn());
             captureUnlisten.then((fn) => fn());
             observer.disconnect();
+            clearInterval(refresh);
+            pixelQuery.removeEventListener('change', observeDensity);
             clearHeaderHideTimer();
             clearCaptureStatusTimer();
         };
@@ -706,6 +748,7 @@
                 >
                     {#if previewState?.overlay.showFilename}
                         <div class="info-primary">{filename}</div>
+                        {#if pdfFrame?.count}<div class="info-row">Page {pdfFrame.index + 1}/{pdfFrame.count}</div>{/if}
                     {/if}
                     {#if previewState?.overlay.showRating || previewState?.overlay.showDecision}
                         <div class="info-row">
@@ -740,7 +783,7 @@
                                 <div class="value tag-list line-clamp">{tagSummary || 'No tags'}</div>
                             {/if}
                         </div>
-                        {#if previewState?.overlay.showHistogram}
+                        {#if previewState?.overlay.showHistogram && image.image.format.toLowerCase() !== 'pdf'}
                             <div class="histogram-panel" aria-label="RGB histogram">
                                 {#if histogram}
                                     <svg class="histogram-svg" viewBox="0 0 255 64" preserveAspectRatio="none">

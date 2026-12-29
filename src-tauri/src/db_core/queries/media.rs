@@ -231,6 +231,17 @@ impl Database {
         Ok(deleted as u32)
     }
 
+    pub fn presentation_page(
+        &self,
+        image: &str,
+        index: u32,
+    ) -> Result<Option<(u32, Option<f64>, Option<f64>)>> {
+        self.conn.lock().query_row(
+            "SELECT a.page_count,p.width_points,p.height_points FROM media_assets a JOIN pdf_pages p ON p.media_asset_id=a.id WHERE a.primary_image_id=?1 AND p.page_index=?2",
+            params![image,index], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?))
+        ).optional()
+    }
+
     pub fn list_pdf_pages(&self, media_asset_id: &str) -> Result<Vec<PdfPage>> {
         let conn = self.conn.lock();
         let mut stmt = conn.prepare(
