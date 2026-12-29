@@ -320,6 +320,8 @@ mod gui_launch_tests {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(target_os = "macos")]
+    db_core::pdf::run_worker();
     let args = <cli::CliArgs as clap::Parser>::parse();
     let start_hidden = args.tray;
     let launch_path = args.launch_path.clone();
@@ -625,6 +627,7 @@ pub fn run() {
             commands::media::get_media_asset_for_image,
             commands::media::list_media_files,
             commands::media::list_pdf_pages,
+            commands::media::render_pdf_page,
             commands::catalog::list_catalog_presets,
             commands::catalog::get_catalog_preset,
             commands::catalog::list_catalog_fields,

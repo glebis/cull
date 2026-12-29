@@ -1,10 +1,13 @@
 <script lang="ts">
+    import { previewPage } from '../pdf-render';
     import { convertFileSrc } from '@tauri-apps/api/core';
     import { listen } from '@tauri-apps/api/event';
     import { save as saveDialog } from '@tauri-apps/plugin-dialog';
     import { onMount, tick } from 'svelte';
     import { toPng } from 'html-to-image';
     import {
+        renderPdfPage,
+        getMediaAssetForImage,
         getGenerationRun,
         getImageHistogram,
         getImagesByIds,
@@ -75,11 +78,44 @@
     let blankMessageTimer: ReturnType<typeof setTimeout> | null = null;
     let captureRoot: HTMLDivElement;
 
+    type PdfFrame = { id: string; index: number; url: string; width: number; height: number };
+    let unavailableId = $state<string | null>(null);
+    let pendingFrame = $state(false);
+    let pdfFrame = $state<PdfFrame | null>(null);
+
+    function replacePdfFrame(frame: PdfFrame | null) {
+        const old = pdfFrame;
+        pdfFrame = frame;
+        if (old && old !== frame) void tick().then(() => URL.revokeObjectURL(old.url));
+    }
+
+    async function renderPage(id: string, index: number, seq: number): Promise<PdfFrame | null> {
+        if (pdfFrame?.id === id && pdfFrame.index === index) return pdfFrame;
+        const asset = await getMediaAssetForImage(id);
+        if (seq !== requestSeq) return null;
+        if (!asset) throw new Error('Missing PDF asset');
+        const edge = Math.min(4096, Math.max(2048, Math.ceil(Math.max(stageWidth, stageHeight) * window.devicePixelRatio)));
+        const bytes = await renderPdfPage(asset.id, index, edge);
+        if (seq !== requestSeq) return null;
+        const url = URL.createObjectURL(new Blob([bytes], { type: 'image/png' }));
+        const decoded = new Image();
+        decoded.src = url;
+        try {
+            await decoded.decode();
+            if (seq === requestSeq) return { id, index, url, width: decoded.naturalWidth, height: decoded.naturalHeight };
+        } catch (error) {
+            URL.revokeObjectURL(url);
+            throw error;
+        }
+        URL.revokeObjectURL(url);
+        return null;
+    }
+
     let imageSrc = $derived(image ? displayImageSrc(image) : '');
     let filename = $derived(image?.path.split('/').pop() ?? '');
     let rating = $derived(image?.selection?.star_rating ?? 0);
     let decision = $derived(image?.selection?.decision ?? 'undecided');
-    let dimensions = $derived(image ? `${image.image.width}x${image.image.height}` : '');
+    let dimensions = $derived(pdfFrame ? `${pdfFrame.width}x${pdfFrame.height}` : image ? `${image.image.width}x${image.image.height}` : '');
     let promptPreview = $derived(generationRun?.prompt ?? image?.image.ai_prompt ?? '');
     let sourceSummary = $derived([
         image?.source_label,
@@ -98,6 +134,7 @@
     let previewZoomLabel = $derived(`${Math.round(previewZoom * 100)}%`);
 
     function displayImageSrc(img: ImageWithFile): string {
+        if (pdfFrame?.id === img.image.id) return pdfFrame.url;
         return convertFileSrc(previewDisplayImageSourcePath(img, sourceLoadFailures[img.image.id] === true));
     }
 
@@ -141,6 +178,7 @@
 
     function currentImageSize() {
         if (!image) return null;
+        if (pdfFrame?.id === image.image.id) return pdfFrame;
         return { width: image.image.width, height: image.image.height };
     }
 
@@ -372,6 +410,8 @@
     }
 
     async function applyPreviewState(next: PreviewState) {
+        if (previewState && next.version <= previewState.version) return;
+        pendingFrame = false;
         previewState = next;
         sourceLoadFailures = {};
         resetDetails();
@@ -381,6 +421,7 @@
             requestSeq++;
             image = null;
             displayImages = [];
+            replacePdfFrame(null);
             loadState = 'blanked';
             showBlankMessageTemporarily();
             return;
@@ -394,17 +435,28 @@
             requestSeq++;
             image = null;
             displayImages = [];
+            replacePdfFrame(null);
             loadState = 'empty';
             return;
         }
 
         const seq = ++requestSeq;
-        loadState = 'loading';
+        pendingFrame = true;
+        if (!pdfFrame) loadState = 'loading';
 
         try {
             const records = await getImagesByIds(requestedIds);
             if (seq !== requestSeq) return;
+            const focused = records.find(record => record.image.id === next.image_id);
+            const index = next.pdf_page_index ?? 0;
+            const { frame, unavailable } = focused?.image.format.toLowerCase() === 'pdf'
+                ? await previewPage(index, () => renderPage(focused.image.id, index, seq))
+                : { frame: null, unavailable: false };
+            if (seq !== requestSeq) return;
             rememberPreviewView();
+            pendingFrame = false;
+            unavailableId = unavailable && focused ? focused.image.id : null;
+            replacePdfFrame(frame);
             const byId = new Map(records.map((record) => [record.image.id, record]));
             displayImages = requestedIds
                 .map((id) => byId.get(id))
@@ -420,6 +472,8 @@
             console.error('Failed to load Preview Display image:', e);
             image = null;
             displayImages = [];
+            replacePdfFrame(null);
+            pendingFrame = false;
             loadState = 'error';
         }
     }
@@ -438,7 +492,7 @@
     }
 
     async function capturePreviewPng(): Promise<string> {
-        if (!captureRoot || loadState !== 'ready') {
+        if (pendingFrame || unavailableId || !captureRoot || loadState !== 'ready') {
             throw new Error('Preview Display has no rendered content to capture');
         }
         capturing = true;
@@ -500,7 +554,8 @@
             previewState.frozen,
             previewState.blanked,
             previewState.layout,
-            previewStateImageIds(previewState)
+            previewStateImageIds(previewState),
+            previewState.pdf_page_index
         );
         await applyPreviewState(next);
         try {
@@ -569,6 +624,8 @@
         scheduleHeaderHide();
 
         return () => {
+            requestSeq++;
+            replacePdfFrame(null);
             stateUnlisten.then((fn) => fn());
             captureUnlisten.then((fn) => fn());
             observer.disconnect();
@@ -607,6 +664,9 @@
     >
         {#if loadState === 'ready' && image}
             {#if previewState?.layout === 'single' || displayImages.length === 1}
+                {#if unavailableId === image.image.id}
+                    <span>Page unavailable</span>
+                {:else}
                 <img
                     class="preview-image"
                     class:zoomed={previewZoom > 1}
@@ -621,6 +681,7 @@
                     onpointerup={stopPreviewDrag}
                     onpointercancel={stopPreviewDrag}
                 />
+                {/if}
             {:else}
                 <div
                     class="preview-layout"
@@ -629,6 +690,9 @@
                 >
                     {#each displayImages as displayImage (displayImage.image.id)}
                         <figure class="preview-tile">
+                            {#if unavailableId === displayImage.image.id}
+                                <span>Page unavailable</span>
+                            {:else}
                             <img
                                 class="preview-tile-image"
                                 src={displayImageSrc(displayImage)}
@@ -636,6 +700,7 @@
                                 draggable="false"
                                 onerror={() => handleImageError(displayImage)}
                             />
+                            {/if}
                             {#if previewState?.overlay.showFilename || previewState?.overlay.showRating || previewState?.overlay.showDecision}
                                 <figcaption class="preview-tile-caption">
                                     {#if previewState?.overlay.showFilename}

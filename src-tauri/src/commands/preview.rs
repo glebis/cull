@@ -47,6 +47,7 @@ pub async fn update_preview_state(
     overlay: PreviewOverlayConfig,
     frozen: Option<bool>,
     blanked: Option<bool>,
+    pdf_page_index: Option<u32>,
 ) -> Result<PreviewState, String> {
     let preview_state = state.preview_state.update(
         image_id,
@@ -56,6 +57,7 @@ pub async fn update_preview_state(
         overlay,
         frozen,
         blanked,
+        pdf_page_index,
     );
     app.emit(PREVIEW_STATE_CHANGED_EVENT, preview_state.clone())
         .map_err(|e| format!("Failed to emit preview state update: {}", e))?;

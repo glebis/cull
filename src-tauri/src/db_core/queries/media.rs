@@ -174,8 +174,34 @@ impl Database {
         rows.collect()
     }
 
+    // Readers in Loupe and Preview Display must never see a partially indexed document.
+    pub fn replace_pdf_pages(
+        &self,
+        asset_id: &str,
+        title: Option<&str>,
+        pages: &[PdfPage],
+    ) -> Result<()> {
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction()?;
+        tx.execute(
+            "UPDATE media_assets SET page_count = ?1, title = COALESCE(?2, title) WHERE id = ?3",
+            params![pages.len() as i64, title, asset_id],
+        )?;
+        tx.execute(
+            "DELETE FROM pdf_pages WHERE media_asset_id = ?1",
+            params![asset_id],
+        )?;
+        for page in pages {
+            Self::write_pdf_page(&tx, page)?;
+        }
+        tx.commit()
+    }
+
     pub fn upsert_pdf_page(&self, page: &PdfPage) -> Result<()> {
-        let conn = self.conn.lock();
+        Self::write_pdf_page(&self.conn.lock(), page)
+    }
+
+    fn write_pdf_page(conn: &rusqlite::Connection, page: &PdfPage) -> Result<()> {
         conn.execute(
             "INSERT OR REPLACE INTO pdf_pages (
                 id, media_asset_id, page_index, width_points, height_points,

@@ -1,6 +1,7 @@
 // Copyright (c) 2026-present Gleb Kalinin. Architecture and design by author.
 // Implementation assisted by Claude (Anthropic). See AUTHORSHIP.md.
 
+import { latestRender } from './pdf-render';
 import { invoke } from '@tauri-apps/api/core';
 import type { LibraryScope, SelectionSourceScope } from './library-scope';
 
@@ -370,6 +371,7 @@ export interface PreviewOverlayConfig {
 }
 
 export interface PreviewState {
+    pdf_page_index?: number | null;
     image_id: string | null;
     image_ids: string[];
     display_mode: PreviewDisplayMode;
@@ -460,8 +462,10 @@ export async function updatePreviewState(
     blanked?: boolean,
     layout?: PreviewDisplayLayout,
     imageIds?: string[],
+    pdfPageIndex?: number | null,
 ): Promise<PreviewState> {
     return invoke<PreviewState>('update_preview_state', {
+        pdfPageIndex,
         imageId,
         imageIds: imageIds ?? (imageId ? [imageId] : []),
         displayMode,
@@ -698,6 +702,11 @@ export async function getMediaAssetForImage(imageId: string): Promise<MediaAsset
 export async function listMediaFiles(mediaAssetId: string): Promise<MediaFile[]> {
     return invoke<MediaFile[]>('list_media_files', { mediaAssetId });
 }
+
+
+export const renderPdfPage = latestRender(async (mediaAssetId: string, pageIndex: number, edge: number): Promise<ArrayBuffer> => {
+    return invoke<ArrayBuffer>('render_pdf_page', { mediaAssetId, pageIndex, edge });
+});
 
 export async function listPdfPages(mediaAssetId: string): Promise<PdfPage[]> {
     return invoke<PdfPage[]>('list_pdf_pages', { mediaAssetId });

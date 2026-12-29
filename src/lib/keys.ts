@@ -765,13 +765,11 @@ function handleLoupeKeys(e: KeyboardEvent) {
         return;
     }
 
-    if (e.key === 'PageUp' || e.key === 'PageDown') {
-        const img = get(focusedImage);
-        if (!img || img.image.format.toLowerCase() !== 'pdf') {
-            return;
-        }
+    const previousPage = e.key === 'ArrowUp' || e.key === 'PageUp';
+    const nextPage = e.key === 'ArrowDown' || e.key === 'PageDown';
+    if ((previousPage || nextPage) && get(focusedImage)?.image.format.toLowerCase() === 'pdf') {
         e.preventDefault();
-        window.dispatchEvent(new CustomEvent(e.key === 'PageUp' ? 'loupe-pdf-page-prev' : 'loupe-pdf-page-next'));
+        window.dispatchEvent(new CustomEvent(previousPage ? 'loupe-pdf-page-prev' : 'loupe-pdf-page-next'));
         return;
     }
 

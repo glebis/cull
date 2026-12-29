@@ -39,8 +39,10 @@ fn preview_state_update_round_trips_image_and_overlay_config() {
         overlay,
         Some(true),
         Some(false),
+        Some(2),
     );
 
+    assert_eq!(state.pdf_page_index, Some(2));
     assert_eq!(state.image_id.as_deref(), Some("img-42"));
     assert_eq!(state.image_ids, vec!["img-42", "img-43"]);
     assert_eq!(state.display_mode, PreviewDisplayMode::ClientReview);
@@ -62,6 +64,7 @@ fn preview_state_version_increments_on_each_update() {
         PreviewOverlayConfig::default(),
         None,
         None,
+        None,
     );
     let second = store.update(
         Some("img-2".to_string()),
@@ -71,6 +74,7 @@ fn preview_state_version_increments_on_each_update() {
         PreviewOverlayConfig::default(),
         Some(false),
         Some(true),
+        None,
     );
 
     assert_eq!(first.version, 1);
@@ -92,6 +96,7 @@ fn preview_state_supports_concurrent_read_write_access() {
                     PreviewDisplayMode::ImageOnly,
                     None,
                     PreviewOverlayConfig::default(),
+                    None,
                     None,
                     None,
                 );

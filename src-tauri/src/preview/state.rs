@@ -82,6 +82,7 @@ impl Default for PreviewOverlayConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PreviewState {
     pub image_id: Option<String>,
+    pub pdf_page_index: Option<u32>,
     pub image_ids: Vec<String>,
     pub display_mode: PreviewDisplayMode,
     pub layout: PreviewDisplayLayout,
@@ -96,6 +97,7 @@ impl Default for PreviewState {
     fn default() -> Self {
         Self {
             image_id: None,
+            pdf_page_index: None,
             image_ids: Vec::new(),
             display_mode: PreviewDisplayMode::ImageOnly,
             layout: PreviewDisplayLayout::Single,
@@ -127,10 +129,12 @@ impl PreviewStateStore {
         overlay: PreviewOverlayConfig,
         frozen: Option<bool>,
         blanked: Option<bool>,
+        pdf_page_index: Option<u32>,
     ) -> PreviewState {
         let mut state = self.state.lock();
         state.image_ids = image_ids.unwrap_or_else(|| image_id.iter().cloned().collect());
         state.image_id = image_id.or_else(|| state.image_ids.first().cloned());
+        state.pdf_page_index = state.image_id.as_ref().and(pdf_page_index);
         state.display_mode = display_mode;
         if let Some(layout) = layout {
             state.layout = layout;

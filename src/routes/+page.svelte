@@ -59,6 +59,7 @@
         parsePreviewDisplayLayout,
         parsePreviewDisplayMode,
         parsePreviewDisplayOverlay,
+        loupePdfPage,
         previewDisplayAlwaysOnTop,
         previewDisplayBlanked,
         previewDisplayFrozen,
@@ -411,7 +412,11 @@
             $previewDisplayBlanked,
             $previewDisplayLayout
         );
+        const pdfPageIndex = $previewDisplayBlanked ? null
+            : $previewDisplayFrozen ? previewSyncState?.pdf_page_index ?? null
+            : $loupePdfPage?.imageId === imageId ? $loupePdfPage.index : null;
         const syncKey = JSON.stringify({
+            pdfPageIndex,
             imageId,
             imageIds,
             displayMode: $previewDisplayMode,
@@ -423,15 +428,20 @@
         });
         if (syncKey === lastPreviewSyncKey) return;
         lastPreviewSyncKey = syncKey;
-        previewSyncState = await updatePreviewState(
+        const next = await updatePreviewState(
             imageId,
             $previewDisplayMode ?? payload.displayMode,
             $previewDisplayOverlay ?? payload.overlay,
             $previewDisplayFrozen,
             $previewDisplayBlanked,
             $previewDisplayLayout ?? payload.layout,
-            imageIds
+            imageIds,
+            pdfPageIndex
         );
+        // Blanking hides the presentation without replacing its frozen selection.
+        if (!next.blanked && (!previewSyncState || next.version > previewSyncState.version)) {
+            previewSyncState = next;
+        }
     }
 
     function handleWindowKeydown(event: KeyboardEvent) {
