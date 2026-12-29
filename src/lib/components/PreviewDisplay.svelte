@@ -113,7 +113,7 @@
         decoded.src = url;
         try {
             await decoded.decode();
-            if (seq === requestSeq) return { id, index, url, edge, points, count: pages.length || asset.page_count || 0, width: decoded.naturalWidth, height: decoded.naturalHeight };
+            if (seq === requestSeq) return { id, index, url, edge, points, count: Math.max(pages.length, asset.page_count ?? 0, index + 1), width: decoded.naturalWidth, height: decoded.naturalHeight };
         } catch (error) {
             URL.revokeObjectURL(url);
             throw error;

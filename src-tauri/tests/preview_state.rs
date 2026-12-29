@@ -146,6 +146,23 @@ fn frozen_selection_survives_blank_and_document_changes() {
         let initial = send("original", 2, false, false);
         send("original", 2, true, false);
         assert_eq!(send("original", 6, true, false).pdf_page_index, Some(2));
+        let changed = store.update(
+            Some("private".into()),
+            None,
+            PreviewDisplayMode::MetadataReview,
+            Some(PreviewDisplayLayout::Single),
+            PreviewOverlayConfig {
+                show_filename: true,
+                ..Default::default()
+            },
+            Some(true),
+            Some(false),
+            Some(11),
+        );
+        assert_eq!(changed.layout, layout);
+        assert!(changed.overlay.show_filename);
+        assert_eq!(changed.pdf_page_index, Some(2));
+        assert_eq!(changed.image_ids, initial.image_ids);
         let blank = send("other", 11, true, true);
         assert!(
             blank.image_ids.is_empty()
