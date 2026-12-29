@@ -66,7 +66,9 @@ pub fn render(path: &Path, index: u32, edge: u32) -> Result<Vec<u8>, String> {
     request(path, index, edge)
 }
 
-pub fn metrics(path: &Path) -> Result<Vec<(u32, Option<f64>, Option<f64>)>, String> {
+type PageMetrics = (u32, Option<f64>, Option<f64>);
+
+pub fn metrics(path: &Path) -> Result<Vec<PageMetrics>, String> {
     let data = request(path, 0, 0)?;
     std::str::from_utf8(&data)
         .map_err(|e| e.to_string())?

@@ -1,12 +1,17 @@
+#include <errno.h>
 #include <unistd.h>
 #import <Foundation/Foundation.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import <ImageIO/ImageIO.h>
 
 // The worker writes either page sizes in points or one lossless sRGB raster.
+static CGRect visibleBox(CGPDFPageRef page) {
+    return CGRectIntersection(CGPDFPageGetBoxRect(page, kCGPDFCropBox),
+                              CGPDFPageGetBoxRect(page, kCGPDFMediaBox));
+}
+
 static CGSize visibleSize(CGPDFPageRef page) {
-    CGRect crop = CGRectIntersection(CGPDFPageGetBoxRect(page, kCGPDFCropBox),
-                                     CGPDFPageGetBoxRect(page, kCGPDFMediaBox));
+    CGRect crop = visibleBox(page);
     if (CGRectIsEmpty(crop) || !isfinite(crop.size.width) || !isfinite(crop.size.height))
         return CGSizeZero;
     if (CGPDFPageGetRotationAngle(page) % 180)
@@ -33,7 +38,7 @@ static bool drawPage(CGPDFPageRef page, unsigned edge, int fd) {
     CGContextScaleCTM(ctx, dest.size.width / size.width, dest.size.height / size.height);
     CGRect points = CGRectMake(0, 0, size.width, size.height);
     CGContextConcatCTM(ctx, CGPDFPageGetDrawingTransform(page, kCGPDFCropBox, points, 0, true));
-    CGContextClipToRect(ctx, CGPDFPageGetBoxRect(page, kCGPDFCropBox));
+    CGContextClipToRect(ctx, visibleBox(page));
     CGContextDrawPDFPage(ctx, page);
     CGImageRef image = CGBitmapContextCreateImage(ctx);
     CGContextRelease(ctx);
@@ -48,7 +53,15 @@ static bool drawPage(CGPDFPageRef page, unsigned edge, int fd) {
         CFRelease(out);
     }
     CGImageRelease(image);
-    if (ok) ok = write(fd, data.bytes, data.length) == (ssize_t)data.length;
+    const uint8_t *bytes = data.bytes;
+    size_t remaining = data.length;
+    while (ok && remaining) {
+        ssize_t written = write(fd, bytes, remaining);
+        if (written < 0 && errno == EINTR) continue;
+        if (written <= 0) return false;
+        bytes += written;
+        remaining -= written;
+    }
     return ok;
 }
 
