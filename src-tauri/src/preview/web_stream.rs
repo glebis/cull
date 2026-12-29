@@ -78,8 +78,41 @@ struct PreviewWebStreamHandle {
     cancel: CancellationToken,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+struct RasterKey(String, u32, u32);
+
+// One entry and one render in flight. All viewers of this presentation reuse it.
+#[derive(Debug, Default)]
+struct RasterCache(tokio::sync::Mutex<Option<(RasterKey, Bytes)>>);
+
+impl RasterCache {
+    async fn get(
+        &self,
+        key: RasterKey,
+        valid: impl Fn() -> bool,
+        render: impl FnOnce() -> Result<Vec<u8>, String> + Send + 'static,
+    ) -> Option<Bytes> {
+        let mut slot = self.0.lock().await;
+        if !valid() {
+            return None;
+        }
+        if let Some((cached, bytes)) = slot.as_ref() {
+            if cached == &key {
+                return Some(bytes.clone());
+            }
+        }
+        let bytes = Bytes::from(tokio::task::spawn_blocking(render).await.ok()?.ok()?);
+        if !valid() {
+            return None;
+        }
+        *slot = Some((key, bytes.clone()));
+        Some(bytes)
+    }
+}
+
 #[derive(Default)]
 pub struct PreviewWebStreamController {
+    raster: RasterCache,
     inner: Mutex<Option<PreviewWebStreamHandle>>,
     histogram_cache: Mutex<HashMap<String, ImageHistogram>>,
 }
@@ -555,7 +588,7 @@ async fn serve_preview_web_stream_image(
     let Some(image_id) = presented(&preview, slot, version) else {
         return text_response(StatusCode::FORBIDDEN, "Forbidden");
     };
-    let path = {
+    let (path, is_pdf) = {
         let state = app.state::<AppState>();
         let images = match state.db.get_images_by_ids(&[image_id]) {
             Ok(images) => images,
@@ -566,15 +599,43 @@ async fn serve_preview_web_stream_image(
         let Some(image) = images.first() else {
             return text_response(StatusCode::NOT_FOUND, "Not Found");
         };
-        if image.image.format.eq_ignore_ascii_case("pdf")
-            && slot == 0
-            && preview.pdf_page_index.unwrap_or(0) != 0
-        {
-            return text_response(StatusCode::NOT_FOUND, "Page unavailable");
-        }
-        preview_image_file_for_web_stream(image, &state.app_data_dir)
+        let pdf = image.image.format.eq_ignore_ascii_case("pdf");
+        (
+            if pdf {
+                PathBuf::from(&image.path)
+            } else {
+                preview_image_file_for_web_stream(image, &state.app_data_dir)
+            },
+            pdf,
+        )
     };
-
+    if is_pdf {
+        #[cfg(target_os = "macos")]
+        {
+            let page = if slot == 0 {
+                preview.pdf_page_index.unwrap_or(0)
+            } else {
+                0
+            };
+            let edge = 2560;
+            let valid =
+                || !cancel.is_cancelled() && presented(&current(), slot, version) == Some(image_id);
+            let state = app.state::<AppState>();
+            let result = state
+                .preview_web_stream
+                .raster
+                .get(
+                    RasterKey(image_id.to_owned(), page, edge),
+                    valid,
+                    move || crate::db_core::pdf::render(&path, page, edge),
+                )
+                .await;
+            if let Some(bytes) = result.filter(|_| valid()) {
+                return bytes_response(StatusCode::OK, "image/png", bytes);
+            }
+        }
+        return text_response(StatusCode::NOT_FOUND, "Page unavailable");
+    }
     let mime = mime_for_image_path(&path);
     let result = tokio::fs::read(&path).await;
     if cancel.is_cancelled() || presented(&current(), slot, version) != Some(image_id) {
@@ -673,7 +734,7 @@ html, body { margin: 0; width: 100%; height: 100%; background: var(--bg); color:
 <script>
 const params = new URLSearchParams(location.search);
 const token = params.get('token') || '';
-const image = document.getElementById('image');
+let image = document.getElementById('image');
 const layout = document.getElementById('layout');
 const empty = document.getElementById('empty');
 const overlay = document.getElementById('overlay');
@@ -689,39 +750,82 @@ function escapeHtml(value) {
     "'": '&#39;'
   })[char]);
 }
+let content = '', fingerprint = '', pending = '', generation = 0, latest;
+function clearPresentation(message) {
+  generation++;
+  content = pending = fingerprint = '';
+  image.removeAttribute('src');
+  image.style.display = layout.style.display = overlay.style.display = 'none';
+  overlay.textContent = '';
+  rail.replaceChildren();
+  rail.classList.remove('visible');
+  layout.replaceChildren();
+  empty.style.display = message ? 'block' : 'none';
+  empty.textContent = message;
+}
 function render(snapshot) {
-  const preview = snapshot.preview;
-  const items = snapshot.images && snapshot.images.length ? snapshot.images : (snapshot.image ? [snapshot.image] : []);
-  const item = items[0];
+  const {preview, images: items} = snapshot;
   if (preview.version < lastVersion) return;
-  if (preview.version === lastVersion && item && image.src.endsWith(item.url)) return;
   lastVersion = preview.version;
-  if (!item || preview.blanked) {
-    image.removeAttribute('src');
-    image.style.display = 'none';
-    layout.style.display = 'none';
-    layout.innerHTML = '';
-    empty.style.display = 'block';
-    empty.textContent = preview.blanked ? '' : 'Waiting for Preview Display';
-    overlay.textContent = ''; rail.innerHTML = ''; rail.classList.remove('visible');
-    overlay.style.display = 'none';
-    rail.classList.remove('visible');
-    rail.innerHTML = '';
+  latest = snapshot;
+  if (preview.blanked || !items.length) {
+    clearPresentation(preview.blanked ? '' : 'Waiting for Preview Display');
     return;
   }
-  if (preview.layout === 'single' || items.length === 1) {
-    image.src = item.url;
-    image.style.display = 'block';
-    layout.style.display = 'none';
-    layout.innerHTML = '';
-  } else {
-    image.removeAttribute('src');
-    image.style.display = 'none';
-    layout.dataset.layout = preview.layout || 'grid';
-    layout.style.display = 'grid';
-    layout.innerHTML = items.map((entry) => `<figure class="tile"><img src="${entry.url}" alt=""><figcaption>${preview.overlay.showFilename ? escapeHtml(entry.filename) : ''}</figcaption></figure>`).join('');
-  }
-  empty.style.display = 'none';
+  const key = JSON.stringify([preview.layout, items.map(i => i.url)]);
+  if (pending === key) return;
+  if (content === key) { details(snapshot); return; }
+  const seq = ++generation;
+  pending = key;
+  // Decode outside the polling loop so a newer blank can take effect immediately.
+  Promise.all(items.map(async item => {
+    const node = new Image();
+    node.src = item.url;
+    node.alt = '';
+    try { await node.decode(); return node; } catch { return null; }
+  })).then(nodes => {
+    if (seq !== generation) return;
+    pending = '';
+    if (!nodes.some(Boolean)) { clearPresentation('Page unavailable'); return; }
+    const single = preview.layout === 'single' || nodes.length === 1;
+    layout.replaceChildren();
+    if (single) {
+      nodes[0].id = 'image';
+      image.replaceWith(nodes[0]);
+      image = nodes[0];
+      image.style.display = 'block';
+      layout.style.display = 'none';
+    } else {
+      image.removeAttribute('src');
+      image.style.display = 'none';
+      layout.dataset.layout = preview.layout;
+      layout.style.display = 'grid';
+      for (const node of nodes) {
+        const tile = document.createElement('figure');
+        tile.className = 'tile';
+        tile.append(node || 'Page unavailable', document.createElement('figcaption'));
+        layout.append(tile);
+      }
+    }
+    empty.style.display = 'none';
+    content = nodes.every(Boolean) ? key : '';
+    fingerprint = '';
+    details(latest);
+  });
+}
+function details(snapshot) {
+  const next = JSON.stringify(snapshot);
+  if (next === fingerprint) return;
+  fingerprint = next;
+  const {preview, images: items} = snapshot;
+  const item = items[0];
+  layout.querySelectorAll('figcaption').forEach((caption, i) => {
+    const entry = items[i];
+    caption.textContent = [preview.overlay.showFilename && entry.filename,
+      preview.overlay.showRating && (entry.rating ? entry.rating + '★' : 'unrated'),
+      preview.overlay.showDecision && entry.decision].filter(Boolean).join(' | ');
+    caption.hidden = !caption.textContent;
+  });
   const parts = [];
   if (preview.overlay.showFilename) parts.push(text(item.filename));
   if (preview.overlay.showRating) parts.push(item.rating ? `${item.rating}★` : 'unrated');
@@ -751,23 +855,24 @@ function render(snapshot) {
     rail.innerHTML = '';
   }
 }
+let retry = 300;
 async function tick() {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5000);
   try {
-    const response = await fetch(`/state?token=${encodeURIComponent(token)}`, { cache: 'no-store' });
-    if (!response.ok) throw new Error(String(response.status));
+    const response = await fetch(`/state?token=${encodeURIComponent(token)}`, { cache:'no-store', signal:controller.signal });
+    if (!response.ok) throw Error(String(response.status));
     render(await response.json());
-  } catch (error) {
-    image.style.display = 'none';
-    layout.style.display = 'none';
-    empty.style.display = 'block';
-    image.removeAttribute('src'); layout.innerHTML = '';
-    empty.textContent = 'Preview Display stream unavailable';
-    overlay.textContent = ''; rail.innerHTML = ''; rail.classList.remove('visible');
-    overlay.style.display = 'none';
+    retry = 300;
+  } catch {
+    clearPresentation('Preview Display stream unavailable');
+    retry = Math.min(3000, retry * 2);
+  } finally {
+    clearTimeout(timer);
+    setTimeout(tick, retry);
   }
 }
 tick();
-setInterval(tick, 300);
 </script>
 </body>
 </html>"#
@@ -796,7 +901,11 @@ fn text_response(status: StatusCode, text: &str) -> Response<Full<Bytes>> {
     )
 }
 
-fn bytes_response(status: StatusCode, content_type: &str, bytes: Vec<u8>) -> Response<Full<Bytes>> {
+fn bytes_response(
+    status: StatusCode,
+    content_type: &str,
+    bytes: impl Into<Bytes>,
+) -> Response<Full<Bytes>> {
     Response::builder()
         .status(status)
         .header(header::CONTENT_TYPE, content_type)
@@ -807,7 +916,7 @@ fn bytes_response(status: StatusCode, content_type: &str, bytes: Vec<u8>) -> Res
             header::CONTENT_SECURITY_POLICY,
             "default-src 'self'; img-src 'self' data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'",
         )
-        .body(Full::new(Bytes::from(bytes)))
+        .body(Full::new(bytes.into()))
         .unwrap_or_else(|_| {
             Response::builder()
                 .status(StatusCode::INTERNAL_SERVER_ERROR)
@@ -847,5 +956,31 @@ mod presentation_tests {
         assert_eq!(presented(&state, 0, Some(2)), None);
         let json = serde_json::to_string(&public_presentation(&state)).unwrap();
         assert!(!json.contains("private") && !json.contains("pdf_page"));
+    }
+}
+
+#[cfg(test)]
+mod raster_tests {
+    use super::*;
+    #[tokio::test]
+    async fn concurrent_viewers_share_one_page_and_stale_renders_are_discarded() {
+        let cache = RasterCache::default();
+        let key = |i| RasterKey("doc".into(), i, 2560);
+        let (a, b) = tokio::join!(biased; cache.get(key(2),||true,||Ok(vec![3])), cache.get(key(2),||true,||panic!("duplicate render")));
+        assert_eq!(a.unwrap().as_ref(), &[3]);
+        assert_eq!(b.unwrap().as_ref(), &[3]);
+        for page in 3..103 {
+            let frame = cache
+                .get(key(page), || true, move || Ok(vec![page as u8]))
+                .await
+                .unwrap();
+            assert_eq!(frame[0], page as u8);
+        }
+        let valid = std::cell::Cell::new(true);
+        assert!(cache
+            .get(key(105), || valid.replace(false), || Ok(vec![1]))
+            .await
+            .is_none());
+        assert_eq!(cache.0.lock().await.as_ref().unwrap().0, key(102));
     }
 }
