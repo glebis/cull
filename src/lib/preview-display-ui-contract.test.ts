@@ -100,6 +100,7 @@ describe('Preview Display UI contract', () => {
         expect(component).toContain('onwheel={handlePreviewWheel}');
         expect(component).toContain('onpointerdown={handlePreviewPointerDown}');
         expect(component).toContain('resetPreviewZoomToFit');
+        expect(component).toContain('grid-template: minmax(0, 1fr) / minmax(0, 1fr)');
         expect(component).toContain('max-width: 100%');
         expect(component).toContain('max-height: 100%');
         expect(component).toContain('transform-origin: center center');

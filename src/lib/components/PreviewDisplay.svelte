@@ -491,12 +491,44 @@
         }
         capturing = true;
         await tick();
+        let staging: HTMLDivElement | undefined;
         try {
-            return await toPng(
-                captureRoot,
-                buildHtmlToImageOptions(window.innerWidth, window.innerHeight)
-            );
+            // html-to-image fetches image URLs again. A blob URL with a cache-busting
+            // query is invalid in WebKit. Copy the already decoded pixels instead.
+            const raster = captureRoot.querySelector<HTMLImageElement>('img[src^="blob:"]');
+            if (raster) {
+                const canvas = document.createElement('canvas');
+                const ctx = canvas.getContext('2d');
+                if (!ctx) throw new Error('Canvas unavailable');
+                if (!captureRoot.querySelector('.preview-info, .preview-layout')) {
+                    canvas.width = window.innerWidth;
+                    canvas.height = window.innerHeight;
+                    ctx.fillStyle = getComputedStyle(captureRoot).backgroundColor;
+                    ctx.fillRect(0, 0, canvas.width, canvas.height);
+                    const rect = raster.getBoundingClientRect();
+                    const scale = Math.min(rect.width / raster.naturalWidth, rect.height / raster.naturalHeight);
+                    const width = raster.naturalWidth * scale;
+                    const height = raster.naturalHeight * scale;
+                    ctx.drawImage(raster, rect.x + (rect.width - width) / 2, rect.y + (rect.height - height) / 2, width, height);
+                    return canvas.toDataURL('image/png');
+                }
+                canvas.width = raster.naturalWidth;
+                canvas.height = raster.naturalHeight;
+                ctx.drawImage(raster, 0, 0);
+                staging = captureRoot.cloneNode(true) as HTMLDivElement;
+                const copy = staging.querySelector<HTMLImageElement>('img[src^="blob:"]')!;
+                copy.src = canvas.toDataURL('image/png');
+                Object.assign(staging.style, { position:'fixed', left:'-200vw', top:'0' });
+                document.body.appendChild(staging);
+                await copy.decode();
+            }
+            return await toPng(staging ?? captureRoot, {
+                ...buildHtmlToImageOptions(window.innerWidth, window.innerHeight),
+                cacheBust: false,
+                style: { transform:'none', left:'0', top:'0' },
+            });
         } finally {
+            staging?.remove();
             capturing = false;
         }
     }
@@ -826,6 +858,7 @@
         color: var(--text);
         display: grid;
         grid-template-rows: minmax(0, 1fr);
+        grid-template-columns: minmax(0, 1fr);
         overflow: hidden;
         position: relative;
     }
@@ -871,7 +904,10 @@
         width: 100%;
         height: 100%;
         min-height: 0;
+        min-width: 0;
         display: grid;
+        /* Prevent intrinsic raster dimensions from expanding the implicit grid. */
+        grid-template: minmax(0, 1fr) / minmax(0, 1fr);
         place-items: center;
         overflow: hidden;
         position: relative;
