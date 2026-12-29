@@ -80,15 +80,33 @@ fn linked_originals(conn: &rusqlite::Connection, id: &str) -> Result<Vec<LinkedO
     rows.collect()
 }
 
-fn original_stamp(root: &Path, path: &Path) -> Option<(u64, std::time::SystemTime)> {
+#[derive(PartialEq)]
+struct OriginalStamp {
+    size: u64,
+    modified: std::time::SystemTime,
+    #[cfg(unix)]
+    identity: (u64, u64, i64, i64),
+}
+
+fn original_stamp(root: &Path, path: &Path) -> Option<OriginalStamp> {
+    #[cfg(unix)]
+    use std::os::unix::fs::MetadataExt;
     let resolved = path.canonicalize().ok()?;
     if !resolved.starts_with(root) {
         return None;
     }
     let metadata = resolved.metadata().ok()?;
-    metadata
-        .is_file()
-        .then_some((metadata.len(), metadata.modified().ok()?))
+    metadata.is_file().then_some(OriginalStamp {
+        size: metadata.len(),
+        modified: metadata.modified().ok()?,
+        #[cfg(unix)]
+        identity: (
+            metadata.dev(),
+            metadata.ino(),
+            metadata.ctime(),
+            metadata.ctime_nsec(),
+        ),
+    })
 }
 
 impl Database {
@@ -342,6 +360,22 @@ impl Database {
         }))
     }
 
+    pub(crate) fn update_observed_source(
+        &self,
+        expected: &ReferencedSource,
+        next: &ReferencedSource,
+    ) -> Result<()> {
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction()?;
+        if expected.id != next.id || !Self::read_sources(&tx)?.contains(expected) {
+            return Err(Error::InvalidParameterName(
+                "catalog changed during refresh".into(),
+            ));
+        }
+        Self::write_source(&tx, next)?;
+        tx.commit()
+    }
+
     pub(crate) fn reconnect_referenced_source(
         &self,
         expected: &ReferencedSource,
@@ -364,7 +398,11 @@ impl Database {
         let files = linked_originals(&self.read_connection(), &expected.id)?;
 
         // No SQLite guard while reading removable media or re-enumerating mounts.
-        let root = mount.canonicalize().ok();
+        let root = if files.is_empty() {
+            None
+        } else {
+            mount.canonicalize().ok()
+        };
         let mut checks = Vec::with_capacity(files.len());
         for file in &files {
             validate_relative_path(&file.relative_path)?;
@@ -373,15 +411,12 @@ impl Database {
                 .as_deref()
                 .and_then(|root| original_stamp(root, &path))
                 .filter(|_| {
-                    crate::services::sessions::validate_file_hash(&path, &file.hash)
-                        .unwrap_or(false)
+                    // Retry a transient read failure once. Never retry a content mismatch.
+                    let verify =
+                        || crate::services::sessions::validate_file_hash(&path, &file.hash);
+                    verify().or_else(|_| verify()).unwrap_or(false)
                 });
             checks.push((path, stamp));
-        }
-        if !still_mounted() {
-            return Err(Error::InvalidParameterName(
-                "mount changed during reconnect".into(),
-            ));
         }
         let verified: Vec<_> = checks
             .iter()
@@ -391,6 +426,11 @@ impl Database {
             })
             .collect();
 
+        if !still_mounted() {
+            return Err(Error::InvalidParameterName(
+                "mount changed during reconnect".into(),
+            ));
+        }
         let mut conn = self.conn.lock();
         let tx = conn.transaction()?;
         if !Self::read_sources(&tx)?.contains(expected)
@@ -738,6 +778,21 @@ mod tests {
             db.original_file_candidates("image").unwrap()[0].path,
             "/edited"
         );
+    }
+
+    #[test]
+    fn stale_observation_cannot_resurrect_a_removed_source() {
+        let (_dir, db) = test_db();
+        let source = sample_source();
+        db.upsert_referenced_source(&source).unwrap();
+        db.conn
+            .lock()
+            .execute("DELETE FROM referenced_sources WHERE id=?1", [&source.id])
+            .unwrap();
+        let mut next = source.clone();
+        next.offline_at = Some("now".into());
+        assert!(db.update_observed_source(&source, &next).is_err());
+        assert!(db.list_referenced_sources().unwrap().is_empty());
     }
 
     #[test]
