@@ -418,8 +418,8 @@ export interface WindowInfo {
     title: string;
 }
 
-export async function openPreviewDisplay(): Promise<string> {
-    return invoke<string>('open_preview_display');
+export async function openPreviewDisplay(forCapture = false): Promise<string> {
+    return invoke<string>('open_preview_display', { forCapture });
 }
 
 export async function setPreviewDisplayAlwaysOnTop(alwaysOnTop: boolean): Promise<boolean> {

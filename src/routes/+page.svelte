@@ -41,6 +41,8 @@
     import SelectionFinishDialog from '$lib/components/SelectionFinishDialog.svelte';
     import SelectionResumeDialog from '$lib/components/SelectionResumeDialog.svelte';
     import GenerationResultsStrip from '$lib/components/GenerationResultsStrip.svelte';
+    import { previewUpdates } from '$lib/preview-sync';
+    import { handlePreviewDisplayPreset } from '$lib/preview-display-actions';
     import PreviewDisplay from '$lib/components/PreviewDisplay.svelte';
     import { handleKeydown } from '$lib/keys';
     import { images, focusedIndex, focusedImage, viewMode, sidebarVisible, zenMode, minSizeFilter, showToast, settingsOpen, aboutOpen, agentSkillsOpen, applePhotosCatalogOpen, searchOpen, showMissing, showRejected, smartCollections, activeSmartCollection, activeFolder, activeCollection, activeDetectedClass, staticPublishingEnabled, clientToolsEnabled, voiceDictationEnabled, pluginsEnabled, selectedIds, activeCanvas, activeSession, collections, windowLabel, agentPanelPinned, agentPanelVisible, agentVisualLevel, activeAgentProposalId, activeAgentSelectionPresetId, undoHistoryOpen, cycleAgentVisualLevel, selectionRun } from '$lib/stores';
@@ -99,8 +101,8 @@
     let trashInFlight = $state(false);
     let skipTrashConfirmSession = $state(false);
     const previewDisplayWindow = isPreviewDisplayRoute();
-    let previewSyncState = $state<PreviewState | null>(null);
-    let lastPreviewSyncKey = $state('');
+
+
     let agentProposals = $state<AgentActionProposal[]>([]);
     let agentSelectionPresets = $state<AgentSelectionPreset[]>([]);
     let agentChatBusy = $state(false);
@@ -401,20 +403,10 @@
     }
 
     async function syncFocusedImageToPreviewDisplay(image: ImageWithFile | null) {
-        const payload = nextPreviewFocusPayload(image, previewSyncState);
-        const imageId = previewSyncImageId(image, previewSyncState, $previewDisplayFrozen, $previewDisplayBlanked);
-        const imageIds = previewSyncImageIds(
-            image,
-            $images,
-            $selectedIds,
-            previewSyncState,
-            $previewDisplayFrozen,
-            $previewDisplayBlanked,
-            $previewDisplayLayout
-        );
-        const pdfPageIndex = $previewDisplayBlanked ? null
-            : $previewDisplayFrozen ? previewSyncState?.pdf_page_index ?? null
-            : $loupePdfPage?.imageId === imageId ? $loupePdfPage.index : null;
+        const payload = nextPreviewFocusPayload(image, null);
+        const imageId = previewSyncImageId(image, null, false, $previewDisplayBlanked);
+        const imageIds = previewSyncImageIds(image, $images, $selectedIds, null, false, $previewDisplayBlanked, $previewDisplayLayout);
+        const pdfPageIndex = $loupePdfPage?.imageId === imageId ? $loupePdfPage.index : null;
         const syncKey = JSON.stringify({
             pdfPageIndex,
             imageId,
@@ -426,22 +418,12 @@
             blanked: $previewDisplayBlanked,
             alwaysOnTop: $previewDisplayAlwaysOnTop,
         });
-        if (syncKey === lastPreviewSyncKey) return;
-        lastPreviewSyncKey = syncKey;
-        const next = await updatePreviewState(
-            imageId,
-            $previewDisplayMode ?? payload.displayMode,
-            $previewDisplayOverlay ?? payload.overlay,
-            $previewDisplayFrozen,
-            $previewDisplayBlanked,
-            $previewDisplayLayout ?? payload.layout,
-            imageIds,
-            pdfPageIndex
-        );
-        // Blanking hides the presentation without replacing its frozen selection.
-        if (!next.blanked && (!previewSyncState || next.version > previewSyncState.version)) {
-            previewSyncState = next;
-        }
+        const args: Parameters<typeof updatePreviewState> = [
+            imageId, $previewDisplayMode ?? payload.displayMode, $previewDisplayOverlay ?? payload.overlay,
+            $previewDisplayFrozen, $previewDisplayBlanked, $previewDisplayLayout ?? payload.layout,
+            imageIds, pdfPageIndex
+        ];
+        await previewUpdates.publish(syncKey, () => updatePreviewState(...args));
     }
 
     function handleWindowKeydown(event: KeyboardEvent) {
@@ -1055,6 +1037,11 @@
         }
         initMenu().catch(e => console.error('Failed to init menu:', e));
 
+        const presetUnlisten = listen<string>('preview-display:preset', ({payload}) => {
+            if (payload === 'image_only' || payload === 'metadata_review' || payload === 'client_review') {
+                void handlePreviewDisplayPreset(payload);
+            }
+        });
         const dragUnlisten = listen<boolean>('drag-hover', (event) => {
             dragOver = event.payload;
         });
@@ -1153,6 +1140,7 @@
         return () => {
             unsub();
             unsubMissing();
+            presetUnlisten.then(fn => fn());
             dragUnlisten.then(fn => fn());
             selectionEventsUnlisten.then(fn => fn());
             watcherUnlisten.then(fn => fn());

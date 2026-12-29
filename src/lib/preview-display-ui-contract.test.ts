@@ -84,8 +84,8 @@ describe('Preview Display UI contract', () => {
 
         expect(component).toContain('isPreviewDisplayPresetCycleShortcut');
         expect(component).toContain('nextPreviewDisplayPresetMode');
-        expect(component).toContain('updatePreviewState');
-        expect(component).toContain('setAppSetting');
+        expect(component).toContain('preview-display:preset');
+        expect(component).not.toContain('setAppSetting');
         expect(component).toContain('<svelte:window onkeydown={handlePreviewKeydown} />');
         expect(component).toContain('event.preventDefault()');
     });

@@ -65,11 +65,20 @@ pub async fn update_preview_state(
 }
 
 #[tauri::command]
-pub async fn open_preview_display(app: AppHandle) -> Result<String, String> {
+pub async fn open_preview_display(
+    app: AppHandle,
+    for_capture: Option<bool>,
+) -> Result<String, String> {
+    let capture = for_capture.unwrap_or(false);
+    if capture && app.get_webview_window(PREVIEW_DISPLAY_LABEL).is_some() {
+        return Ok(PREVIEW_DISPLAY_LABEL.to_string());
+    }
     let window = ensure_preview_display_window(&app)?;
-    let _ = window.show();
-    let _ = window.set_focus();
     apply_saved_preview_display_placement(&app)?;
+    let _ = window.show();
+    if !capture {
+        let _ = window.set_focus();
+    }
     apply_saved_preview_display_always_on_top(&app)?;
     let _ = crate::menu::refresh_window_menu(&app);
     Ok(PREVIEW_DISPLAY_LABEL.to_string())
@@ -94,6 +103,8 @@ fn ensure_preview_display_window(app: &AppHandle) -> Result<WebviewWindow, Strin
         .min_inner_size(spec.min_width, spec.min_height)
         .title_bar_style(tauri::TitleBarStyle::Overlay)
         .hidden_title(true)
+        .visible(false)
+        .focused(false)
         .always_on_top(always_on_top)
         .build()
         .map_err(|e| format!("Failed to create Preview Display window: {}", e))?;

@@ -8,11 +8,14 @@
  * `openCommandPalette` from `command-palette.ts`, so the palette importing
  * `menu.ts` would close an import cycle.
  */
-import { emit } from '@tauri-apps/api/event';
+import { tick } from 'svelte';
+import { previewUpdates, validateCapture, type CaptureRequest } from './preview-sync';
+import { emit, listen } from '@tauri-apps/api/event';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { get } from 'svelte/store';
 import {
     openPreviewDisplay,
+    getPreviewState,
     setPreviewDisplayAlwaysOnTop as setPreviewDisplayAlwaysOnTopNative,
     listPreviewDisplayMonitors,
     placePreviewDisplay,
@@ -133,12 +136,33 @@ export function handlePreviewDisplayRailTextSize(size: PreviewRailTextSize) {
 
 export async function requestPreviewDisplayCapture(destination: 'clipboard' | 'png') {
     try {
-        await openPreviewDisplay();
-        await emit('preview-display:capture-request', { destination });
-        showToast(destination === 'clipboard' ? 'Preview Display copy requested' : 'Preview Display export requested', {
-            type: 'info',
-            duration: 3000,
+        await tick();
+        await previewUpdates.flush();
+        const state = await getPreviewState();
+        const request: CaptureRequest = {
+            id: crypto.randomUUID(), destination, version: state.version,
+            page: state.pdf_page_index ?? null, expires: Date.now() + 30000,
+        };
+        validateCapture(request, state);
+        let done!: () => void;
+        let fail!: (error: Error) => void;
+        const result = new Promise<void>((resolve, reject) => { done = resolve; fail = reject; });
+        const stop = await listen<{id: string; error?: string}>('preview-display:capture-result', ({payload}) => {
+            if (payload.id !== request.id) return;
+            if (payload.error) fail(new Error(payload.error)); else done();
         });
+        const send = () => emit('preview-display:capture-request', request).catch(fail);
+        const ready = await listen('preview-display:ready', send);
+        const timer = setTimeout(() => fail(new Error('Preview capture timed out')), 30000);
+        try {
+            void openPreviewDisplay(true).then(send).catch(fail);
+            await result;
+        } finally {
+            clearTimeout(timer);
+            ready();
+            stop();
+        }
+        showToast(destination === 'clipboard' ? 'Preview copied' : 'Preview exported', { type: 'info', duration: 3000 });
     } catch (e) {
         showToast('Preview Display capture failed', { detail: String(e), type: 'error', duration: 8000 });
     }
