@@ -54,7 +54,7 @@ jobs:
 
   packaged-interaction-smoke:
     name: Packaged production interaction smoke
-    runs-on: macos-14
+    runs-on: macos-latest
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7.0.1
