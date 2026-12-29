@@ -2,7 +2,7 @@ use super::db::{map_image_with_file_row, row_opt_u64, sql_opt_u64, Database};
 use super::models::{ImageWithFile, ReferencedFile, ReferencedSource, ReferencedSourceKind};
 use super::visibility::RejectedVisibility;
 use rusqlite::{params, params_from_iter, types::Type, Error, Result};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Component, Path};
 
 pub(crate) const NORMAL_LIBRARY_FILE_PREDICATE: &str = "f.library_member = 1";
 
@@ -49,6 +49,48 @@ fn validate_relative_path(relative_path: &str) -> Result<()> {
     Ok(())
 }
 
+#[derive(PartialEq)]
+struct LinkedOriginal {
+    file_id: String,
+    relative_path: String,
+    image_id: String,
+    hash: String,
+    path: String,
+    missing_at: Option<String>,
+    last_seen_at: Option<String>,
+}
+
+fn linked_originals(conn: &rusqlite::Connection, id: &str) -> Result<Vec<LinkedOriginal>> {
+    let mut stmt = conn.prepare(
+        "SELECT f.id, r.relative_path, f.image_id, i.sha256_hash, f.path, f.missing_at, f.last_seen_at
+         FROM referenced_files r JOIN image_files f ON f.id = r.image_file_id
+         JOIN images i ON i.id = f.image_id WHERE r.source_id = ?1 ORDER BY f.id",
+    )?;
+    let rows = stmt.query_map([id], |row| {
+        Ok(LinkedOriginal {
+            file_id: row.get(0)?,
+            relative_path: row.get(1)?,
+            image_id: row.get(2)?,
+            hash: row.get(3)?,
+            path: row.get(4)?,
+            missing_at: row.get(5)?,
+            last_seen_at: row.get(6)?,
+        })
+    })?;
+    rows.collect()
+}
+
+fn original_stamp(root: &Path, path: &Path) -> Option<(u64, std::time::SystemTime)> {
+    let resolved = path.canonicalize().ok()?;
+    if !resolved.starts_with(root) {
+        return None;
+    }
+    let metadata = resolved.metadata().ok()?;
+    metadata
+        .is_file()
+        .then_some((metadata.len(), metadata.modified().ok()?))
+}
+
 impl Database {
     pub fn original_file_candidates(&self, image_id: &str) -> Result<Vec<OriginalFileCandidate>> {
         let conn = self.read_connection();
@@ -58,6 +100,7 @@ impl Database {
              LEFT JOIN referenced_files rf ON rf.image_file_id = f.id
              LEFT JOIN referenced_sources rs ON rs.id = rf.source_id
              WHERE f.image_id = ?1
+               AND (rf.image_file_id IS NULL OR rs.offline_at IS NOT NULL OR f.missing_at IS NULL)
              ORDER BY (rf.image_file_id IS NOT NULL) ASC, (rs.offline_at IS NOT NULL) ASC,
                       (f.missing_at IS NOT NULL) ASC, f.id ASC, rf.source_id ASC",
         )?;
@@ -135,7 +178,10 @@ impl Database {
     }
 
     pub fn upsert_referenced_source(&self, source: &ReferencedSource) -> Result<()> {
-        let conn = self.conn.lock();
+        Self::write_source(&self.conn.lock(), source)
+    }
+
+    fn write_source(conn: &rusqlite::Connection, source: &ReferencedSource) -> Result<()> {
         conn.execute(
             "INSERT INTO referenced_sources (
                 id, platform_volume_id, display_name, last_mount_path, source_kind,
@@ -168,7 +214,10 @@ impl Database {
     }
 
     pub fn list_referenced_sources(&self) -> Result<Vec<ReferencedSource>> {
-        let conn = self.read_connection();
+        Self::read_sources(&self.read_connection())
+    }
+
+    fn read_sources(conn: &rusqlite::Connection) -> Result<Vec<ReferencedSource>> {
         let mut stmt = conn.prepare(
             "SELECT id, platform_volume_id, display_name, last_mount_path, source_kind,
                     capacity_bytes, recursive_default, settings_json, last_seen_at, offline_at
@@ -293,51 +342,80 @@ impl Database {
         }))
     }
 
-    pub fn reconnect_referenced_source(
+    pub(crate) fn reconnect_referenced_source(
         &self,
-        source_id: &str,
-        platform_volume_id: Option<&str>,
-        new_mount_path: &Path,
-        last_seen_at: &str,
+        expected: &ReferencedSource,
+        next: &ReferencedSource,
+        still_mounted: impl FnOnce() -> bool,
     ) -> Result<()> {
-        let mut conn = self.conn.lock();
-        let tx = conn.transaction()?;
-        let stored_platform_id: Option<String> = tx.query_row(
-            "SELECT platform_volume_id FROM referenced_sources WHERE id = ?1",
-            params![source_id],
-            |row| row.get(0),
-        )?;
-        if stored_platform_id.as_deref() != platform_volume_id {
+        if expected.id != next.id
+            || expected.platform_volume_id != next.platform_volume_id
+            || expected
+                .platform_volume_id
+                .as_deref()
+                .is_none_or(|id| id.trim().is_empty())
+            || expected.source_kind == ReferencedSourceKind::Folder
+        {
             return Err(Error::InvalidParameterName(
-                "mounted volume identity does not match the remembered source".to_string(),
+                "invalid mounted volume identity".into(),
             ));
         }
+        let mount = Path::new(next.last_mount_path.as_deref().ok_or(Error::InvalidQuery)?);
+        let files = linked_originals(&self.read_connection(), &expected.id)?;
 
-        let linked_files = {
-            let mut stmt = tx.prepare(
-                "SELECT image_file_id, relative_path FROM referenced_files WHERE source_id = ?1",
-            )?;
-            let files = stmt
-                .query_map(params![source_id], |row| {
-                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-                })?
-                .collect::<Result<Vec<_>>>()?;
-            files
-        };
-        for (image_file_id, relative_path) in linked_files {
-            validate_relative_path(&relative_path)?;
-            let path = new_mount_path.join(PathBuf::from(relative_path));
-            tx.execute(
-                "UPDATE image_files SET path = ?1, missing_at = NULL, last_seen_at = ?2 WHERE id = ?3",
-                params![path.to_string_lossy(), last_seen_at, image_file_id],
-            )?;
+        // No SQLite guard while reading removable media or re-enumerating mounts.
+        let root = mount.canonicalize().ok();
+        let mut checks = Vec::with_capacity(files.len());
+        for file in &files {
+            validate_relative_path(&file.relative_path)?;
+            let path = mount.join(&file.relative_path);
+            let stamp = root
+                .as_deref()
+                .and_then(|root| original_stamp(root, &path))
+                .filter(|_| {
+                    crate::services::sessions::validate_file_hash(&path, &file.hash)
+                        .unwrap_or(false)
+                });
+            checks.push((path, stamp));
         }
-        tx.execute(
-            "UPDATE referenced_sources
-             SET last_mount_path = ?1, last_seen_at = ?2, offline_at = NULL
-             WHERE id = ?3",
-            params![new_mount_path.to_string_lossy(), last_seen_at, source_id],
-        )?;
+        if !still_mounted() {
+            return Err(Error::InvalidParameterName(
+                "mount changed during reconnect".into(),
+            ));
+        }
+        let verified: Vec<_> = checks
+            .iter()
+            .map(|(path, stamp)| {
+                stamp.is_some()
+                    && *stamp == root.as_deref().and_then(|root| original_stamp(root, path))
+            })
+            .collect();
+
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction()?;
+        if !Self::read_sources(&tx)?.contains(expected)
+            || linked_originals(&tx, &expected.id)? != files
+        {
+            return Err(Error::InvalidParameterName(
+                "catalog changed during reconnect".into(),
+            ));
+        }
+        {
+            let mut update = tx.prepare(
+                "UPDATE image_files SET path = ?1,
+                 missing_at = CASE WHEN ?2 THEN NULL ELSE COALESCE(missing_at, ?3) END,
+                 last_seen_at = CASE WHEN ?2 THEN ?3 ELSE last_seen_at END WHERE id = ?4",
+            )?;
+            for ((file, (path, _)), available) in files.iter().zip(checks).zip(verified) {
+                update.execute(params![
+                    path.to_string_lossy(),
+                    available,
+                    next.last_seen_at,
+                    file.file_id
+                ])?;
+            }
+        }
+        Self::write_source(&tx, next)?;
         tx.commit()
     }
 
@@ -542,13 +620,11 @@ mod tests {
             .unwrap();
         db.set_decision("image-1", "accept").unwrap();
 
-        db.reconnect_referenced_source(
-            "source-1",
-            Some("volume-uuid-1"),
-            Path::new("/Volumes/UNTITLED 1"),
-            "2026-08-30T11:00:00Z",
-        )
-        .unwrap();
+        let mut next = source.clone();
+        next.last_mount_path = Some(_dir.path().to_string_lossy().into_owned());
+        next.last_seen_at = "2026-08-30T11:00:00Z".into();
+        db.reconnect_referenced_source(&source, &next, || true)
+            .unwrap();
 
         let conn = db.conn.lock();
         let (path, image_id): (String, String) = conn
@@ -558,7 +634,10 @@ mod tests {
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .unwrap();
-        assert_eq!(path, "/Volumes/UNTITLED 1/DCIM/100CANON/IMG_0001.JPG");
+        assert_eq!(
+            Path::new(&path),
+            _dir.path().join("DCIM/100CANON/IMG_0001.JPG")
+        );
         assert_eq!(image_id, "image-1");
         let decision: String = conn
             .query_row(
@@ -568,6 +647,97 @@ mod tests {
             )
             .unwrap();
         assert_eq!(decision, "accept");
+    }
+
+    #[test]
+    fn remount_only_restores_verified_originals() {
+        use sha2::{Digest, Sha256};
+        let (dir, db) = test_db();
+        let mut source = sample_source();
+        source.offline_at = Some("offline".into());
+        db.upsert_referenced_source(&source).unwrap();
+        for name in ["valid", "absent", "swapped", "gone"] {
+            insert_image_file(&db, name, name, &format!("/old/{name}"));
+            db.attach_referenced_file(&source.id, name, name).unwrap();
+            let conn = db.conn.lock();
+            conn.execute(
+                "UPDATE images SET sha256_hash=?1 WHERE id=?2",
+                params![hex::encode(Sha256::digest(name.as_bytes())), name],
+            )
+            .unwrap();
+            if name != "gone" {
+                conn.execute(
+                    "UPDATE image_files SET missing_at='old' WHERE id=?1",
+                    [name],
+                )
+                .unwrap();
+            }
+        }
+        std::fs::write(dir.path().join("valid"), "valid").unwrap();
+        std::fs::write(dir.path().join("swapped"), "changed").unwrap();
+        assert!(
+            db.original_file_candidates("absent").unwrap()[0]
+                .referenced_source
+                .as_ref()
+                .unwrap()
+                .offline
+        );
+        let mut next = source.clone();
+        next.last_mount_path = Some(dir.path().to_string_lossy().into_owned());
+        next.offline_at = None;
+        next.last_seen_at = "now".into();
+        db.reconnect_referenced_source(&source, &next, || true)
+            .unwrap();
+        assert_eq!(db.list_referenced_sources().unwrap(), vec![next]);
+        assert_eq!(db.original_file_candidates("valid").unwrap().len(), 1);
+        for name in ["absent", "swapped", "gone"] {
+            assert!(db.original_file_candidates(name).unwrap().is_empty());
+            let (missing, seen): (String, String) = db
+                .conn
+                .lock()
+                .query_row(
+                    "SELECT missing_at,last_seen_at FROM image_files WHERE id=?1",
+                    [name],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!(missing, if name == "gone" { "now" } else { "old" });
+            assert_eq!(seen, "2026-08-30");
+        }
+        assert_eq!(
+            std::fs::read(dir.path().join("swapped")).unwrap(),
+            b"changed"
+        );
+    }
+
+    #[test]
+    fn stale_reconnect_cannot_overwrite_concurrent_edits() {
+        let (dir, db) = test_db();
+        let source = sample_source();
+        db.upsert_referenced_source(&source).unwrap();
+        insert_image_file(&db, "image", "file", "/old/file");
+        db.attach_referenced_file(&source.id, "file", "file")
+            .unwrap();
+        let mut next = source.clone();
+        next.last_mount_path = Some(dir.path().to_string_lossy().into_owned());
+        assert!(db
+            .reconnect_referenced_source(&source, &next, || false)
+            .is_err());
+        assert!(db
+            .reconnect_referenced_source(&source, &next, || {
+                db.conn
+                    .try_lock()
+                    .unwrap()
+                    .execute("UPDATE image_files SET path='/edited' WHERE id='file'", [])
+                    .unwrap();
+                true
+            })
+            .is_err());
+        assert_eq!(db.list_referenced_sources().unwrap(), vec![source]);
+        assert_eq!(
+            db.original_file_candidates("image").unwrap()[0].path,
+            "/edited"
+        );
     }
 
     #[test]
