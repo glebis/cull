@@ -64,7 +64,13 @@ pub async fn develop_master(
     let _slot = super::raw::SENSOR_RENDER_SLOT.lock().await;
     tauri::async_runtime::spawn_blocking(move || {
         #[cfg(target_os = "macos")]
-        return super::develop_folder::export_in(&dir, folder.as_deref(), &name, &job.format, |out| mac::save(&path, out, &name, &job));
+        return super::develop_folder::export_in(
+            &dir,
+            folder.as_deref(),
+            &name,
+            &job.format,
+            |out| mac::save(&path, out, &name, &job),
+        );
         #[cfg(not(target_os = "macos"))]
         Err("Full export requires macOS".into())
     })
@@ -146,9 +152,13 @@ mod mac {
             let [l, t, r, b] = self.crop;
             if !matches!(self.format.as_str(), "tif" | "jpg")
                 || !(1..=100).contains(&self.quality)
-                || !self.vignette.is_finite() || self.vignette.abs() > 4.
-                || (!self.transfer.is_empty() && (self.transfer.len() != 8 * 4081 + 7
-                    || self.transfer.iter().enumerate().any(|(i, v)| !v.is_finite() || v.abs() > 1. || (i < 8 * 4081 && *v < 0.))))
+                || !self.vignette.is_finite()
+                || self.vignette.abs() > 4.
+                || (!self.transfer.is_empty()
+                    && (self.transfer.len() != 8 * 4081 + 7
+                        || self.transfer.iter().enumerate().any(|(i, v)| {
+                            !v.is_finite() || v.abs() > 1. || (i < 8 * 4081 && *v < 0.)
+                        })))
                 || self.look.iter().any(|v| !v.is_finite() || v.abs() > 1.)
                 || (self.look != [0.; 3]
                     && (self.film != "off" || !matches!(self.route.as_str(), "apple" | "compat")))
@@ -236,7 +246,11 @@ mod mac {
                     self.curves.as_ptr().cast(),
                     self.vignette,
                     self.circular,
-                    if self.transfer.is_empty() { std::ptr::null() } else { self.transfer.as_ptr() },
+                    if self.transfer.is_empty() {
+                        std::ptr::null()
+                    } else {
+                        self.transfer.as_ptr()
+                    },
                     self.look.as_ptr(),
                     self.values.as_ptr(),
                     self.size as _,

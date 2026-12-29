@@ -35,15 +35,24 @@ fn apple(path: &Path, lens: bool, linear: bool) -> Result<Vec<u8>, String> {
 #[cfg(target_os = "macos")]
 mod preview {
     use super::*;
-    use std::{os::unix::fs::MetadataExt, sync::{Mutex, Once}};
+    use std::{
+        os::unix::fs::MetadataExt,
+        sync::{Mutex, Once},
+    };
 
     // Shared only for the life of this process. No edited or export rasters.
     static START: Once = Once::new();
     pub(super) fn prepare(dir: Option<&Path>, path: &Path, lens: bool) {
-        if START.is_completed() || crate::raw::preview_cache::Packet::new(dir,path,"apple",lens)
-            .is_some_and(|p| p.matches_header()) { return; }
+        if START.is_completed()
+            || crate::raw::preview_cache::Packet::new(dir, path, "apple", lens)
+                .is_some_and(|p| p.matches_header())
+        {
+            return;
+        }
         START.call_once(|| {
-            extern "C" { fn cull_prepare_apple(path: *const std::ffi::c_char); }
+            extern "C" {
+                fn cull_prepare_apple(path: *const std::ffi::c_char);
+            }
             if let Ok(name) = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()) {
                 unsafe { cull_prepare_apple(name.as_ptr()) };
             }
@@ -52,35 +61,61 @@ mod preview {
 
     #[derive(PartialEq)]
     struct Key {
-        path: PathBuf, lens: bool, device: u64, inode: u64, len: u64,
-        modified: (i64, i64), changed: (i64, i64),
+        path: PathBuf,
+        lens: bool,
+        device: u64,
+        inode: u64,
+        len: u64,
+        modified: (i64, i64),
+        changed: (i64, i64),
     }
     static LAST: Mutex<Option<(Key, Vec<u8>)>> = Mutex::new(None);
 
-    pub(super) fn render(dir: Option<&Path>, path: &Path, lens: bool, linear: bool) -> Result<Vec<u8>,String> {
+    pub(super) fn render(
+        dir: Option<&Path>,
+        path: &Path,
+        lens: bool,
+        linear: bool,
+    ) -> Result<Vec<u8>, String> {
         // If a real render gets here first, skip speculative work entirely.
-        if linear { START.call_once(|| {}); return apple(path, lens, true); }
-        let stamp = || -> Result<Key,String> {
+        if linear {
+            START.call_once(|| {});
+            return apple(path, lens, true);
+        }
+        let stamp = || -> Result<Key, String> {
             let m = path.metadata().map_err(|e| e.to_string())?;
-            Ok(Key { path: path.into(), lens, device: m.dev(), inode: m.ino(), len: m.len(),
-                modified: (m.mtime(),m.mtime_nsec()), changed: (m.ctime(),m.ctime_nsec()) })
+            Ok(Key {
+                path: path.into(),
+                lens,
+                device: m.dev(),
+                inode: m.ino(),
+                len: m.len(),
+                modified: (m.mtime(), m.mtime_nsec()),
+                changed: (m.ctime(), m.ctime_nsec()),
+            })
         };
         let key = stamp()?;
         // SENSOR_RENDER_SLOT already serializes the producers.
         if let Some((old, packet)) = LAST.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-            if *old == key { return Ok(packet.clone()); }
+            if *old == key {
+                return Ok(packet.clone());
+            }
         }
-        let cache = crate::raw::preview_cache::Packet::new(dir,path,"apple",lens);
+        let cache = crate::raw::preview_cache::Packet::new(dir, path, "apple", lens);
         let bytes = if let Some(packet) = cache.as_ref().and_then(|d| d.read()) {
             packet
         } else {
             START.call_once(|| {});
-            let data = apple(path,lens,false)?;
-            if let Some(d) = cache { let _ = d.write(&data); }
+            let data = apple(path, lens, false)?;
+            if let Some(d) = cache {
+                let _ = d.write(&data);
+            }
             data
         };
-        if stamp()? != key { return Err("RAF changed during rendering".into()); }
-        *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some((key,bytes.clone()));
+        if stamp()? != key {
+            return Err("RAF changed during rendering".into());
+        }
+        *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some((key, bytes.clone()));
         Ok(bytes)
     }
 }
@@ -109,24 +144,36 @@ pub async fn develop_source(
     #[cfg(target_os = "macos")]
     if ext == "raf" && matches!(route.as_str(), "apple" | "linear") {
         super::raw::LATEST_SENSOR_REQUEST.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        if super::raw::SENSOR_RENDER_SLOT.try_lock().is_err() && path.metadata().is_ok_and(|m| m.len() <= 256 * 1024 * 1024) {
+        if super::raw::SENSOR_RENDER_SLOT.try_lock().is_err()
+            && path.metadata().is_ok_and(|m| m.len() <= 256 * 1024 * 1024)
+        {
             let preparing = path.clone();
             let cache_dir = dir.clone();
-            tauri::async_runtime::spawn_blocking(move || preview::prepare(cache_dir.as_deref(), &preparing, lens));
+            tauri::async_runtime::spawn_blocking(move || {
+                preview::prepare(cache_dir.as_deref(), &preparing, lens)
+            });
         }
     }
     // Reading the metadata prefix and preparing the filter produce no sensor raster.
-    let _guard = if matches!(route.as_str(), "film" | "prepare") { None }
-        else { Some(super::raw::SENSOR_RENDER_SLOT.lock().await) };
+    let _guard = if matches!(route.as_str(), "film" | "prepare") {
+        None
+    } else {
+        Some(super::raw::SENSOR_RENDER_SLOT.lock().await)
+    };
     tauri::async_runtime::spawn_blocking(move || {
         if path.metadata().map_err(|e| e.to_string())?.len() > 256 * 1024 * 1024 {
             return Err("File too large".to_string());
         }
         let bytes = match (ext.as_str(), route.as_str()) {
             #[cfg(target_os = "macos")]
-            ("raf", "prepare") => { preview::prepare(dir.as_deref(), &path, lens); Vec::new() },
+            ("raf", "prepare") => {
+                preview::prepare(dir.as_deref(), &path, lens);
+                Vec::new()
+            }
             #[cfg(target_os = "macos")]
-            ("raf", "apple" | "linear") => preview::render(dir.as_deref(), &path, lens, route == "linear")?,
+            ("raf", "apple" | "linear") => {
+                preview::render(dir.as_deref(), &path, lens, route == "linear")?
+            }
             ("raf", "film") => crate::raw::fuji::camera_jpeg_prefix(&path, 256 * 1024)?,
             ("raf", "camera") => crate::raw::fuji::camera_jpeg(&path)?,
             ("jpg" | "jpeg", "jpeg") => std::fs::read(&path).map_err(|e| e.to_string())?,
@@ -191,7 +238,11 @@ pub async fn develop_export(
     let dir = app.path().download_dir().map_err(|e| e.to_string())?;
     tauri::async_runtime::spawn_blocking(move || {
         super::develop_folder::export_in(&dir, folder.as_deref(), &name, "png", |out| {
-            save_copy(out, &name, &STANDARD.decode(png).map_err(|e| e.to_string())?)
+            save_copy(
+                out,
+                &name,
+                &STANDARD.decode(png).map_err(|e| e.to_string())?,
+            )
         })
     })
     .await

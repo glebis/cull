@@ -14,8 +14,17 @@ pub(crate) fn render_raf(path: &Path) -> Result<Vec<u8>, String> {
     render_until(path, || false)
 }
 
-pub(crate) fn render_until(path: &Path, cancelled: impl Fn() -> bool + Sync) -> Result<Vec<u8>, String> {
-    let check = || if cancelled() { Err("RAW preview request was superseded") } else { Ok(()) };
+pub(crate) fn render_until(
+    path: &Path,
+    cancelled: impl Fn() -> bool + Sync,
+) -> Result<Vec<u8>, String> {
+    let check = || {
+        if cancelled() {
+            Err("RAW preview request was superseded")
+        } else {
+            Ok(())
+        }
+    };
     let source = std::fs::File::open(path).map_err(|e| format!("Cannot open RAF: {e}"))?;
     let size = source
         .metadata()

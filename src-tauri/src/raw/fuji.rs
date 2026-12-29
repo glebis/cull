@@ -232,14 +232,19 @@ pub(crate) fn camera_jpeg(path: &Path) -> Result<Vec<u8>, String> {
 
 pub(crate) fn camera_jpeg_prefix(path: &Path, limit: usize) -> Result<Vec<u8>, String> {
     use std::io::{Read, Seek, SeekFrom};
-    let mut f = std::fs::File::open(path).map_err(|e|e.to_string())?;
+    let mut f = std::fs::File::open(path).map_err(|e| e.to_string())?;
     let mut bytes = [0; MIN_HEADER_SIZE];
-    f.read_exact(&mut bytes).map_err(|e|e.to_string())?;
+    f.read_exact(&mut bytes).map_err(|e| e.to_string())?;
     let h = parse_raf_header(&bytes)?;
-    if h.jpeg_length > 32*1024*1024 {return Err("Camera JPEG exceeds 32 MiB".into());}
-    f.seek(SeekFrom::Start(h.jpeg_offset.into())).map_err(|e|e.to_string())?;
-    let mut jpeg=vec![0;limit.min(h.jpeg_length as usize)];
-    f.read_exact(&mut jpeg).map_err(|e|e.to_string())?;
-    if !jpeg.starts_with(&[255,216]) {return Err("Missing camera JPEG".into());}
+    if h.jpeg_length > 32 * 1024 * 1024 {
+        return Err("Camera JPEG exceeds 32 MiB".into());
+    }
+    f.seek(SeekFrom::Start(h.jpeg_offset.into()))
+        .map_err(|e| e.to_string())?;
+    let mut jpeg = vec![0; limit.min(h.jpeg_length as usize)];
+    f.read_exact(&mut jpeg).map_err(|e| e.to_string())?;
+    if !jpeg.starts_with(&[255, 216]) {
+        return Err("Missing camera JPEG".into());
+    }
     Ok(jpeg)
 }

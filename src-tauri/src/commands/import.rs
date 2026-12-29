@@ -710,22 +710,41 @@ pub async fn regenerate_single_thumbnail(
             // Repair only visible, uncached local RAW tiles. Never invoke a sensor render.
             static SLOT: std::sync::Mutex<()> = std::sync::Mutex::new(());
             let _slot = SLOT.lock().map_err(|_| "Preview busy")?;
-            let meta = std::fs::symlink_metadata(&source).map_err(|e|e.to_string())?;
-            if !meta.is_file() || super::today::thumbnail_is_offline(&meta) || meta.len()>256*1024*1024 {
+            let meta = std::fs::symlink_metadata(&source).map_err(|e| e.to_string())?;
+            if !meta.is_file()
+                || super::today::thumbnail_is_offline(&meta)
+                || meta.len() > 256 * 1024 * 1024
+            {
                 return Err("No local preview".to_string());
             }
             use crate::raw::RawDecoder;
-            let embedded = if source.extension().is_some_and(|x|x.eq_ignore_ascii_case("raf")) {
-                crate::raw::fuji::camera_jpeg(&source).and_then(|bytes|
-                    image::load_from_memory_with_format(&bytes,image::ImageFormat::Jpeg).map_err(|e|e.to_string())).ok()
-            } else {None};
-            let img = match embedded {
-                Some(image)=>image,
-                None=>crate::raw::libraw::LibRawDecoder.extract_preview(&source)?.image,
+            let embedded = if source
+                .extension()
+                .is_some_and(|x| x.eq_ignore_ascii_case("raf"))
+            {
+                crate::raw::fuji::camera_jpeg(&source)
+                    .and_then(|bytes| {
+                        image::load_from_memory_with_format(&bytes, image::ImageFormat::Jpeg)
+                            .map_err(|e| e.to_string())
+                    })
+                    .ok()
+            } else {
+                None
             };
-            let path=crate::db_core::thumbnails::generate_thumbnail_from_image(&img,&data,&image_id)?;
+            let img = match embedded {
+                Some(image) => image,
+                None => {
+                    crate::raw::libraw::LibRawDecoder
+                        .extract_preview(&source)?
+                        .image
+                }
+            };
+            let path =
+                crate::db_core::thumbnails::generate_thumbnail_from_image(&img, &data, &image_id)?;
             Ok(path.to_string_lossy().into_owned())
-        }).await.map_err(|e| e.to_string())?;
+        })
+        .await
+        .map_err(|e| e.to_string())?;
     } else if crate::extensions::is_document_extension(ext) {
         crate::db_core::thumbnails::generate_document_thumbnail(
             source_path,

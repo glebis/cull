@@ -1,7 +1,7 @@
-#[cfg(target_os = "macos")]
-pub(crate) mod preview_cache;
 pub mod fuji;
 pub mod libraw;
+#[cfg(target_os = "macos")]
+pub(crate) mod preview_cache;
 
 use serde::{Deserialize, Serialize};
 use std::path::Path;
