@@ -2324,3 +2324,15 @@ export async function uninstallPlugin(pluginId: string): Promise<void> {
 export async function listInstalledPluginInfo(): Promise<InstalledPluginInfo[]> {
     return invoke('list_installed_plugin_info');
 }
+
+export type RecoveryRequest = { from: string; folder: string; to: string; destination: string };
+export type RecoveryPreview = { token: string; matched: string[]; conflicts: string[]; missing: string[] };
+export function recoveryFolders(sourceId: string) {
+    return invoke<string[]>('recovery_folders', { sourceId });
+}
+export function previewFolderRecovery(request: RecoveryRequest) {
+    return invoke<RecoveryPreview>('preview_folder_recovery', { request });
+}
+export function applyFolderRecovery(request: RecoveryRequest, token: string) {
+    return invoke<number>('apply_folder_recovery', { request, token });
+}

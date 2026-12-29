@@ -51,7 +51,7 @@ describe('DevicesSection visibility', () => {
         expect(screen.queryByTestId('devices-section')).not.toBeInTheDocument();
     });
 
-    it('does not show a remembered source while its device is offline', async () => {
+    it('opens the offline catalog for recovery without scanning the device', async () => {
         apiMocks.listReferencedSources.mockResolvedValue([
             { ...connectedSource, offline_at: '2026-08-30T10:05:00Z' },
         ]);
@@ -59,6 +59,11 @@ describe('DevicesSection visibility', () => {
 
         await waitFor(() => expect(apiMocks.listReferencedSources).toHaveBeenCalledOnce());
         expect(screen.queryByTestId('devices-section')).not.toBeInTheDocument();
+        await fireEvent.click(await screen.findByText('Offline sources'));
+        await fireEvent.click(await screen.findByRole('button', { name: /FUJIFILM SD/ }));
+        expect(get(activeReferencedFolder)?.source_id).toBe(connectedSource.id);
+        expect(apiMocks.openReferencedFolder).not.toHaveBeenCalled();
+        activeReferencedFolder.set(null);
     });
 
     it('shows a connected device without a redundant section heading', async () => {

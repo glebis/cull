@@ -20,6 +20,8 @@ commands.allow = [
   "regenerate_thumbnails",
   "regenerate_thumbnails_by_ids",
   "remember_referenced_folder",
+  "preview_folder_recovery",
+  "apply_folder_recovery",
   "remove_referenced_source",
   "rename_folder",
   "rename_image",

@@ -156,6 +156,17 @@
 
 <svelte:window onkeydown={handleHiddenFilesShortcut} />
 
+{#if $referencedSources.some(source => source.offline_at)}
+    <details class="offline-sources">
+        <summary>Offline sources</summary>
+        {#each $referencedSources.filter(source => source.offline_at) as source (source.id)}
+            <button class="section-item" class:active={$activeReferencedFolder?.source_id === source.id} onclick={() => openSource(source)}>
+                {source.display_name} · {source.last_mount_path ?? source.id}
+            </button>
+        {/each}
+    </details>
+{/if}
+
 {#if connectedSources.length > 0}
 <div class="devices-section" data-testid="devices-section">
     {#each connectedSources as source (source.id)}
@@ -196,6 +207,8 @@
 {/if}
 
 <style>
+    .offline-sources { color: var(--text-secondary); padding: var(--spacing); overflow-wrap: anywhere; }
+    summary { cursor: pointer; }
     .devices-section { border-bottom: 1px solid var(--border); padding: var(--spacing); }
     .section-item {
         align-items: center;
