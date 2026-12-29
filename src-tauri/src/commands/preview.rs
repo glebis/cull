@@ -109,6 +109,36 @@ fn ensure_preview_display_window(app: &AppHandle) -> Result<WebviewWindow, Strin
         .build()
         .map_err(|e| format!("Failed to create Preview Display window: {}", e))?;
 
+    // A monitor disconnect can move the presentation onto the operator's screen.
+    // Hide it if the saved target no longer resolves. Only an explicit move reopens it.
+    let handle = app.clone();
+    window.on_window_event(move |event| {
+        if !matches!(
+            event,
+            tauri::WindowEvent::Moved(_) | tauri::WindowEvent::ScaleFactorChanged { .. }
+        ) {
+            return;
+        }
+        let Some(id) = handle
+            .state::<AppState>()
+            .db
+            .get_setting(PREVIEW_DISPLAY_MONITOR_SETTING)
+            .ok()
+            .flatten()
+        else {
+            return;
+        };
+        let candidates = preview_display_monitors(&handle)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|monitor| (monitor.id, monitor.name))
+            .collect::<Vec<_>>();
+        if crate::preview::window::resolve_preview_monitor(&id, &candidates).is_none() {
+            if let Some(window) = handle.get_webview_window(PREVIEW_DISPLAY_LABEL) {
+                let _ = window.hide();
+            }
+        }
+    });
     let icon_variant = app
         .state::<AppState>()
         .db
