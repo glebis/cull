@@ -375,6 +375,10 @@ pub(crate) fn persist_pdf_media_metadata(
 
     let metrics = match thumbnails::read_pdf_page_metrics(file_path) {
         Ok(metrics) => metrics,
+        // On macOS the count uses the same worker, so don't retry a timed-out PDF.
+        #[cfg(target_os = "macos")]
+        Err(_) => return Ok(()),
+        #[cfg(not(target_os = "macos"))]
         Err(_) => match thumbnails::read_pdf_page_count(file_path) {
             Ok(count) => (0..count).map(|i| (i, None, None)).collect(),
             Err(_) => return Ok(()),

@@ -160,7 +160,12 @@
                 if (previous) void tick().then(() => URL.revokeObjectURL(previous.url));
                 url = '';
             } catch {
-                if (!cancelled) pdfError = 'Page unavailable';
+                if (cancelled) return;
+                pdfError = 'Page unavailable';
+                if (pdfRaster && pdfRaster.id !== page.id) {
+                    URL.revokeObjectURL(pdfRaster.url);
+                    pdfRaster = null;
+                }
             } finally {
                 if (url) URL.revokeObjectURL(url);
             }
