@@ -47,6 +47,7 @@
     }
 </script>
 
+<div class="video-box" hidden={!src}>
 <!-- Svelte checks only unconditional track children. A missing file must not create an empty CC option. -->
 <!-- svelte-ignore a11y_media_has_caption -->
 <video controls playsinline preload={onended ? 'auto' : 'metadata'} bind:this={player}
@@ -63,6 +64,7 @@
         {/key}
     {/if}
 </video>
+</div>
 {#if src}
     <div class="captions">
         {#key src}
@@ -81,7 +83,11 @@
 <style>
     video { display:block; width:100%; object-fit:contain; max-height:36vh; margin-top:8px }
     video[hidden] { display:none }
-    :global(.playlist-stage) video { margin:0; max-height:100%; height:100%; min-height:0 }
+    /* Let the grid size a non-replaced box. WebKit otherwise uses the
+       intrinsic movie height and can cover adjacent controls. */
+    :global(.playlist-stage) .video-box { grid-area:1 / 1; position:relative; place-self:stretch; min-height:0; overflow:hidden }
+    :global(.playlist-stage) .captions { grid-area:2 / 1; padding:6px 12px; justify-content:center }
+    :global(.playlist-stage) video { position:absolute; inset:0; margin:0; max-height:100%; height:100%; min-height:0 }
     .captions { display:flex; gap:8px; align-items:center; flex-wrap:wrap; color:var(--text-secondary); font-size:12px }
     button { background:transparent; color:var(--blue); border:0; font:inherit; cursor:pointer; padding:6px 4px }
     button:hover { text-decoration:underline }

@@ -150,16 +150,18 @@
     let line=$state<{id:number;x:number;y:number;u:number;v:number}|null>(null);
     const same=(a:unknown,b:unknown)=>JSON.stringify(a)===JSON.stringify(b);
     let viewW=$state(0),viewH=$state(0);
-    let draft=$state<number[]>([0,0,0,0]),ratio=$state(0);
+    let draft=$state<number[]>([0,0,0,0]),aspectLock=$state(0);
+    const sourceAspect=$derived(base?(recipe.turns%2?base.height/base.width:base.width/base.height):1);
+    const ratio=$derived(aspectLock===-1?1:aspectLock/sourceAspect);
     const guideDelta=$derived(line?levelDelta(line.u-line.x,line.v-line.y):null);
-    type Box={crop:number[],ratio:number,angle:number};
-    const geometry=():Box=>({crop:[...draft],ratio,angle:draftAngle});
+    type Box={crop:number[],aspectLock:number,angle:number};
+    const geometry=():Box=>({crop:[...draft],aspectLock,angle:draftAngle});
     let boxes:EditHistory<Box>;
     function startCrop(draw=false){
         if(!frame||!ready||picking)return;
         sampling=false;
         tool='trim';line=null;before=false;message='';
-        draft=[...recipe.crop];ratio=0;draftAngle=recipe.angle;leveling=draw;
+        draft=[...recipe.crop];aspectLock=recipe.cropAspect??0;draftAngle=recipe.angle;leveling=draw;
         boxes=new EditHistory(geometry(),same);
         canvas.focus({preventScroll:true});
         updateButtons();
@@ -173,12 +175,17 @@
         const [w,h]=recipe.turns%2?[base.height,base.width]:[base.width,base.height];
         const a=value===-1?w/h:value;
         if(a&&Math.min(a*h/w,w/(a*h))<.05){message='Aspect too narrow for this frame';return}
-        ratio=a*h/w;message='';
+        aspectLock=value;message='';
         changeCrop(value?centered(w,h,a):[...draft],true);
     }
     function finishCrop(apply:boolean){
         tool=null;line=null;leveling=false;message='';
-        if(apply){recipe.crop=[...draft];recipe.angle=draftAngle;save()}
+        if(apply){
+            recipe.crop=[...draft];recipe.angle=draftAngle;
+            if(aspectLock>0)recipe.cropAspect=aspectLock;
+            else delete recipe.cropAspect;
+            save();
+        }
         updateButtons();
     }
     let edits:EditHistory<Recipe>;
@@ -210,7 +217,7 @@
         finishGesture();
         if(tool==='trim'){
             const box=boxes.step(redo);
-            if(box){draft=[...box.crop];ratio=box.ratio;draftAngle=box.angle;leveling=false;line=null;message='';updateButtons()}
+            if(box){draft=[...box.crop];aspectLock=box.aspectLock;draftAngle=box.angle;leveling=false;line=null;message='';updateButtons()}
             return;
         }
         const f=delivery&&format!=='png'&&(!redo||!undoneEdits)?frames.step(redo):undefined;
@@ -268,6 +275,7 @@
     }
     function rotate(dir:number){
         recipe.turns=(recipe.turns+dir+4)%4;
+        if(recipe.cropAspect)recipe.cropAspect=1/recipe.cropAspect;
         const [l,t,r,b]=recipe.crop;recipe.crop=dir===1?[b,l,t,r]:[t,r,b,l];save();
     }
     function pointer(e:PointerEvent){
@@ -501,7 +509,7 @@
         try{
             if(format!=='png'){
                 const {film,mask,turns,angle,crop,curves,amount}=restore(JSON.stringify(recipe));
-                const job={vignette:recipe.adjust.vignette??0,circular:!!recipe.adjust.circular,transfer:Array.from(transfer(recipe.adjust,curves)),look:looks[allowLook?recipe.look:'off'],route:effective,lens,film,mask,turns,angle,crop,curves,amount,
+                const job={crop_aspect:recipe.cropAspect,vignette:recipe.adjust.vignette??0,circular:!!recipe.adjust.circular,transfer:Array.from(transfer(recipe.adjust,curves)),look:looks[allowLook?recipe.look:'off'],route:effective,lens,film,mask,turns,angle,crop,curves,amount,
                     size:lut?.size??0,values:lut?Array.from(lut.values):[],format,quality,target,fill,
                     position:[posX,posY],upscale,print:paper};
                 const result=await invoke<string>('develop_master',{imageId:id,name:output.file,folder:output.folder,destination,job});
@@ -574,14 +582,14 @@
                 <label class="degrees"><input type="number" min="-45" max="45" step="0.01" value={draftAngle} aria-label="Angle" onchange={e=>{angle(e.currentTarget.valueAsNumber);e.currentTarget.value=String(draftAngle)}}/>°</label>
                 <label class="aspect">Aspect
                     <select aria-label="Crop aspect" onchange={e=>{aspectCrop(+e.currentTarget.value);setGuide(false)}}
-                        value={ratio===0?0:Math.abs(ratio-1)<1e-8?-1:ratio*(base?(recipe.turns%2?base.height/base.width:base.width/base.height):1)}>
+                        value={aspectLock}>
                         <option value={0}>Freeform</option><option value={-1}>Original</option>
                         {#each [[1,1],[4,5],[3,4],[4,3],[3,2],[2,3],[16,9],[9,16]] as a}
                             <option value={a[0]/a[1]}>{a[0]}:{a[1]}</option>
                         {/each}
                     </select>
                 </label>
-                    <button onclick={()=>{ratio=0;changeCrop([0,0,0,0],true)}}>Reset frame</button>
+                    <button onclick={()=>{aspectLock=0;changeCrop([0,0,0,0],true)}}>Reset frame</button>
                 {:else}
                     <button disabled={!ready} onclick={()=>startCrop()} title="Crop (C) or draw a horizon (H)" aria-keyshortcuts="c">
                         <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 1v14h14M1 5h14v14"/></svg>Crop &amp; straighten</button>

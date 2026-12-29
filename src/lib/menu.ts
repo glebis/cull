@@ -430,6 +430,9 @@ function handleMenuAction(action: string) {
         case 'open_folder':
             handleOpenFolder();
             break;
+        case 'import_capture_one':
+            window.dispatchEvent(new Event('open-capture-one'));
+            break;
         case 'import_apple_photos':
             applePhotosCatalogOpen.set(true);
             break;

@@ -306,6 +306,22 @@ describe('native menu bridge', () => {
         }));
     });
 
+    it('opens the Capture One preview without starting a regular folder import', async () => {
+        let handler: ((event: { payload: string }) => void) | undefined;
+        mocks.listen.mockImplementation(async (_eventName, callback) => {
+            handler = callback;
+            return vi.fn();
+        });
+        const start = vi.fn();
+        window.addEventListener('open-capture-one', start, { once: true });
+        const { initMenu } = await import('./menu');
+        await initMenu({ listenTimeoutMs: 50, retryDelayMs: 10 });
+        await flushMicrotasks();
+        handler?.({ payload: 'import_capture_one' });
+        expect(start).toHaveBeenCalledTimes(1);
+        expect(mocks.importFolder).not.toHaveBeenCalled();
+    });
+
     it('imports the selected folder from the native Import Folder menu action', async () => {
         let menuHandler: ((event: { payload: string }) => void) | undefined;
         mocks.listen.mockImplementation(async (_eventName, handler) => {

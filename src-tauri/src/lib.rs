@@ -397,6 +397,8 @@ fn handle_repeat_launch(app: &AppHandle, args: Vec<String>, cwd: String) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(target_os = "macos")]
+    db_core::pdf::run_worker();
     let args = <cli::CliArgs as clap::Parser>::parse();
     let start_hidden = args.tray;
     let launch_path = args.launch_path.clone();
@@ -690,6 +692,13 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             picks_quit::set_picks_unsaved,
             picks_quit::finish_picks_quit,
+            commands::capture_export::capture_sensor,
+            commands::capture_export::export_capture_draft,
+            commands::capture_versions::save_capture_draft,
+            commands::capture_versions::capture_versions,
+            commands::capture_versions::capture_reference,
+            commands::capture_one::preview_capture_one,
+            commands::capture_one::import_capture_one,
             commands::import::import_folder,
             commands::import::import_files,
             commands::import::regenerate_thumbnails,
@@ -721,6 +730,7 @@ pub fn run() {
             commands::media::get_media_asset_for_image,
             commands::media::list_media_files,
             commands::media::list_pdf_pages,
+            commands::media::render_pdf_page,
             commands::catalog::list_catalog_presets,
             commands::catalog::get_catalog_preset,
             commands::catalog::list_catalog_fields,

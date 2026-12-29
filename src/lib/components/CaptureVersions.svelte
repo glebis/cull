@@ -1,0 +1,651 @@
+<script lang="ts">
+    import { onDestroy, tick } from 'svelte';
+    import {
+        captureReference, captureSensor, captureVersions, exportCaptureDraft, saveCaptureDraft,
+        type CaptureOutput, type CaptureReceipt as Receipt, type CaptureVersionInfo as Info,
+    } from '$lib/api';
+    import { checkedMasks, inspectionWindow, paintRetouch, type LocalMasks } from '$lib/capture-retouch';
+    import { paintColor } from '$lib/capture-color';
+    import { fromCos } from '$lib/capture-draft';
+    import {
+        checkFraming, matchCaptureExposure, MATCH_SIZE, preferredReference, restoreCapture,
+        type CaptureDraft, type Reference
+    } from '$lib/capture-match';
+    import { fresh, grade } from '$lib/develop';
+    import { vignette, type Point } from '$lib/adjustments';
+
+    let { collection, imageId, name }: { collection: string; imageId: string; name: string } = $props();
+    let modal: HTMLDialogElement, original: HTMLCanvasElement, result: HTMLCanvasElement;
+    let closeup:HTMLCanvasElement, start:HTMLCanvasElement, proof:HTMLCanvasElement;
+    let matchButton = $state<HTMLButtonElement>(), beforeButton = $state<HTMLButtonElement>();
+    let session = 0, request = 0, raf = 0, args = {collection: '', imageId: ''};
+    let title = $state(''), info = $state<Info>(), problem = $state('');
+    let index = $state(-1), ref = $state(''), refError = $state('');
+    let jpeg = $state.raw<HTMLImageElement>();
+    let ready = $state(false), saving = $state(false), discard = $state(false);
+    let masks = $state.raw<LocalMasks>(), maskError = $state('');
+    let width = $state(0), height = $state(0);
+    let publishing = $state(false), exporting = $state(false), filenameStem=$state('');
+    let format=$state<CaptureOutput['format']>('tif'), quality=$state(95);
+    let destination=$state<CaptureOutput['destination']>('choose');
+    let receipt=$state<Receipt>(), exportError=$state(''), overlay=$state(false);
+    let busy=$derived(saving||exporting);
+    let legacy=$state(false);
+    let initial = $state<CaptureDraft>(fresh()), recipe = $state<CaptureDraft>(fresh()), baseline = $state('');
+    let proposal = $state.raw<CaptureDraft>(), showBefore = $state(false), matchError = $state('');
+    let outputWidth = $derived(Math.round(width * (1-(recipe.crop[0]+recipe.crop[2])/100)));
+    let outputHeight = $derived(Math.round(height * (1-(recipe.crop[1]+recipe.crop[3])/100)));
+    let history = $state<{before: string; after: string; undone: boolean}>();
+    let dirty = $derived(JSON.stringify(recipe) !== baseline);
+    let selected = $derived(info?.exports[index]);
+    let matched = $derived(info?.exports.find(x => x.id === recipe.captureReferenceId));
+    let detail=$state(false);
+    let focus=$derived.by(()=>{
+        const box=masks?.teeth??masks?.skin;
+        return box ? inspectionWindow(box.rect,recipe.crop,initial.crop) : null;
+    });
+    let fittedCurve=$state.raw<Point[]|null>(null);
+    const isFitted=(r:CaptureDraft) => !!r.captureReferenceId && !!r.adjust.points[0] &&
+        JSON.stringify(r.adjust.points[0])!==JSON.stringify(initial.adjust.points[0]);
+    function rememberCurve(r:CaptureDraft) {
+        fittedCurve=isFitted(r) ? r.adjust.points[0] : null;
+    }
+    function chooseCurve(mode:string) {
+        recipe.adjust.points[0]=mode==='matched' ? fittedCurve : mode==='import' ? initial.adjust.points[0] : null;
+        edited();
+    }
+    let visible = $derived(proposal && !showBefore ? proposal : recipe);
+    const filename = (item: Reference) => item.label.split('/').pop() || item.label;
+
+    function frame(draft:CaptureDraft=recipe) {
+        const [l, t, r, b] = draft.crop.map(n => n / 100);
+        return {
+            x: l * original.width, y: t * original.height,
+            w: Math.round(original.width * (1-l-r)), h: Math.round(original.height * (1-t-b))
+        };
+    }
+
+    // Magnify the same normalized local area in all three images. This is
+    // a preview, not registered sensor data or a claim of 1:1 inspection.
+    function magnify(){
+        if(!focus || !detail || !closeup || !ready)return;
+        const f=frame(), x=focus.x*original.width, y=focus.y*original.height;
+        const k=focus.scale*original.width;
+        function detailOf(canvas:HTMLCanvasElement,img:HTMLImageElement|HTMLCanvasElement,ox:number,oy:number,sx:number,sy:number){
+            canvas.width=640;canvas.height=480;
+            canvas.getContext('2d')!.drawImage(img,(x-ox)*sx,(y-oy)*sy,k*sx,k*.75*sy,0,0,640,480);
+        }
+        detailOf(start,original,0,0,1,1);
+        detailOf(closeup,result,f.x,f.y,1,1);
+        if(jpeg){
+            const base=frame(initial);
+            detailOf(proof,jpeg,base.x,base.y,jpeg.naturalWidth/base.w,jpeg.naturalHeight/base.h);
+        }
+    }
+
+    function render() {
+        if (!ready) return;
+        cancelAnimationFrame(raf);
+        raf = requestAnimationFrame(() => {
+            const { x, y, w, h } = frame();
+            result.width = w;
+            result.height = h;
+            const ctx = result.getContext('2d', { willReadFrequently: true })!;
+            ctx.drawImage(original, x, y, w, h, 0, 0, w, h);
+            const pixels = ctx.getImageData(0, 0, w, h);
+            grade(pixels.data, visible, null);
+            vignette(pixels.data, w, h, visible.adjust);
+            paintColor(pixels.data,visible.captureColor);
+            if(!maskError) paintRetouch(pixels.data,w,h,visible,masks,overlay&&!proposal&&!publishing);
+            ctx.putImageData(pixels, 0, 0);
+            magnify();
+        });
+    }
+
+    function previewMatch() {
+        if (!ready || !jpeg || !selected || busy || proposal || publishing || maskError) return;
+        overlay=false;
+        receipt=undefined;
+        try {
+            const { x, y, w, h } = frame();
+            checkFraming(w, h, jpeg.naturalWidth, jpeg.naturalHeight);
+            const canvas = document.createElement('canvas');
+            const scale = Math.min(1, MATCH_SIZE / Math.max(w, h));
+            const width = canvas.width = Math.round(w * scale);
+            const height = canvas.height = Math.round(h * scale);
+            const ctx = canvas.getContext('2d', { willReadFrequently: true, colorSpace: 'srgb' })!;
+            ctx.imageSmoothingQuality = 'high';
+            // Sample the ungraded crop, never the already clipped result canvas.
+            ctx.drawImage(original, x, y, w, h, 0, 0, width, height);
+            const source = ctx.getImageData(0, 0, width, height);
+            ctx.clearRect(0, 0, width, height);
+            ctx.drawImage(jpeg, 0, 0, width, height);
+            proposal = matchCaptureExposure(source, ctx.getImageData(0, 0, width, height),
+                recipe, initial.adjust.basic[2], selected.id);
+            showBefore = false;
+            void tick().then(() => beforeButton?.focus({preventScroll:true}));
+            matchError = '';
+            render();
+        } catch (e) {
+            matchError = e instanceof Error ? e.message : String(e);
+        }
+    }
+
+    function finishMatch(apply: boolean) {
+        if (!proposal) return;
+        if (apply) {
+            history = { before: JSON.stringify(recipe), after: JSON.stringify(proposal), undone: false };
+            recipe = proposal;
+            rememberCurve(recipe);
+        }
+        proposal = undefined;
+        showBefore = false;
+        void tick().then(() => matchButton?.focus({preventScroll:true}));
+        render();
+    }
+
+    function toggleMatch() {
+        if (!history || proposal || busy || discard || publishing) return;
+        recipe = restoreCapture(history.undone ? history.after : history.before);
+        history.undone = !history.undone;
+        rememberCurve(recipe);
+        matchError = '';
+        render();
+    }
+
+    function setMix(n:number) {
+        if (proposal?.captureColor) {
+            proposal={...proposal,captureColor:{...proposal.captureColor,mix:n}};
+            showBefore=false;
+            render();
+        } else if (recipe.captureColor) {
+            recipe.captureColor.mix=n;
+            edited();
+        }
+    }
+
+    function toggleRetouch(enabled:boolean) {
+        if (enabled && masks) recipe.captureRetouch={
+            source:masks.source,amounts:[...masks.amounts],...(masks.teeth ? {protectLips:true} : {})
+        };
+        else delete recipe.captureRetouch;
+        maskError='';
+        overlay=false;
+        edited();
+    }
+
+    function edited() {
+        if (!focus) detail=false;
+        receipt=undefined;
+        discard = false;
+        history = undefined;
+        matchError = '';
+        render();
+    }
+
+    function clearReference() {
+        jpeg = undefined;
+        if (proof) proof.width=1;
+        if (ref) URL.revokeObjectURL(ref);
+        ref = refError = matchError = '';
+    }
+
+    async function reference(i: number) {
+        const item = info?.exports[i];
+        if (!item || proposal || publishing || busy) return;
+        const id = ++request;
+        index = i;
+        clearReference();
+        try {
+            const data = await captureReference(args,item.id);
+            if (id === request) ref = URL.createObjectURL(new Blob([data], {type:'image/jpeg'}));
+        } catch (e) {
+            if (id === request) refError = String(e);
+        }
+    }
+
+    function keys(e: KeyboardEvent) {
+        if (e.key === 'Escape') {
+            e.preventDefault();
+            if (!e.repeat) closeView();
+        } else if (!publishing && !(e.target instanceof HTMLInputElement && e.target.type==='text') && (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
+            e.preventDefault();
+            if (history && history.undone === e.shiftKey) toggleMatch();
+        }
+        e.stopPropagation();
+    }
+
+    function release() {
+        session++;
+        request++;
+        cancelAnimationFrame(raf);
+        window.removeEventListener('keydown', keys, true);
+        clearReference();
+        ready = false;
+        proposal = history = undefined;
+        masks=undefined;
+        if(original) original.width=result.width=1;
+        if(start) start.width=proof.width=closeup.width=1;
+    }
+    onDestroy(release);
+
+    function closeView() {
+        if (busy) return;
+        if (publishing){ publishing=false;exportError='';return; }
+        if (proposal) { finishMatch(false); return; }
+        if (ready && dirty) { discard = !discard; return; }
+        closeDialog();
+    }
+
+    function closeDialog() {
+        release();
+        modal.close();
+    }
+
+    async function open() {
+        const id = ++session;
+        args = {collection, imageId};
+        title = name;
+        filenameStem=name.replace(/\.raf$/i,'')+'-Cull';
+        publishing=exporting=overlay=detail=legacy=false;
+        receipt=masks=undefined;
+        maskError=exportError='';
+        width=height=0;
+        info = undefined;
+        index = -1;
+        problem = '';
+        discard = false;
+        modal.showModal();
+        window.addEventListener('keydown', keys, true);
+        try {
+            const data = await captureVersions(args);
+            if (session !== id) return;
+            info = {...data,masks:null};
+            const draft = fromCos(data.edits);
+            if (draft.skipped.length) info.issues.push('Skipped · ' + draft.skipped.join(', '));
+            initial = {...draft.recipe,captureBase:'srgb16-v1'};
+            const previous=restoreCapture(data.saved??JSON.stringify(initial));
+            legacy=previous.captureBase===undefined;
+            previous.captureBase='srgb16-v1';
+            recipe=previous;
+            rememberCurve(recipe);
+            baseline=JSON.stringify(previous);
+            const preferred = preferredReference(recipe, data.exports);
+            if (preferred >= 0) void reference(preferred);
+            else if (recipe.captureReferenceId) refError = 'Saved reference unavailable';
+            const raw = await captureSensor(args);
+            if (session !== id) return;
+            const img = new Image();
+            const header=new DataView(raw);
+            if (raw.byteLength<16 || header.getUint32(8)!==0x89504e47) throw Error('Invalid RAF preview');
+            width=header.getUint32(0,true);
+            height=header.getUint32(4,true);
+            if(!width || !height || width*height>150000000) throw Error('Unexpected image dimensions');
+            try { masks=checkedMasks(data.masks,width,height); checkedMasks(data.masks,width,height,recipe.captureRetouch); }
+            catch(err) {
+                if(recipe.captureRetouch) maskError=String(err);
+                else info.issues.push('Local mask unavailable for the current render');
+            }
+            img.src=URL.createObjectURL(new Blob([new Uint8Array(raw,8)],{type:'image/png'}));
+            try {
+                await img.decode();
+                if (session !== id) return;
+                original.width = img.naturalWidth;
+                original.height = Math.round(original.width * img.naturalHeight / img.naturalWidth);
+                original.getContext('2d')!.drawImage(img, 0, 0, original.width, original.height);
+                ready = true;
+                render();
+            } finally { URL.revokeObjectURL(img.src); }
+        } catch (e) {
+            if (session === id) problem = String(e);
+        }
+    }
+
+    function rollBack(text:string){
+        recipe=restoreCapture(text);
+        rememberCurve(recipe);
+        overlay=detail=false;
+        try { checkedMasks(masks??null,width,height,recipe.captureRetouch);maskError=''; }
+        catch(err) {maskError=recipe.captureRetouch?String(err):'';}
+        edited();
+    }
+    function startExport(){
+        overlay=detail=false;
+        receipt=undefined; exportError='';
+        publishing=true; render();
+    }
+
+    async function publish(){
+        if(!ready||busy||discard||proposal||maskError||!publishing)return;
+        exporting=true;
+        const id=session;
+        receipt=undefined;exportError='';
+        try{
+            const written=await exportCaptureDraft(args,JSON.stringify(recipe),{
+                name:filenameStem,format,quality,destination,
+            });
+            if (id!==session || !written) return;
+            if(written.width!==outputWidth||written.height!==outputHeight)
+                throw Error('Export size mismatch. Check '+written.path);
+            receipt=written;
+            publishing=false;
+        }catch(e){if(id===session)exportError=String(e);}
+        finally{if(id===session)exporting=false;}
+    }
+
+    async function save() {
+        if (!info || !ready || busy || proposal || discard || maskError) return;
+        const value = JSON.stringify(recipe);
+        saving = true;
+        try {
+            await saveCaptureDraft(args,info.saved,value);
+            info.saved = baseline = value;
+            legacy=false;
+            problem = '';
+        } catch (e) { problem = String(e); }
+        finally { saving = false; }
+    }
+</script>
+
+{#if /\.raf$/i.test(name)}
+    <div class="entry"><span>{name}</span><button onclick={open}>Compare versions</button></div>
+{/if}
+<dialog bind:this={modal} oncancel={e => { e.preventDefault(); closeView(); }} aria-label="Compare versions">
+    <header>
+        <strong>{title}</strong>
+        <span role="status">{!ready ? problem ? '' : 'Loading previews…' : proposal ? (showBefore ? 'Before match' : 'Match preview') :
+            exporting ? 'Rendering full resolution…' : publishing ? 'Export a copy' : saving ? 'Saving…' : dirty ? 'Unsaved changes' : info?.saved ? 'Saved in Cull' : 'Imported starting point'}</span>
+        {#if discard}
+            <button onclick={() => discard=false}>Keep editing</button>
+            <button class="danger" onclick={closeDialog}>Discard changes</button>
+        {:else if !proposal && !publishing}
+            <button disabled={busy} onclick={closeView}>Close</button>
+        {/if}
+    </header>
+    <main>
+        <section>
+            <strong>Original</strong>
+            <div class="photo">
+                <canvas bind:this={original} hidden={!ready||detail} aria-label="Unedited RAF"></canvas>
+                <canvas bind:this={start} hidden={!ready||!detail} aria-label="RAF detail"></canvas>
+                {#if !ready}<span>{problem ? 'RAF unavailable' : 'Decoding RAF…'}</span>{/if}
+            </div>
+            {ready ? (detail && focus ? 'Preview · '+(1/focus.scale).toFixed(1)+'× fit' : width+' × '+height+' · LibRaw') : 'RAF'}
+        </section>
+        <section>
+            <strong>Capture One</strong>
+            <div class="photo">
+                {#if ref}
+                    {#key ref}
+                        <img src={ref} hidden={!!jpeg&&detail} alt="Capture One export"
+                            onload={e => { if (e.currentTarget instanceof HTMLImageElement && e.currentTarget.src === ref) { jpeg = e.currentTarget; magnify(); } }}
+                            onerror={e => {
+                                if (!(e.currentTarget instanceof HTMLImageElement) || e.currentTarget.src !== ref) return;
+                                clearReference();
+                                refError = 'Cannot decode JPEG';
+                            }} />
+                    {/key}
+                {:else}
+                    {refError || (info && !info.exports.length ? 'No linked export' : 'Loading…')}
+                {/if}
+                <canvas bind:this={proof} hidden={!jpeg||!detail} aria-label="Reference detail"></canvas>
+            </div>
+            {#if info?.exports.length}
+                <select aria-label="Capture One export" title={selected?.label} value={index}
+                    disabled={!!proposal || busy || discard || publishing} onchange={e => reference(Number(e.currentTarget.value))}>
+                    {#if index < 0}<option value={-1} disabled>Choose export…</option>{/if}
+                    {#each info.exports as item, i}
+                        <option value={i}>{info.exports.some(x => item !== x && filename(x) === filename(item)) ? item.label : filename(item)}</option>
+                    {/each}
+                </select>
+            {:else}JPEG{/if}
+        </section>
+        <section>
+            <strong>Cull Develop</strong>
+            <div class="photo">
+                <canvas bind:this={result} hidden={!ready||detail} aria-label="Editable Cull preview"></canvas>
+                <canvas bind:this={closeup} hidden={!ready||!detail} aria-label="Retouch detail"></canvas>
+                {#if !ready}<span>{problem ? 'Preview unavailable' : 'Waiting for RAF…'}</span>{/if}
+            </div>
+            {#if proposal}
+                <button bind:this={beforeButton} aria-pressed={showBefore} onclick={() => { showBefore = !showBefore; render(); }}>
+                    {showBefore ? 'Show match' : 'Show before'}
+                </button>
+            {:else if info?.exports.length}
+                <button bind:this={matchButton} class="match" disabled={!jpeg || !ready || busy || discard || publishing || !!maskError} onclick={previewMatch}
+                    title="Preview exposure and color adjustments from this JPEG">Match Capture One</button>
+            {:else if info}
+                {Object.keys(info.edits).length ? 'Approximate global edits' : 'Neutral starting point'}
+            {/if}
+        </section>
+    </main>
+    {#if problem || matchError || maskError}
+        <p role="alert">{problem || matchError || maskError}
+            {#if maskError}<button disabled={busy} onclick={() => toggleRetouch(false)}>Remove unavailable retouch</button>{/if}
+        </p>
+    {/if}
+    {#if ready}
+        {#if legacy}<p class="notice">This draft used the previous preview. Check the new sRGB render before saving or exporting.</p>{/if}
+        {#if publishing}
+            <fieldset class="output" disabled={exporting} oninput={() => exportError=''}>
+                <label>Name <input type="text" bind:value={filenameStem} maxlength="160" />.{format}</label>
+                <label>Format
+                    <select bind:value={format}>
+                        <option value="tif">TIFF · 16-bit</option>
+                        <option value="jpg">JPEG · 8-bit</option>
+                    </select>
+                </label>
+                {#if format === 'jpg'}
+                    <label>Quality <input type="range" min="70" max="100" step="1" bind:value={quality} />{quality}</label>
+                {/if}
+                <label>Folder
+                    <select bind:value={destination}>
+                        <option value="choose">Choose on export…</option>
+                        <option value="downloads">Downloads</option>
+                    </select>
+                </label>
+            </fieldset>
+            {#if exportError}<p role="alert">{exportError}</p>{/if}
+        {:else if proposal}
+            <div class="summary" role="status">
+                <strong>Exposure {recipe.adjust.basic[2].toFixed(2)} → {proposal.adjust.basic[2].toFixed(2)} EV</strong>
+                {#if proposal.captureColor}
+                    <label>Color
+                        <input type="range" min="0" max="100" value={proposal.captureColor.mix}
+                            oninput={e=>setMix(e.currentTarget.valueAsNumber)}/>{proposal.captureColor.mix}%
+                    </label>
+                {/if}
+                {#if isFitted(proposal)}
+                    <span>Matched RGB curve</span>
+                {:else if recipe.adjust.points[0] && !proposal.adjust.points[0]}
+                    <span>Curve reset</span>
+                {/if}
+                {#if JSON.stringify(recipe.adjust.levels[0])!==JSON.stringify(proposal.adjust.levels[0])}
+                    <span>RGB levels reset</span>
+                {/if}
+            </div>
+        {:else}
+            <fieldset class="grade" disabled={busy || discard || !!maskError} oninput={edited}>
+                <label>Exposure <input type="range" min="-4" max="4" step=".01" bind:value={recipe.adjust.basic[2]} />{recipe.adjust.basic[2].toFixed(2)} EV</label>
+                <label>Vignette <input type="range" min="-4" max="4" step=".01" value={recipe.adjust.vignette??0}
+                    oninput={e => recipe.adjust.vignette=e.currentTarget.valueAsNumber}/>{(recipe.adjust.vignette??0).toFixed(2)}</label>
+                <label>Black <input type="range" min="0" max={recipe.adjust.levels[0][2]-1} bind:value={recipe.adjust.levels[0][0]}/>{recipe.adjust.levels[0][0]}</label>
+                <label>White <input type="range" min={recipe.adjust.levels[0][0]+1} max="255" bind:value={recipe.adjust.levels[0][2]}/>{recipe.adjust.levels[0][2]}</label>
+                {#if recipe.captureColor}
+                    <label>Color <input type="range" min="0" max="100" bind:value={recipe.captureColor.mix}/>{recipe.captureColor.mix}%</label>
+                {/if}
+                {#if fittedCurve || initial.adjust.points[0]}
+                    <label>Curve
+                        <select value={!recipe.adjust.points[0] ? 'linear' : isFitted(recipe) ? 'matched' : 'import'}
+                            onchange={e => chooseCurve(e.currentTarget.value)}>
+                            <option value="linear">Linear</option>
+                            {#if initial.adjust.points[0]}<option value="import">Imported</option>{/if}
+                            {#if fittedCurve}<option value="matched">Matched</option>{/if}
+                        </select>
+                    </label>
+                {/if}
+                {#if initial.crop.some(Boolean)}
+                    <label><input type="checkbox" checked={recipe.crop.some(Boolean)}
+                        onchange={e => { recipe.crop=e.currentTarget.checked ? initial.crop.slice() : [0,0,0,0]; edited(); }}/>Crop</label>
+                {/if}
+            </fieldset>
+            {#if masks && !maskError}
+                <fieldset class="retouch" disabled={busy || discard}>
+                    <label title={masks.teeth ? (recipe.captureRetouch && !recipe.captureRetouch.protectLips ?
+                        'Legacy teeth adjustment. Toggle off and back on to start with lip protection.' :
+                        'Protects red and pink areas within the teeth mask. Inspect the mask before export.') : undefined}>
+                        <input type="checkbox" checked={!!recipe.captureRetouch}
+                        onchange={e => toggleRetouch(e.currentTarget.checked)}/>
+                        {masks.teeth ? 'Teeth' : 'Skin'} · Cull approximation
+                    </label>
+                    {#if recipe.captureRetouch}
+                        {#if masks.teeth}
+                            <label>Desaturate <input type="range" min="0" max="100" step=".1" bind:value={recipe.captureRetouch.amounts[0]} oninput={edited}/>{recipe.captureRetouch.amounts[0].toFixed(1)}</label>
+                            <label>Brighten <input type="range" min="0" max="100" step=".1" bind:value={recipe.captureRetouch.amounts[1]} oninput={edited}/>{recipe.captureRetouch.amounts[1].toFixed(1)}</label>
+                        {/if}
+                        {#if masks.skin}
+                            <label>Evenness <input type="range" min="0" max="100" step=".1" bind:value={recipe.captureRetouch.amounts[2]} oninput={edited}/>{recipe.captureRetouch.amounts[2].toFixed(1)}</label>
+                        {/if}
+                        <label>Opacity <input type="range" min="0" max="100" step=".1" bind:value={recipe.captureRetouch.amounts[3]} oninput={edited}/>{recipe.captureRetouch.amounts[3].toFixed(1)}%</label>
+                    {/if}
+                    <button aria-pressed={overlay} onclick={()=>{overlay=!overlay;render();}}>{overlay?'Hide mask':'Show mask'}</button>
+                    <button disabled={!focus} aria-pressed={detail} onclick={()=>{detail=!detail;render();}}>{detail?'Fit frame':'Inspect area'}</button>
+                </fieldset>
+            {/if}
+            {#if receipt}
+                <p class="receipt" role="status">Exported {receipt.width} × {receipt.height} · {(receipt.bytes/1048576).toFixed(1)} MiB · {(receipt.milliseconds/1000).toFixed(1)} s · {receipt.path}</p>
+            {/if}
+        {/if}
+        <footer>
+            {#if publishing}
+                <span>From RAF · {outputWidth} × {outputHeight} · sRGB ICC · {format==='tif'?'~'+Math.ceil(outputWidth*outputHeight*6/1048576)+' MiB · ':''}New file only</span>
+                <button disabled={exporting} onclick={closeView}>Back</button>
+                <button class="primary" disabled={exporting || !filenameStem.trim()} onclick={publish}>
+                    {exporting ? 'Exporting…' : destination==='choose'?'Export to…':'Export copy'}
+                </button>
+            {:else if proposal}
+                <span title={selected?.label}>{selected ? filename(selected) : ''}</span>
+                <button onclick={() => finishMatch(false)}>Cancel</button>
+                <button class="primary" onclick={() => finishMatch(true)}>Apply match</button>
+            {:else}
+                <div class="meta">
+                    {#if recipe.captureReferenceId}
+                        <span title={matched?.label}>Based on {matched ? filename(matched) : 'unavailable export'}</span>
+                    {/if}
+                    {#if info?.issues.length}
+                        <details><summary>Import notes ({info.issues.length})</summary>
+                            {#each info.issues as issue}<p>{issue}</p>{/each}
+                        </details>
+                    {/if}
+                </div>
+                {#if history}
+                    <button disabled={busy || discard} onclick={toggleMatch}>{history.undone ? 'Redo match' : 'Undo match'}</button>
+                {/if}
+                <button disabled={busy || discard} onclick={()=>rollBack(JSON.stringify(initial))}>Reset to import</button>
+                <button disabled={!dirty || busy || discard} onclick={()=>rollBack(baseline)}>Revert</button>
+                <button disabled={busy || discard || !!maskError || (!dirty && !!info?.saved && !legacy)} onclick={save}>Save draft</button>
+                <button class="primary" disabled={busy || discard || !!maskError} onclick={startExport}>Export copy…</button>
+            {/if}
+        </footer>
+    {/if}
+</dialog>
+
+<style>
+    .entry,header,footer,fieldset,label,.summary { display:flex; align-items:center; gap:12px }
+    header { min-height:36px }
+    .entry { padding:6px 16px; justify-content:flex-end; color:var(--text-caption) }
+    dialog {
+        /* Keep all three photos fixed when loading, comparing and editing. */
+        --photo-height:clamp(120px, min(26vw, 94vh - 300px), 50vh);
+        min-height:min(94vh, calc(var(--photo-height) + 294px));
+        margin:auto; padding:20px; width:95vw; max-width:1800px; max-height:94vh; overflow:auto;
+        background:var(--surface); color:var(--text); border:1px solid var(--border); border-radius:14px;
+        font:13px/1.5 var(--font); color-scheme:dark;
+    }
+    dialog::backdrop { background:color-mix(in srgb,var(--bg) 84%,transparent) }
+    main { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:12px; padding:20px 0 4px }
+    section { text-align:center; color:var(--text-caption); min-width:0 }
+    .photo {
+        margin:12px 0; background:var(--bg); height:var(--photo-height); display:grid; place-items:center;
+        overflow:auto; overflow-wrap:anywhere; grid-template:100% / 100%;
+    }
+    strong { color:var(--text); font-size:15px; overflow-wrap:anywhere }
+    canvas,img { width:100%; height:100%; object-fit:contain }
+    .notice,.receipt {color:var(--text-caption); overflow-wrap:anywhere; margin:8px 0}
+    .grade {
+        display:grid; grid-template-columns:repeat(2,minmax(0,1.16fr)) repeat(2,minmax(0,1fr));
+        gap:10px 24px; padding:14px 0;
+    }
+    .grade label { min-width:0; gap:9px; white-space:nowrap }
+    .grade input[type=range] { flex:1; min-width:36px; width:0 }
+    .grade select { flex:1; min-width:0 }
+    .grade label:has(input[type=checkbox]) { justify-self:start }
+    .meta details[open] { max-height:120px; overflow:auto }
+    .meta details[open] summary { position:sticky; top:0; background:var(--surface); color:var(--text) }
+    .retouch { border-top:1px solid var(--border); gap:12px; padding:10px 0 }
+    .retouch input[type=range] { width:clamp(64px,6.6vw,120px) }
+    .output { padding:18px 0 }
+    .output input[type=text] {width:clamp(130px,18vw,250px); cursor:text}
+    .photo [hidden] {display:none}
+    button,select,input[type=text] {
+        background:var(--surface); color:var(--text); border:1px solid var(--border);
+        border-radius:6px; padding:6px 10px; max-width:100%; white-space:nowrap; cursor:pointer;
+        font:inherit; min-height:32px;
+    }
+    button:hover:enabled,select:hover:enabled { border-color:var(--blue) }
+    button:disabled,select:disabled { opacity:.55; cursor:default }
+    button:focus-visible,select:focus-visible { outline:2px solid var(--blue); outline-offset:3px }
+    .match,button[aria-pressed=true] { color:var(--blue); border-color:currentColor }
+    .primary { background:var(--blue); color:var(--bg); font-weight:600 }
+    .danger { color:var(--red) }
+    .summary,fieldset { min-height:56px; border:0; flex-wrap:wrap; padding:16px 0; gap:18px }
+    label { gap:6px; font-variant-numeric:tabular-nums }
+    input { accent-color:var(--blue) }
+    input[type=range] {
+        width:clamp(72px,8vw,130px); appearance:none; background:none; cursor:pointer;
+        height:24px; border-radius:4px;
+    }
+    input[type=range]::-webkit-slider-runnable-track {
+        height:4px; background:var(--text-secondary); border-radius:2px;
+    }
+    input[type=range]::-webkit-slider-thumb {
+        appearance:none; display:block; margin-top:-5px;
+        border-radius:50%; width:14px; height:14px; background:var(--text);
+        box-shadow:0 0 0 1px var(--bg);
+    }
+    input[type=range]:disabled { opacity:.55; cursor:default }
+    input[type=range]:focus-visible { outline:2px solid var(--blue); outline-offset:2px }
+    @media (max-width:1120px) {
+        .grade { gap:8px 12px }
+        .grade label { gap:6px }
+    }
+    @media (max-width:800px) {
+        .grade { grid-template-columns:repeat(2,minmax(0,1fr)) }
+    }
+    @media (max-width:530px) {
+        .grade { grid-template-columns:1fr }
+    }
+    header span,footer span,.meta { flex:1; color:var(--text-caption); overflow-wrap:anywhere }
+    footer { min-height:56px; border-top:1px solid var(--border); padding-top:16px; flex-wrap:wrap }
+    .meta { min-width:120px }
+    summary { cursor:pointer }
+    [role=alert] { color:var(--orange); overflow-wrap:anywhere; margin-top:12px }
+    @media (max-width:1000px) {
+        dialog { --photo-height:clamp(120px, min(26vw, 94vh - 342px), 50vh);
+            min-height:min(94vh, calc(var(--photo-height) + 336px)) }
+        fieldset { gap:10px 14px }
+    }
+    @media (max-width:900px) {
+        dialog { padding:14px; font-size:12px }
+        header,footer { gap:8px }
+        main { gap:8px }
+    }
+    @media (max-height:730px) {
+        dialog { --photo-height:clamp(115px,min(22vw,94vh - 405px),50vh); padding:14px 16px }
+        main { padding:8px 0 2px }
+        .photo { margin:7px 0 }
+        .grade,.retouch,.summary,.output { min-height:40px; padding:8px 0; gap:7px 12px }
+        .retouch { gap:7px 9px }
+        footer { min-height:44px; padding-top:10px; gap:10px }
+    }
+</style>

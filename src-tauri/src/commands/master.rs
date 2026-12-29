@@ -10,6 +10,7 @@ pub struct Job {
     film: String,
     mask: Option<[f32; 3]>,
     crop: [f64; 4],
+    crop_aspect: Option<f64>,
     angle: f64,
     turns: u8,
     #[serde(default)]
@@ -151,6 +152,7 @@ mod mac {
                 || self.look.iter().any(|v| !v.is_finite() || v.abs() > 1.)
                 || (self.look != [0.; 3]
                     && (self.film != "off" || !matches!(self.route.as_str(), "apple" | "compat")))
+                || self.crop_aspect.is_some_and(|a| !a.is_finite() || a <= 0.)
                 || self.turns > 3
                 || !self.angle.is_finite()
                 || self.angle.abs() > 45.
@@ -205,10 +207,19 @@ mod mac {
             let (w, h) = ((w * k).floor().max(1.), (h * k).floor().max(1.));
             let [l, t, r, b] = self.crop;
             let (x, y) = ((w * l / 100.).round(), (h * t / 100.).round());
-            let mut img = Raster::new(
-                (w - x - (w * r / 100.).round()).max(1.) as u32,
-                (h - y - (h * b / 100.).round()).max(1.) as u32,
-            )?;
+            let mut cw = (w - x - (w * r / 100.).round()).max(1.);
+            let mut ch = (h - y - (h * b / 100.).round()).max(1.);
+            let (mut x, mut y) = (x, y);
+            // Preview and decoder bounds can differ. Keep the chosen center
+            // and fit the explicit aspect inside the crop on the final raster.
+            if let Some(aspect) = self.crop_aspect {
+                let fit_w = cw.min((ch * aspect).round().max(1.));
+                let fit_h = ch.min((cw / aspect).round().max(1.));
+                x += ((cw - fit_w) / 2.).round();
+                y += ((ch - fit_h) / 2.).round();
+                (cw, ch) = (fit_w, fit_h);
+            }
+            let mut img = Raster::new(cw as u32, ch as u32)?;
             // Checked buffer lengths and LUT dimensions above. C borrows all slices synchronously.
             unsafe {
                 cull_master_grade(
@@ -501,6 +512,7 @@ mod mac {
                 film: "off".into(),
                 mask: None,
                 crop: [0.; 4],
+                crop_aspect: None,
                 angle: 0.,
                 turns: 0,
                 transfer: vec![],
@@ -545,6 +557,26 @@ mod mac {
             assert!(key(&path.with_extension("jpg"), &defaults())
                 .unwrap()
                 .is_none());
+        }
+        #[test]
+        fn master_crop_aspect() {
+            let mut j = defaults();
+            let src = vec![1111; 400 * 301 * 3];
+            j.crop = [12.5, 0., 12.5, 0.];
+            let size = |j: &Job| {
+                let r = j.grade(&src, 400, 301, 3).unwrap();
+                (r.w, r.h)
+            };
+            assert_eq!(size(&j), (300, 301));
+            j.crop_aspect = Some(1.);
+            assert_eq!(size(&j), (300, 300));
+            j.turns = 1;
+            j.crop = [0., 12.5, 0., 12.5];
+            assert_eq!(size(&j), (300, 300));
+            j.crop_aspect = Some(4. / 5.);
+            assert_eq!(size(&j), (240, 300));
+            j.crop_aspect = Some(0.);
+            assert!(j.validate().is_err());
         }
         #[test]
         fn master_precision() {

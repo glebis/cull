@@ -2,8 +2,10 @@
 <!-- Implementation assisted by Claude (Anthropic). See AUTHORSHIP.md. -->
 <script lang="ts">
     import '../app.css';
+    import CaptureOneImport from '$lib/components/CaptureOneImport.svelte';
     import TabBar from '$lib/components/TabBar.svelte';
     import Sidebar from '$lib/components/Sidebar.svelte';
+    import CaptureVersions from "$lib/components/CaptureVersions.svelte";
     import ReferencedSourceToolbar from '$lib/components/ReferencedSourceToolbar.svelte';
     import StatusBar from '$lib/components/StatusBar.svelte';
     import Grid from '$lib/components/Grid.svelte';
@@ -1198,6 +1200,9 @@
                     <CommandBar />
                 </div>
                 <ReferencedSourceToolbar />
+                {#if $activeCollection?.startsWith("capture-one-") && $focusedImage}
+                    <CaptureVersions collection={$activeCollection} imageId={$focusedImage.image.id} name={$focusedImage.path.split("/").pop() ?? ""} />
+                {/if}
                 {#if !$zenMode && !$selectionRun && !$activeSmartCollection && !$activeFolder && !$activeCollection && !$activeDetectedClass && !$minSizeFilter}
                     <RecentItems {loadRecent} {openToday} />
                 {/if}
@@ -1462,3 +1467,5 @@
         flex-shrink: 0;
     }
 </style>
+
+<CaptureOneImport />

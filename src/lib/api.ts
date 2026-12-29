@@ -1,8 +1,85 @@
 // Copyright (c) 2026-present Gleb Kalinin. Architecture and design by author.
 // Implementation assisted by Claude (Anthropic). See AUTHORSHIP.md.
 
-import { invoke } from '@tauri-apps/api/core';
+import { invoke, type Channel } from '@tauri-apps/api/core';
+import type { LocalMasks } from './capture-retouch';
+import type { Reference as CaptureReference } from './capture-match';
 import type { LibraryScope, SelectionSourceScope } from './library-scope';
+
+
+// Capture One Session import and per-collection working drafts. Only the native
+// importer reads the Session. The UI passes a saved preview token on confirmation.
+export type CaptureOnePreview = {
+    root: string;
+    originals: number;
+    rated: number;
+    settings: number;
+    trash: number;
+    outputs: number;
+    linked: number;
+    drafts: number;
+    masks: number;
+    warnings: string[];
+    token: string;
+};
+
+export type CaptureImportReceipt = {
+    collection: string;
+    added: number;
+    existing: number;
+    cache_errors: number;
+};
+
+type CaptureFrame = { collection: string; imageId: string };
+export type CaptureVersionInfo = {
+    masks: LocalMasks | null;
+    saved: string | null;
+    exports: CaptureReference[];
+    issues: string[];
+    edits: Record<string, string>;
+};
+
+export type CaptureOutput = {
+    name: string;
+    format: 'tif' | 'jpg';
+    quality: number;
+    destination: 'choose' | 'downloads';
+};
+export type CaptureReceipt = {
+    path: string;
+    width: number;
+    height: number;
+    bytes: number;
+    milliseconds: number;
+};
+
+export function previewCaptureOne(path: string) {
+    return invoke<CaptureOnePreview>('preview_capture_one', { path });
+}
+
+export function importCaptureOne(path: string, token: string, progress: Channel<number>) {
+    return invoke<CaptureImportReceipt>('import_capture_one', { path, token, progress });
+}
+
+export function captureVersions(frame: CaptureFrame) {
+    return invoke<CaptureVersionInfo>('capture_versions', frame);
+}
+
+export function captureReference(frame: CaptureFrame, referenceId: string) {
+    return invoke<ArrayBuffer>('capture_reference', { ...frame, referenceId });
+}
+
+export function captureSensor(frame: CaptureFrame) {
+    return invoke<ArrayBuffer>('capture_sensor', frame);
+}
+
+export function saveCaptureDraft(frame: CaptureFrame, previous: string | null, recipe: string) {
+    return invoke<void>('save_capture_draft', { ...frame, previous, recipe });
+}
+
+export function exportCaptureDraft(frame: CaptureFrame, recipe: string, output: CaptureOutput) {
+    return invoke<CaptureReceipt | null>('export_capture_draft', { ...frame, recipe, output });
+}
 
 export type ApplePhotosAuthorization =
     | 'unsupported'

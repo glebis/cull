@@ -74,6 +74,7 @@ const REGISTERED_COMMANDS_WITHOUT_API_WRAPPER = [
     'load_installed_plugins',
     'plugin_invoke',
     'reject_catalog_values',
+    'render_pdf_page', // Loupe requests the page directly.
     'save_export_image',
     'set_catalog_draft_value',
     'set_catalog_draft_values',

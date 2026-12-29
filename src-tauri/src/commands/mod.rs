@@ -1,6 +1,11 @@
 mod develop_folder;
 pub mod agent_proposals;
 pub mod agent_snapshots;
+pub mod capture_export;
+mod capture_masks;
+pub mod capture_one;
+mod capture_pixels;
+pub mod capture_versions;
 pub mod catalog;
 pub mod cli_tool;
 pub mod clipboard_monitor;

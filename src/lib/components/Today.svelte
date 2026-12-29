@@ -1839,7 +1839,7 @@
     .playlist {display:flex;flex-direction:column;gap:12px;min-height:0}
     .playlist-head,.playlist-controls {display:flex;align-items:center;gap:12px;flex-wrap:wrap}
     .playlist-head span {color:var(--text-secondary)}
-    .playlist-stage {display:grid;grid-template-rows:minmax(0,1fr) auto;place-items:center;min-height:0;flex:1;background:var(--surface);border-radius:3px}
+    .playlist-stage {display:grid;grid-template-rows:minmax(0,1fr) auto;grid-template-columns:minmax(0,1fr);place-items:center;min-height:0;flex:1;background:var(--surface);border-radius:3px}
     .relink {grid-column:1/-1;color:var(--blue);overflow-wrap:anywhere;text-align:left}
     .pick-row {display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;gap:2px;margin:4px 0}
     .pick-open {display:grid;grid-template-columns:52px minmax(0,1fr) auto;align-items:center;gap:7px;min-width:0;text-align:left;padding:4px 2px}

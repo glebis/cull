@@ -41,6 +41,7 @@ commands.allow = [
   "list_agent_selection_presets",
   "list_image_tags",
   "list_pdf_pages",
+  "render_pdf_page",
   "list_images",
   "list_images_by_folder",
   "list_images_in_referenced_folder",

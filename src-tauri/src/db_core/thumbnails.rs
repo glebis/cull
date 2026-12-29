@@ -145,6 +145,9 @@ pub fn is_legacy_document_placeholder(path: &Path) -> bool {
 }
 
 pub fn read_pdf_page_count(source_path: &Path) -> Result<u32, String> {
+    #[cfg(target_os = "macos")]
+    return super::pdf::metrics(source_path).map(|pages| pages.len() as u32);
+    #[cfg(not(target_os = "macos"))]
     with_open_pdf(source_path, |document| Ok(document.pages().len() as u32))
 }
 
@@ -191,6 +194,9 @@ pub fn read_pdf_page_texts(source_path: &Path) -> Result<Vec<(u32, Option<String
 pub fn read_pdf_page_metrics(
     source_path: &Path,
 ) -> Result<Vec<(u32, Option<f64>, Option<f64>)>, String> {
+    #[cfg(target_os = "macos")]
+    return super::pdf::metrics(source_path);
+    #[cfg(not(target_os = "macos"))]
     with_open_pdf(source_path, |document| {
         let mut metrics = Vec::with_capacity(document.pages().len() as usize);
         for (index, page) in document.pages().iter().enumerate() {
@@ -359,7 +365,7 @@ mod tests {
 
     #[test]
     fn fixture_page_count_is_two() {
-        if !require_pdfium() {
+        if !cfg!(target_os = "macos") && !require_pdfium() {
             return;
         }
         assert_eq!(read_pdf_page_count(&fixture_pdf()).unwrap(), 2);
@@ -367,7 +373,7 @@ mod tests {
 
     #[test]
     fn fixture_page_metrics_are_us_letter_points() {
-        if !require_pdfium() {
+        if !cfg!(target_os = "macos") && !require_pdfium() {
             return;
         }
         let metrics = read_pdf_page_metrics(&fixture_pdf()).unwrap();

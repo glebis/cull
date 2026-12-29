@@ -93,3 +93,9 @@ it('round trips editable RGB presets with monotone gradients and independent cha
   parsed.curves[0][2]++;expect(toneName(parsed.curves[0])).toBe('Custom');
  }
 });
+it('preserves explicit aspect locks and leaves legacy freeform crops unlocked',()=>{
+ const recipe={...fresh(),crop:[12.5,0,12.5,0]};
+ expect(restore(JSON.stringify(recipe)).cropAspect).toBeUndefined();
+ expect(restore(JSON.stringify({...recipe,cropAspect:1})).cropAspect).toBe(1);
+ expect(()=>restore(JSON.stringify({...recipe,cropAspect:0}))).toThrow();
+});

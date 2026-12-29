@@ -360,7 +360,7 @@ fn validate_pdf_import(file_path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn persist_pdf_media_metadata(
+pub(crate) fn persist_pdf_media_metadata(
     db: &Database,
     file_path: &Path,
     image_id: &str,
@@ -373,19 +373,17 @@ fn persist_pdf_media_metadata(
         None => return Ok(()),
     };
 
-    let page_count = match thumbnails::read_pdf_page_count(file_path) {
-        Ok(count) => count,
-        Err(_) => return Ok(()),
+    let metrics = match thumbnails::read_pdf_page_metrics(file_path) {
+        Ok(metrics) => metrics,
+        Err(_) => match thumbnails::read_pdf_page_count(file_path) {
+            Ok(count) => (0..count).map(|i| (i, None, None)).collect(),
+            Err(_) => return Ok(()),
+        },
     };
-
+    let page_count = metrics.len() as u32;
     db.set_media_asset_page_count_by_image_id(image_id, page_count)
         .map_err(|e| e.to_string())?;
 
-    let metrics = thumbnails::read_pdf_page_metrics(file_path).unwrap_or_else(|_| {
-        (0..page_count)
-            .map(|page_index| (page_index, None, None))
-            .collect()
-    });
     let page_texts = thumbnails::read_pdf_page_texts(file_path).unwrap_or_else(|_| {
         (0..page_count)
             .map(|page_index| (page_index, None))
@@ -527,7 +525,7 @@ fn hash_file(path: &Path) -> std::io::Result<String> {
     hash_file_cancellable(path, &|| false).map_err(std::io::Error::other)
 }
 
-fn hash_file_cancellable(
+pub(crate) fn hash_file_cancellable(
     path: &Path,
     should_cancel: &(impl Fn() -> bool + ?Sized),
 ) -> Result<String, String> {
