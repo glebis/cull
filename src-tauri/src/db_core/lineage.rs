@@ -234,15 +234,19 @@ impl Database {
                       WHEN COUNT(DISTINCT f.path) FILTER (WHERE COALESCE(f.missing_at, source.offline_at) IS NULL) > 1
                         OR MAX(EXISTS (
                             SELECT 1 FROM image_files other
+                            LEFT JOIN referenced_files owner ON owner.image_file_id = other.id
+                            LEFT JOIN referenced_sources drive ON drive.id = owner.source_id
                             WHERE other.path = f.path AND other.image_id <> i.id
-                              AND other.missing_at IS NULL AND COALESCE(f.missing_at, source.offline_at) IS NULL
+                              AND COALESCE(other.missing_at, drive.offline_at) IS NULL
+                              AND COALESCE(f.missing_at, source.offline_at) IS NULL
                         )) THEN ''
                       ELSE COALESCE(MAX(f.path) FILTER (WHERE COALESCE(f.missing_at, source.offline_at) IS NULL),
                                     MAX(f.path), '')
                     END,
                     s.star_rating, s.color_label, s.decision, i.source_label, i.ai_prompt,
                     i.raw_metadata,
-                    CASE WHEN COUNT(f.path) = COUNT(COALESCE(f.missing_at, source.offline_at)) THEN MAX(COALESCE(f.missing_at, source.offline_at)) END
+                    CASE WHEN COUNT(f.path) = COUNT(COALESCE(f.missing_at, source.offline_at))
+                         THEN MAX(COALESCE(f.missing_at, source.offline_at)) END
              FROM images i
              LEFT JOIN image_files f ON f.image_id = i.id
              LEFT JOIN referenced_files ref ON ref.image_file_id = f.id
@@ -763,6 +767,13 @@ mod tests {
             assert_eq!(members[0].missing_at.as_deref(), Some("offline"));
             assert_eq!(members[1].missing_at, None);
         }
+        // The stale offline claim must not disable the new, distinct image.
+        db.assign_to_lineage_group("replacement", &group, 2)
+            .unwrap();
+        let members = db.get_lineage_group_images(&group).unwrap();
+        assert_eq!(members[0].missing_at.as_deref(), Some("offline"));
+        assert_eq!(members[2].path, "/Volumes/Card/a.raw");
+        assert_eq!(members[2].missing_at, None);
     }
 
     #[test]
