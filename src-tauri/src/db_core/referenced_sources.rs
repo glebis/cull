@@ -57,12 +57,15 @@ struct LinkedOriginal {
     hash: String,
     path: String,
     missing_at: Option<String>,
-    last_seen_at: Option<String>,
+    last_seen_at: String,
+    last_seen_size: Option<i64>,
+    last_seen_mtime: Option<String>,
 }
 
 fn linked_originals(conn: &rusqlite::Connection, id: &str) -> Result<Vec<LinkedOriginal>> {
     let mut stmt = conn.prepare(
-        "SELECT f.id, r.relative_path, f.image_id, i.sha256_hash, f.path, f.missing_at, f.last_seen_at
+        "SELECT f.id, r.relative_path, f.image_id, i.sha256_hash, f.path, f.missing_at, f.last_seen_at,
+                f.last_seen_size, f.last_seen_mtime
          FROM referenced_files r JOIN image_files f ON f.id = r.image_file_id
          JOIN images i ON i.id = f.image_id WHERE r.source_id = ?1 ORDER BY f.id",
     )?;
@@ -75,6 +78,8 @@ fn linked_originals(conn: &rusqlite::Connection, id: &str) -> Result<Vec<LinkedO
             path: row.get(4)?,
             missing_at: row.get(5)?,
             last_seen_at: row.get(6)?,
+            last_seen_size: row.get(7)?,
+            last_seen_mtime: row.get(8)?,
         })
     })?;
     rows.collect()
@@ -441,10 +446,19 @@ impl Database {
             ));
         }
         {
+            // Invalidate the scanner's size/mtime shortcut on a failed check.
+            // A later rescan must hash the file before restoring availability.
             let mut update = tx.prepare(
                 "UPDATE image_files SET path = ?1,
+                 last_seen_size = CASE WHEN ?2 THEN last_seen_size END,
+                 last_seen_mtime = CASE WHEN ?2 THEN last_seen_mtime END,
                  missing_at = CASE WHEN ?2 THEN NULL ELSE COALESCE(missing_at, ?3) END,
                  last_seen_at = CASE WHEN ?2 THEN ?3 ELSE last_seen_at END WHERE id = ?4",
+            )?;
+            let mut mirror = tx.prepare(
+                "UPDATE media_files SET (path, missing_at, last_seen_at, last_seen_size, last_seen_mtime) =
+                 (SELECT path, missing_at, last_seen_at, last_seen_size, last_seen_mtime
+                  FROM image_files WHERE id = ?1) WHERE id = 'mf_' || ?1",
             )?;
             for ((file, (path, _)), available) in files.iter().zip(checks).zip(verified) {
                 update.execute(params![
@@ -453,6 +467,7 @@ impl Database {
                     next.last_seen_at,
                     file.file_id
                 ])?;
+                mirror.execute([&file.file_id])?;
             }
         }
         Self::write_source(&tx, next)?;
@@ -713,6 +728,13 @@ mod tests {
                 .unwrap();
             }
         }
+        db.conn.lock().execute_batch(
+            "UPDATE image_files SET last_seen_size=7, last_seen_mtime='same' WHERE id='swapped';
+             INSERT INTO media_assets (id,media_type,primary_image_id,sha256_hash,format,file_size,created_at,imported_at)
+             SELECT 'asset','image',id,sha256_hash,format,file_size,created_at,imported_at FROM images WHERE id='swapped';
+             INSERT INTO media_files (id,media_asset_id,path,last_seen_at)
+             VALUES ('mf_swapped','asset','/old/swapped','2026-08-30');"
+        ).unwrap();
         std::fs::write(dir.path().join("valid"), "valid").unwrap();
         std::fs::write(dir.path().join("swapped"), "changed").unwrap();
         assert!(
@@ -744,6 +766,18 @@ mod tests {
             assert_eq!(missing, if name == "gone" { "now" } else { "old" });
             assert_eq!(seen, "2026-08-30");
         }
+        let mirrored: String = db
+            .conn
+            .lock()
+            .query_row(
+                "SELECT m.path FROM media_files m JOIN image_files f ON m.id='mf_' || f.id
+             WHERE f.id='swapped' AND m.path=f.path AND m.missing_at=f.missing_at
+             AND f.last_seen_mtime IS NULL AND f.last_seen_size IS NULL",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(Path::new(&mirrored), dir.path().join("swapped"));
         assert_eq!(
             std::fs::read(dir.path().join("swapped")).unwrap(),
             b"changed"
