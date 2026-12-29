@@ -175,17 +175,7 @@ function handleResize(delta: number) {
 // ---- Compare helpers ----
 
 function getCompareActiveIndexForSide(side: 0 | 1): number {
-    const imgs = get(images);
-    const sel = get(selectedIds);
-    const idx = get(focusedIndex);
-
-    if (sel.size >= 2) {
-        const selArr = Array.from(sel);
-        const targetId = selArr[side] ?? selArr[0];
-        const found = imgs.findIndex(i => i.image.id === targetId);
-        return found >= 0 ? found : idx;
-    }
-    return idx + side;
+    return currentImageIndex(side);
 }
 
 function getCompareActiveIndex(): number {

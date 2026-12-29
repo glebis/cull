@@ -1,3 +1,4 @@
+mod develop_folder;
 pub mod agent_proposals;
 pub mod agent_snapshots;
 pub mod catalog;
@@ -28,6 +29,8 @@ pub mod preview;
 pub mod privacy;
 pub mod quality;
 pub mod raw;
+pub mod develop;
+pub mod master;
 pub mod referenced_sources;
 pub mod selection;
 pub mod selection_run;

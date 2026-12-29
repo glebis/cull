@@ -119,7 +119,7 @@ describe('impeccable audit UI contracts', () => {
         expect(sidebar).toContain('<span aria-hidden="true">+</span>');
         expect(sidebar).toContain('aria-label={importing ? \'Importing folder\' : \'Import folder\'}');
         expect(sidebar).not.toContain('footer-secondary-actions');
-        expect(sidebar).toContain('aria-expanded={foldersExpanded}');
+        expect(sidebar).toContain('aria-expanded={foldersExpanded || filterActive}');
         expect(sidebar).not.toContain('aria-expanded={aiExpanded}');
         expect(sidebar).not.toContain('aria-controls="sidebar-folder-tree"');
         expect(sidebar).not.toContain('aria-controls="sidebar-ai-models"');

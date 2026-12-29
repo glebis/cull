@@ -455,4 +455,7 @@
         }
         .slider-icon { transition: none; }
     }
+
+    .tabbar-center .tab-key{display:none}
+    .tabbar-center .tab,.tabbar-center .view-trigger{font:13px -apple-system,BlinkMacSystemFont,Arial,sans-serif}
 </style>

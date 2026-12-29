@@ -27,7 +27,7 @@
         "script-src": "'self' blob:",
         "connect-src": "'self' ipc: http://ipc.localhost",
         "font-src": "'self' data:",
-        "media-src": "'self' asset: http://asset.localhost",
+        "media-src": "'self' asset: http://asset.localhost blob:",
         "img-src": "'self' asset: http://asset.localhost blob: data:",
         "object-src": "'none'",
         "base-uri": "'none'",
@@ -70,6 +70,7 @@
       "icons/icon.ico"
     ],
     "resources": {
+      "../src/lib/darkroom-license.txt": "ThirdPartyNotices/Darkroom.txt",
       "../scripts/claude-agent-sdk-runner.mjs": "claude-agent-sdk-runner.mjs",
       "../node_modules/@anthropic-ai/claude-agent-sdk/sdk.mjs": "node_modules/@anthropic-ai/claude-agent-sdk/sdk.mjs",
       "../node_modules/@anthropic-ai/claude-agent-sdk/package.json": "node_modules/@anthropic-ai/claude-agent-sdk/package.json"

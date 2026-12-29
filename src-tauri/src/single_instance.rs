@@ -55,6 +55,7 @@ fn forward(path: &Path, request: &[u8]) -> io::Result<bool> {
 impl Primary {
     pub(crate) fn claim(identifier: &str) -> io::Result<Option<Self>> {
         // The combined test app must be usable alongside installed Cull.
+        let develop = identifier == "com.glebkalinin.cull.develop";
         let combined = identifier == "com.glebkalinin.cull.combined";
         let smoke = std::env::var_os("CULL_NATIVE_SMOKE_ACTIVE").is_some();
         let path = if smoke {
@@ -63,6 +64,8 @@ impl Primary {
             let mut hash = DefaultHasher::new();
             std::env::var_os("HOME").hash(&mut hash);
             PathBuf::from(format!("/tmp/cull_smoke_{:016x}.sock", hash.finish()))
+        } else if develop {
+            PathBuf::from("/tmp/com_glebkalinin_cull_develop_si.sock")
         } else if combined {
             PathBuf::from("/tmp/com_glebkalinin_cull_combined_si.sock")
         } else {
@@ -79,7 +82,7 @@ impl Primary {
         } else {
             request.as_bytes()
         };
-        let legacy = (!smoke && !combined).then_some(Path::new(OLD_PREVIEW_ENDPOINT));
+        let legacy = (!smoke && !combined && !develop).then_some(Path::new(OLD_PREVIEW_ENDPOINT));
         Self::claim_at(&path, legacy, payload)
     }
 

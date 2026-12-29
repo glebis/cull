@@ -1,3 +1,5 @@
+#[cfg(target_os = "macos")]
+pub(crate) mod preview_cache;
 pub mod fuji;
 pub mod libraw;
 

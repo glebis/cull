@@ -1,5 +1,7 @@
 //! Full-resolution, display-ready render from the RAF sensor mosaic.
 //! The fast embedded preview remains a separate path for browsing/import.
+#[path = "sensor_jpeg.rs"]
+mod sensor_jpeg;
 use std::io::Read;
 use std::path::Path;
 
@@ -7,7 +9,13 @@ const MAX_RAF_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_PIXELS: u64 = 150_000_000;
 pub(crate) const HEADER_BYTES: usize = 8;
 
+#[cfg(test)]
 pub(crate) fn render_raf(path: &Path) -> Result<Vec<u8>, String> {
+    render_until(path, || false)
+}
+
+pub(crate) fn render_until(path: &Path, cancelled: impl Fn() -> bool + Sync) -> Result<Vec<u8>, String> {
+    let check = || if cancelled() { Err("RAW preview request was superseded") } else { Ok(()) };
     let source = std::fs::File::open(path).map_err(|e| format!("Cannot open RAF: {e}"))?;
     let size = source
         .metadata()
@@ -32,8 +40,10 @@ pub(crate) fn render_raf(path: &Path) -> Result<Vec<u8>, String> {
         return Err("RAF sensor dimensions exceed the preview limits".into());
     }
     raw.set_use_camera_wb(true);
+    check()?;
     raw.unpack()
         .map_err(|e| format!("Cannot unpack RAF sensor data: {e}"))?;
+    check()?;
     let frame = raw
         .process::<{ rsraw::BIT_DEPTH_8 }>()
         .map_err(|e| format!("Cannot render RAF sensor data: {e}"))?;
@@ -52,12 +62,13 @@ pub(crate) fn render_raf(path: &Path) -> Result<Vec<u8>, String> {
 
     // Compact binary IPC: little-endian width/height, then a newly encoded
     // display image. No bytes from the camera's embedded JPEG are used.
-    let mut output = Vec::with_capacity(HEADER_BYTES);
-    output.extend_from_slice(&width.to_le_bytes());
-    output.extend_from_slice(&height.to_le_bytes());
-    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut output, 95)
-        .encode(&frame, width, height, image::ExtendedColorType::Rgb8)
-        .map_err(|e| format!("Cannot encode RAF sensor preview: {e}"))?;
+    check()?;
+    let mut output = sensor_jpeg::encode(&frame, width, height, &cancelled)?;
+    let len = output.len();
+    output.resize(len + HEADER_BYTES, 0);
+    output.copy_within(..len, HEADER_BYTES);
+    output[..4].copy_from_slice(&width.to_le_bytes());
+    output[4..8].copy_from_slice(&height.to_le_bytes());
     Ok(output)
 }
 

@@ -1050,3 +1050,13 @@ describe('computePrefetchIndices', () => {
         expect(computePrefetchIndices(0, 300, 4, 0, 100, 'down', 2)).toEqual([]);
     });
 });
+
+it('accepts both Cull cache namespaces without allowing arbitrary originals or sibling apps',()=>{
+    for(const id of ['com.glebkalinin.cull','com.glebkalinin.cull.develop']){
+        const path='/Library/Application Support/'+id+'/thumbnails/test.jpg';
+        expect(safeAssetPreviewPath({path:'/photos/raw.raf',thumbnail_path:path})).toBe(path);
+        expect(safeAssetPreviewPath({path:path.replace('thumbnails','thumbnails/..')})).toBeNull();
+    }
+    expect(safeAssetPreviewPath({path:'/tmp/com.glebkalinin.cull.develop.fake/thumbnails/t.jpg'})).toBeNull();
+    expect(safeAssetPreviewPath({path:'/photos/DSCF6651.RAF'})).toBeNull();
+});

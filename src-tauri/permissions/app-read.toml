@@ -4,6 +4,7 @@ description = "Allows read-only commands for browsing library state and metadata
 commands.allow = [
   "check_library_health",
   "count_smart_collection",
+  "develop_source",
   "evaluate_smart_collection",
   "get_activity_context",
   "get_batch_images",

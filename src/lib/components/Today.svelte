@@ -12,6 +12,7 @@
     import { resolvePicks,clipDuration,changeSet,dayKey,reviewDay,visible,parseAction,type MediaScope } from '../today';
     import type { TodayItem } from '../api';
     import { cloudViewIds, downloadCloudView, type DownloadBatchResult } from '../today-download';
+    import CaptionedVideo from './CaptionedVideo.svelte';
     import ReviewDatePicker from './ReviewDatePicker.svelte';
     import ActionMenu,{type ActionMenuItem} from './ActionMenu.svelte';
 
@@ -1336,7 +1337,7 @@
                 </div>
                 <div class="playlist-stage">
                     <!-- Keep the player mounted across the queue so browser playback permissions and volume stay with it. -->
-                    <video controls playsinline preload="auto" bind:this={playlistPlayer} src={playlistSrc||undefined} hidden={!playlistSrc} onended={playlistEnded} aria-label="Selected video player"></video>
+                    <CaptionedVideo bind:player={playlistPlayer} src={playlistSrc} onended={playlistEnded} label="Selected video player" />
                     {#if playlistPending && !playlistSrc}<p role="status">Preparing this clip…</p>
                     {:else if playlistError}<p role="alert">{playlistError}</p>{/if}
                 </div>
@@ -1646,7 +1647,7 @@
                     <summary>Preview copies</summary>
                     <p>Notes and chat links stay private.</p>
                     {#each draft.paths as path}
-                        {#if path.endsWith('.mp4')}<video controls preload="metadata" src={url(path)} aria-label={base(path)}></video>
+                        {#if path.endsWith('.mp4')}<CaptionedVideo src={url(path)} label={base(path) || "Video preview"} />
                         {:else}<img src={url(path)} alt={base(path)}/>{/if}
                     {/each}
                 </details>
@@ -1838,9 +1839,7 @@
     .playlist {display:flex;flex-direction:column;gap:12px;min-height:0}
     .playlist-head,.playlist-controls {display:flex;align-items:center;gap:12px;flex-wrap:wrap}
     .playlist-head span {color:var(--text-secondary)}
-    .playlist-stage {display:grid;place-items:center;min-height:0;flex:1;background:var(--surface);border-radius:3px}
-    .playlist-stage video {max-height:100%;height:100%;min-height:0;object-fit:contain}
-    .playlist-stage video[hidden] {display:none}
+    .playlist-stage {display:grid;grid-template-rows:minmax(0,1fr) auto;place-items:center;min-height:0;flex:1;background:var(--surface);border-radius:3px}
     .relink {grid-column:1/-1;color:var(--blue);overflow-wrap:anywhere;text-align:left}
     .pick-row {display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;gap:2px;margin:4px 0}
     .pick-open {display:grid;grid-template-columns:52px minmax(0,1fr) auto;align-items:center;gap:7px;min-width:0;text-align:left;padding:4px 2px}
@@ -1984,7 +1983,7 @@
     .marked-heading span {margin-inline-start:4px;font-weight:400}
     .marked-hint {margin:0 0 12px}
     .picks-list details {padding:8px 0}
-    .picks-list details img,.picks-list details video {margin-top:8px}
+    .picks-list details img {margin-top:8px}
     .poster.pick-poster {height:40px;padding:0;margin:0;background:var(--bg)}
     .poster.pick-poster img {height:40px;object-fit:contain}
     .pick-poster.cloud-only .pick-preview-message {display:none}

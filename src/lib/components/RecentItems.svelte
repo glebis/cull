@@ -38,7 +38,7 @@
             <svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" class:expanded={open}><path d="M4 2.5 7.5 6 4 9.5"/></svg>
             Recent items
         </button>
-        <button class="today-link" type="button" onclick={()=>openToday()}>Open Today <span aria-hidden="true">→</span></button>
+
     </div>
     <div id="home-recent-items" hidden={!open}>
         {#if open}
@@ -67,7 +67,8 @@
     button:disabled {opacity:.55;cursor:default}
     .toggle {display:inline-flex;align-items:center;gap:6px;font-weight:600}
     .expanded {transform:rotate(90deg)}
-    .today-link {color:var(--blue)}
+    .recent{font:13px -apple-system,BlinkMacSystemFont,Arial,sans-serif;padding:0 16px 8px}
+    .toggle{font-weight:500;color:var(--text-caption)}
     .note,p,.meta {color:var(--text-caption);font-size:12px}
     .note {min-height:28px}
     p {margin:5px 0}

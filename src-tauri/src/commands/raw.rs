@@ -81,13 +81,14 @@ pub async fn backfill_raw_previews(
 
 type SensorPreviewCache =
     std::collections::VecDeque<((std::path::PathBuf, u64, std::time::SystemTime), Vec<u8>)>;
-static SENSOR_RENDER_SLOT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+pub(super) static SENSOR_RENDER_SLOT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 static SENSOR_PREVIEWS: std::sync::Mutex<SensorPreviewCache> =
     std::sync::Mutex::new(std::collections::VecDeque::new());
-static LATEST_SENSOR_REQUEST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub(super) static LATEST_SENSOR_REQUEST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 #[tauri::command]
 pub async fn get_raf_sensor_preview(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     image_id: String,
 ) -> Result<tauri::ipc::Response, String> {
@@ -131,7 +132,19 @@ pub async fn get_raf_sensor_preview(
                 return Ok(response);
             }
         }
-        let bytes = crate::raw::sensor::render_raf(&path)?;
+        #[cfg(target_os = "macos")]
+        let disk = {
+            use tauri::Manager;
+            crate::raw::preview_cache::Packet::new(app.path().app_cache_dir().ok().as_deref(), &path, "sensor", false)
+        };
+        #[cfg(target_os = "macos")]
+        if let Some(packet) = disk.as_ref().and_then(|d| d.read()) {
+            if stamp()? == key { return Ok(tauri::ipc::Response::new(packet)); }
+            return Err("RAF changed during cache read".into());
+        }
+        let bytes = crate::raw::sensor::render_until(&path, || request != LATEST_SENSOR_REQUEST.load(Ordering::SeqCst))?;
+        #[cfg(target_os = "macos")]
+        if let Some(d) = disk { let _ = d.write(&bytes); }
         if stamp()? != key {
             return Err("RAF changed during rendering".into());
         }

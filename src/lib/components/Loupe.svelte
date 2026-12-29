@@ -1,5 +1,36 @@
 <script lang="ts">
-    import { convertFileSrc } from '@tauri-apps/api/core';
+    import Develop from './Develop.svelte';
+    let resumeSensor = $state(0);
+    function closeDevelop() {
+        developing=false;
+        handoff=null;
+        if(isRaf && !activeRaf) resumeSensor++;
+    }
+    let developing = $state(false);
+    // Prepare the process-wide Apple filter while Loupe decodes this same RAF.
+    // Wait longer than the sensor request's 120 ms debounce to skip fast navigation.
+    $effect(()=>{
+        const id=isRaf?image?.image.id:undefined;
+        if(!id||!image?.path||developing||!navigator.userAgent.includes('Macintosh')||!('__TAURI_INTERNALS__' in window))return;
+        let lens=true;
+        try {
+            const preference=JSON.parse(localStorage.getItem('develop.renderer.v1')||'{}');
+            if(preference.route==='compat')return;
+            lens=preference.lens!==false;
+        }catch{return}
+        const timer=setTimeout(()=>{
+            if(!activeRafError)void invoke('develop_source',{imageId:id,route:'prepare',lens}).catch(()=>{});
+        },300);
+        return ()=>clearTimeout(timer);
+    });
+    let handoff=$state.raw<{id:string,element:HTMLImageElement}|null>(null);
+    function openDevelop(){
+        if(!image)return;
+        handoff=!shouldBlur&&imgEl?.complete&&imgEl.naturalWidth&&imgEl.currentSrc===imgEl.src
+            ?{id:image.image.id,element:imgEl}:null;
+        developing=true;
+    }
+    import { convertFileSrc, invoke } from '@tauri-apps/api/core';
     import { onMount, tick } from 'svelte';
     import ContextMenu from './ContextMenu.svelte';
     import PromptResubmitDialog from './PromptResubmitDialog.svelte';
@@ -316,13 +347,19 @@
         let cancelled = false;
         let url: string | null = null;
         rafError = null;
+        void resumeSensor;
         // Don't start a full RAW decode for every image during fast keyboard culling.
         const timer = setTimeout(async () => {
             try {
+                if (developing) return;
                 const payload = await getRafSensorPreview(id);
                 if (cancelled) return;
                 const { width, height, image: blob } = parseRafSensorPreview(payload);
                 url = URL.createObjectURL(blob);
+                const decoded = new Image();
+                decoded.src = url;
+                if (decoded.decode) await decoded.decode();
+                if (cancelled) return;
                 rafPreview = { id, path, src: url, width, height };
                 if (loupeViewSize.mode === 'natural') {
                     applyLoupeNaturalScale(loupeViewSize.scale);
@@ -630,7 +667,10 @@
 
         const viewport = currentLoupeViewport();
         const current = computeLoupeNaturalScale(viewport, imageSize, $loupeScale);
-        applyLoupeNaturalScale(nextLoupeNaturalZoomPreset(current, direction));
+        const fit = computeLoupeNaturalScale(viewport, imageSize, 1);
+        const next = nextLoupeNaturalZoomPreset(current, direction, fit);
+        if (next === fit) selectFitIn();
+        else if (next !== current) applyLoupeNaturalScale(next);
     }
 
     function selectZoomPreset(scale: number) {
@@ -705,11 +745,15 @@
                 { x: e.clientX - rect.left, y: e.clientY - rect.top },
                 intent.factor,
             );
-            loupeViewSize = {
-                mode: 'natural',
-                scale: computeLoupeNaturalScale(viewport, imageSize, next.scale),
-            };
-            applyLoupeTransform(next);
+            if (next.scale === 1 || ($loupeScale > 1 && next.scale < 1)) {
+                selectFitIn();
+            } else {
+                loupeViewSize = {
+                    mode: 'natural',
+                    scale: computeLoupeNaturalScale(viewport, imageSize, next.scale),
+                };
+                applyLoupeTransform(next);
+            }
             resetWheelSwipe();
             return;
         }
@@ -815,7 +859,7 @@
     }
 
     function handleMouseDown(e: MouseEvent) {
-        if ($loupeScale <= 1) return;
+        if ($loupeScale <= 1 || e.button !== 0 || e.ctrlKey) return;
         dragging = true;
         dragStartX = e.clientX;
         dragStartY = e.clientY;
@@ -1036,23 +1080,36 @@
         showToast('Prompt copied', { type: 'info', duration: 1500 });
     }
 
-    let ctxMenu = $state({ visible: false, x: 0, y: 0 });
+    let ctxMenu = $state<{ visible: boolean; x: number; y: number; imageId?: string }>({ visible: false, x: 0, y: 0 });
+
+    // Never let an open action follow a different image through a swipe or refresh.
+    $effect(() => {
+        if (ctxMenu.visible && ctxMenu.imageId !== image?.image.id) ctxMenu.visible = false;
+    });
 
     function handleContextMenu(e: MouseEvent) {
         if (!image) return;
         e.preventDefault();
-        ctxMenu = { visible: true, x: e.clientX, y: e.clientY };
+        loupeEl?.focus({ preventScroll: true });
+        ctxMenu = { visible: true, x: e.clientX, y: e.clientY, imageId: image.image.id };
     }
 </script>
+{#if developing && image}
+    {#key image.image.id}
+        <Develop id={image.image.id} hash={image.image.sha256_hash} {filename} raf={isRaf} initial={handoff?.id===image.image.id?handoff.element:undefined} close={closeDevelop}/>
+    {/key}
+{/if}
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <svelte:window onkeydown={handleSpaceDown} onkeyup={handleSpaceUp} />
 <div class="loupe-wrapper" class:has-inspector={$showDetectionInspector}>
-<!-- svelte-ignore a11y_no_static_element_interactions, a11y_no_noninteractive_element_interactions -->
+<!-- svelte-ignore a11y_no_static_element_interactions, a11y_no_noninteractive_element_interactions, a11y_click_events_have_key_events -->
 <div
     class="loupe-container"
     bind:this={loupeEl}
+    tabindex="-1"
     onwheel={handleWheel}
+    onclick={(e) => { if (e.ctrlKey && e.button === 0) handleContextMenu(e); }}
     onmousedown={handleMouseDown}
     onmousemove={handleMouseMove}
     onmouseup={handleMouseUp}
@@ -1249,6 +1306,9 @@
 
     {#if !hideOverlays}
     <div class="overlay-bar">
+        {#if image && !cropMode && (isRaf || /^jpe?g$/i.test(format))}
+            <button class="develop-button" onmousedown={e=>e.stopPropagation()} onclick={openDevelop}>Develop</button>
+        {/if}
         {#if image}
         <span class="filename">{filename}</span>
         <span class="sep">|</span>
@@ -1339,7 +1399,7 @@
                 class:active={loupeViewSize.mode === 'fit'}
                 onclick={selectFitIn}
                 role="menuitem"
-            >Fit In</button>
+            >Fit In <span class="zoom-menu-value">{Math.round(naturalZoomScale / $loupeScale * 100)}%</span></button>
             <button
                 class="zoom-menu-item"
                 class:active={loupeViewSize.mode === 'natural' && Math.abs(naturalZoomScale - 1) < 0.01}
@@ -1389,13 +1449,15 @@
     {/if}
     {/if}
 
-    {#if ctxMenu.visible && image}
-        <ContextMenu
-            {image}
-            x={ctxMenu.x}
-            y={ctxMenu.y}
-            onclose={() => ctxMenu.visible = false}
-        />
+    {#if ctxMenu.visible && image && ctxMenu.imageId === image.image.id}
+        {#key ctxMenu}
+            <ContextMenu
+                {image}
+                x={ctxMenu.x}
+                y={ctxMenu.y}
+                onclose={() => ctxMenu.visible = false}
+            />
+        {/key}
     {/if}
 </div>
 
@@ -1507,6 +1569,7 @@
     .empty-status {
         color: var(--text-secondary);
     }
+    .develop-button { background:#283b40;color:#cde6ec;border:1px solid #50686d;border-radius:5px;padding:3px 9px;cursor:pointer; }
     .overlay-bar {
         position: relative;
         flex: 0 0 auto;
@@ -1608,6 +1671,8 @@
         position: fixed;
         z-index: var(--z-context-menu);
         min-width: 168px;
+        max-height: calc(100vh - 24px);
+        overflow-y: auto;
         padding: 4px 0;
         border: 1px solid var(--border);
         border-radius: var(--radius);

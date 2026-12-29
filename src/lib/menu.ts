@@ -411,6 +411,11 @@ async function handleGitHubWiki() {
 }
 
 function handleMenuAction(action: string) {
+    if ((action === 'undo' || action === 'redo') && typeof document !== 'undefined'
+        && document.querySelector('dialog[data-develop][open]')) {
+        window.dispatchEvent(new CustomEvent('develop-history', {detail: action}));
+        return;
+    }
     switch (action) {
         case 'about':
             aboutOpen.set(true);

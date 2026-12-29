@@ -47,8 +47,9 @@
         containerHeight: number;
     } | null = null;
 
-    let size = $state(160);
-    thumbnailSize.subscribe(v => size = v);
+    // A one-frame library can use a larger preview without changing saved density.
+    const single=$derived($images.length===1 && !$imageLoadState.hasMore && $thumbnailSize>GRID_OVERVIEW_MAX_SIZE);
+    const size=$derived(single ? Math.min($thumbnailSize*2,Math.max($thumbnailSize,containerWidth-40),Math.max($thumbnailSize,containerHeight-48)) : $thumbnailSize);
 
     let gap = $state(4);
     gridGap.subscribe(v => gap = v);
@@ -186,8 +187,8 @@
         const rect = containerEl.getBoundingClientRect();
         const pointerX = clientX - rect.left;
         const pointerY = clientY - rect.top;
-        const next = gridGestureZoom({ size, gap, preset: $gridPreset }, factor, GRID_PRESETS);
-        if (next.size === size && next.gap === gap && next.preset === $gridPreset) return;
+        const next = gridGestureZoom({ size: $thumbnailSize, gap, preset: $gridPreset }, factor, GRID_PRESETS);
+        if (next.size === $thumbnailSize && next.gap === gap && next.preset === $gridPreset) return;
 
         pendingGridAnchor = { x: pointerX, y: pointerY };
         thumbnailSize.set(next.size);
@@ -469,7 +470,8 @@
         if (idx === prevFocusedIndex) return;
         prevFocusedIndex = idx;
         const el = containerEl?.querySelector('[tabindex="0"]') as HTMLElement | null;
-        el?.focus();
+        // A result refresh may reset the index while the user is still typing.
+        if (!document.activeElement?.closest('.command-bar-wrapper, [role="menu"]')) el?.focus();
         if (idx >= $images.length - cols * 4) {
             maybeLoadMore();
         }
@@ -530,7 +532,7 @@
             <p id="library-empty-hint">Or drop a folder here.</p>
         </section>
     {:else}
-        <div class="grid-scroll" style="height: {totalHeight}px; position: relative;">
+        <div class="grid-scroll" class:single style="height: {totalHeight}px; position: relative;">
             {#if size <= GRID_OVERVIEW_MAX_SIZE}
                 <GridOverviewCanvas items={$images} width={containerWidth} height={containerHeight} {scrollTop} {size} {gap} {cols} focusedIndex={$focusedIndex} selectedIds={$selectedIds} onclick={handleOverviewClick} ondblclick={handleOverviewDblClick} />
             {:else}
@@ -549,6 +551,7 @@
                         data-agent-view-role="grid-cell"
                     >
                         <Thumbnail item={vi.item} {size} focused={$focusedIndex === vi.index} selected={$selectedIds.has(vi.item.image.id)} shortlisted={$shortlistIds.has(vi.item.image.id)} onclick={(event) => handleClick(vi.index, event)} ondblclick={() => handleDblClick(vi.index)} loading="eager" />
+                        {#if single}<div class="single-name">{vi.item.path.split('/').pop()}</div>{/if}
                     </div>
                 {/each}
             {/if}
@@ -692,4 +695,7 @@
         font-size: 11px;
         pointer-events: none;
     }
+
+    .single .grid-cell{margin:0 12px}
+    .single-name{margin:7px 2px;color:var(--text);font:13px -apple-system,BlinkMacSystemFont,Arial,sans-serif;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 </style>

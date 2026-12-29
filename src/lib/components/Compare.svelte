@@ -8,26 +8,10 @@
     import { safeAssetPreviewPath } from '$lib/view-utils';
     import ContextMenu from './ContextMenu.svelte';
 
-    // Resolve the two images to compare
-    let pair = $derived.by(() => {
-        const imgs = $images;
-        const sel = $selectedIds;
-        const idx = $focusedIndex;
+    import { comparePairIndices } from '$lib/current-image-target';
 
-        if (sel.size >= 2) {
-            const selArr = Array.from(sel);
-            const a = imgs.find(i => i.image.id === selArr[0]);
-            const b = imgs.find(i => i.image.id === selArr[1]);
-            if (a && b) return [a, b] as const;
-        }
-
-        // Fallback: focused + next
-        const a = imgs[idx];
-        const b = imgs[idx + 1];
-        if (a && b) return [a, b] as const;
-        if (a) return [a, null] as const;
-        return [null, null] as const;
-    });
+    let pair = $derived(comparePairIndices($images, $selectedIds, $focusedIndex)
+        .map(index => $images[index] ?? null));
 
     let leftImage = $derived(pair[0]);
     let rightImage = $derived(pair[1]);
@@ -68,11 +52,20 @@
 
     let ctxMenu = $state<{ visible: boolean; x: number; y: number; image: ImageWithFile | null }>({ visible: false, x: 0, y: 0, image: null });
 
-    function handleContextMenu(e: MouseEvent, img: ImageWithFile | null) {
+    function handleContextMenu(e: MouseEvent, side: 0 | 1) {
+        const img = pair[side];
         if (!img) return;
         e.preventDefault();
+        compareActiveSide.set(side);
+        (e.currentTarget as HTMLElement).focus({ preventScroll: true });
         ctxMenu = { visible: true, x: e.clientX, y: e.clientY, image: img };
     }
+
+    $effect(() => {
+        if (ctxMenu.visible && ctxMenu.image?.image.id !== pair[$compareActiveSide]?.image.id) {
+            ctxMenu.visible = false;
+        }
+    });
 
     function handleWheel(e: WheelEvent) {
         const rect = compareEl?.getBoundingClientRect();
@@ -146,8 +139,8 @@
     <div
         class="panel"
         class:active={$compareActiveSide === 0}
-        onclick={() => compareActiveSide.set(0)}
-        oncontextmenu={(e) => handleContextMenu(e, leftImage)}
+        onclick={(e) => e.ctrlKey && e.button === 0 ? handleContextMenu(e, 0) : compareActiveSide.set(0)}
+        oncontextmenu={(e) => handleContextMenu(e, 0)}
         role="button"
         tabindex="0"
         aria-label={comparePanelLabel('Left', leftImage)}
@@ -204,8 +197,8 @@
     <div
         class="panel"
         class:active={$compareActiveSide === 1}
-        onclick={() => compareActiveSide.set(1)}
-        oncontextmenu={(e) => handleContextMenu(e, rightImage)}
+        onclick={(e) => e.ctrlKey && e.button === 0 ? handleContextMenu(e, 1) : compareActiveSide.set(1)}
+        oncontextmenu={(e) => handleContextMenu(e, 1)}
         role="button"
         tabindex="0"
         aria-label={comparePanelLabel('Right', rightImage)}
@@ -258,12 +251,14 @@
     </div>
 
     {#if ctxMenu.visible && ctxMenu.image}
-        <ContextMenu
-            image={ctxMenu.image}
-            x={ctxMenu.x}
-            y={ctxMenu.y}
-            onclose={() => ctxMenu.visible = false}
-        />
+        {#key ctxMenu}
+            <ContextMenu
+                image={ctxMenu.image}
+                x={ctxMenu.x}
+                y={ctxMenu.y}
+                onclose={() => ctxMenu.visible = false}
+            />
+        {/key}
     {/if}
 </div>
 

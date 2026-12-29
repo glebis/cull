@@ -80,6 +80,20 @@ describe('Fuji RAW Loupe', () => {
         expect(screen.getByAltText('first.raf')).toHaveAttribute('src', 'blob:raw-render');
     });
 
+    it('keeps the existing image until the sensor JPEG is decoded', async () => {
+        let finish!: () => void;
+        const pending = new Promise<void>(resolve => { finish = resolve; });
+        const decode = vi.fn(() => pending);
+        vi.stubGlobal('Image', class { decode = decode; });
+        sensor.mockResolvedValue(payload());
+        render(Loupe);
+        await waitFor(() => expect(decode).toHaveBeenCalledOnce());
+        expect(screen.queryByText('RAW sensor')).toBeNull();
+        expect(screen.getByAltText('first.raf').getAttribute('src')).toContain('first.jpg');
+        finish();
+        expect(await screen.findByText('RAW sensor')).toBeVisible();
+    });
+
     it('does not apply a late result to a newer photo and labels an offline fallback', async () => {
         let finish!: (value: ArrayBuffer) => void;
         sensor.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));

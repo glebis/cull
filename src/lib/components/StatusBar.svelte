@@ -1,5 +1,5 @@
 <script lang="ts">
-    import { viewMode, totalCount, images, selectedCount, statusHint, gridPreset, GRID_PRESETS, activeCollection, collections, activeFolder, folders, activeSmartCollection, activeDetectedClass, imageLoadState, showDetectionBoxes, nsfwMode, shortcutsOpen, undoHistoryOpen, agentPanelPinned, agentPanelVisible } from '$lib/stores';
+    import { viewMode, totalCount, images, selectedCount, statusHint, activeCollection, collections, activeFolder, folders, activeSmartCollection, activeDetectedClass, imageLoadState, showDetectionBoxes, nsfwMode, shortcutsOpen, undoHistoryOpen, agentPanelPinned, agentPanelVisible } from '$lib/stores';
     import { previewDisplayBlanked, previewDisplayFrozen, previewDisplayWebStreamStatus } from '$lib/preview-display-store';
     import { previewDisplayStatusLabel } from '$lib/preview-display';
     import { openCommandPalette } from '$lib/command-palette';
@@ -97,23 +97,20 @@
     });
 </script>
 
-<div class="statusbar">
+<div class="statusbar" class:quiet={$viewMode==='grid'}>
     <div class="left">
-        <span class="mode">{$modeLabel}</span>
+        {#if $viewMode!=='grid'}<span class="mode">{$modeLabel}</span>{/if}
         {#if $collectionName}
             <span class="sep">|</span>
             <span class="collection-name">{$collectionName}</span>
         {/if}
         <span class="sep">|</span>
-        <span>{$displayCount}</span>
+        <span>{$displayCount==='1 images'?'1 image':$displayCount}</span>
         {#if $selectedCount > 0}
             <span class="sep">|</span>
             <span class="selected">{$selectedCount} selected</span>
         {/if}
-        {#if $viewMode === 'grid'}
-            <span class="sep">|</span>
-            <span class="preset">{GRID_PRESETS[$gridPreset].name}</span>
-        {/if}
+
         {#if $statusHint}
             <span class="sep">|</span>
             <span class="status-hint">{$statusHint}</span>
@@ -131,7 +128,7 @@
         {#if $showDetectionBoxes}
             <span class="state-chip active-hint">D:boxes</span>
         {/if}
-        <span class="state-chip">B:nsfw:{$nsfwMode}</span>
+        {#if $viewMode!=='grid'}<span class="state-chip">B:nsfw:{$nsfwMode}</span>{/if}
         <button
             class="shortcut-button agent-toggle"
             class:active={$agentPanelVisible || $agentPanelPinned}
@@ -286,10 +283,6 @@
     .active-hint {
         color: var(--green);
     }
-    .preset {
-        color: var(--text-secondary);
-        font-size: 10px;
-    }
     .status-hint {
         color: var(--orange);
         font-weight: 700;
@@ -311,4 +304,9 @@
         text-overflow: ellipsis;
         white-space: nowrap;
     }
+
+    .quiet .left .sep:first-child,.quiet .shortcut-button kbd,.quiet .agent-state{display:none}
+    .quiet .shortcut-button,.quiet .left{font:12px -apple-system,BlinkMacSystemFont,Arial,sans-serif;color:var(--text-caption)}
+    .quiet .right{gap:12px}
+    .quiet{padding-inline:16px}
 </style>

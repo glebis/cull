@@ -5,6 +5,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 // browser E2E can verify the resume flow. Each scenario re-imports
 // tauri-mock.ts against the same stubbed sessionStorage to simulate a reload.
 
+function stubPage(url: string) {
+    const location = new URL(url);
+    vi.stubGlobal('location', location);
+    vi.stubGlobal('window', { location });
+}
+
 interface SelectionStateView {
     run: {
         id: string;
@@ -80,7 +86,7 @@ describe('Selection Mode mock durability across page reloads', () => {
     it('honours ?selectionFixture=reset to wipe stored state on a fresh page', async () => {
         const storage = memoryStorage();
         vi.stubGlobal('sessionStorage', storage);
-        vi.stubGlobal('window', { location: new URL('http://localhost/app') });
+        stubPage('http://localhost/app');
 
         const first = await import('./tauri-mock');
         const created = await first.invoke<SelectionStateView>('create_selection_run', {
@@ -91,7 +97,7 @@ describe('Selection Mode mock durability across page reloads', () => {
         expect(storage.getItem('cull-e2e-selection-fixture-v1')).toBeTruthy();
 
         vi.resetModules();
-        vi.stubGlobal('window', { location: new URL('http://localhost/app?selectionFixture=reset') });
+        stubPage('http://localhost/app?selectionFixture=reset');
         const reloaded = await import('./tauri-mock');
         await expect(reloaded.invoke('get_selection_run', { selectionId: created.run.id }))
             .rejects.toThrow(/not found/i);

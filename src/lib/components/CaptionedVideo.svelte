@@ -1,0 +1,88 @@
+<script lang="ts">
+    let { src, label, player = $bindable(), onended }: {
+        src: string;
+        label: string;
+        player?: HTMLVideoElement;
+        onended?: () => void;
+    } = $props();
+
+    let picker = $state<HTMLInputElement>();
+    let file = $state.raw<File>();
+    let problem = $state('');
+    let trackUrl = $state('');
+
+    // Reuse the player for playlist autoplay, never the previous clip's cues.
+    $effect.pre(() => {
+        void src;
+        file = undefined;
+        problem = '';
+    });
+
+    $effect(() => {
+        if (!file) {
+            trackUrl = '';
+            return;
+        }
+        const url = URL.createObjectURL(file.slice(0, file.size, 'text/vtt'));
+        trackUrl = url;
+        return () => URL.revokeObjectURL(url);
+    });
+
+    function choose() {
+        const next = picker?.files?.[0];
+        if (picker) picker.value = '';
+        if (!next) return;
+        if (!/\.vtt$/i.test(next.name)) {
+            problem = 'Choose a WebVTT (.vtt) file.';
+            return;
+        }
+        problem = '';
+        file = next;
+    }
+
+    function failed(track: HTMLTrackElement) {
+        if (track.src !== trackUrl) return;
+        file = undefined;
+        problem = 'No captions loaded. Check the WebVTT file and try again.';
+    }
+</script>
+
+<!-- Svelte checks only unconditional track children. A missing file must not create an empty CC option. -->
+<!-- svelte-ignore a11y_media_has_caption -->
+<video controls playsinline preload={onended ? 'auto' : 'metadata'} bind:this={player}
+    src={src || undefined} hidden={!src} {onended} aria-label={label}>
+    {#if trackUrl}
+        {#key trackUrl}
+            <track kind="captions" label="Local captions" src={trackUrl} default
+                onload={(e) => {
+                    const track = e.currentTarget as HTMLTrackElement;
+                    if (!track.track.cues?.length) failed(track);
+                    else track.track.mode = 'showing';
+                }}
+                onerror={(e) => failed(e.currentTarget as HTMLTrackElement)} />
+        {/key}
+    {/if}
+</video>
+{#if src}
+    <div class="captions">
+        {#key src}
+            <input hidden type="file" accept=".vtt,text/vtt" bind:this={picker} onchange={choose} />
+        {/key}
+        <button type="button" title="Load WebVTT captions for this preview only"
+            onclick={() => { player?.pause(); picker?.click(); }}>{file ? 'Replace captions' : 'Load captions'}</button>
+        {#if file}
+            <button type="button" onclick={() => { file = undefined; problem = ''; }}>Remove captions</button>
+            <span>Preview only</span>
+        {/if}
+        {#if problem}<span role="alert">{problem}</span>{/if}
+    </div>
+{/if}
+
+<style>
+    video { display:block; width:100%; object-fit:contain; max-height:36vh; margin-top:8px }
+    video[hidden] { display:none }
+    :global(.playlist-stage) video { margin:0; max-height:100%; height:100%; min-height:0 }
+    .captions { display:flex; gap:8px; align-items:center; flex-wrap:wrap; color:var(--text-secondary); font-size:12px }
+    button { background:transparent; color:var(--blue); border:0; font:inherit; cursor:pointer; padding:6px 4px }
+    button:hover { text-decoration:underline }
+</style>

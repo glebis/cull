@@ -45,6 +45,7 @@
     import SelectionResumeDialog from '$lib/components/SelectionResumeDialog.svelte';
     import GenerationResultsStrip from '$lib/components/GenerationResultsStrip.svelte';
     import PreviewDisplay from '$lib/components/PreviewDisplay.svelte';
+    import { hasContextMenu } from '$lib/context-menu-coordinator';
     import { handleKeydown } from '$lib/keys';
     import { images, focusedIndex, focusedImage, viewMode, sidebarVisible, zenMode, minSizeFilter, showToast, settingsOpen, aboutOpen, agentSkillsOpen, applePhotosCatalogOpen, searchOpen, showMissing, showRejected, smartCollections, activeSmartCollection, activeFolder, activeCollection, activeDetectedClass, staticPublishingEnabled, clientToolsEnabled, voiceDictationEnabled, pluginsEnabled, selectedIds, activeCanvas, activeSession, collections, windowLabel, agentPanelPinned, agentPanelVisible, agentVisualLevel, activeAgentProposalId, activeAgentSelectionPresetId, undoHistoryOpen, cycleAgentVisualLevel, selectionRun } from '$lib/stores';
     import { trashImagesDetailed, deleteImagesPermanently, getAppSetting, setAppSetting, checkLibraryHealth, regenerateThumbnailsByIds, listCollections, listSmartCollections, updatePreviewState, captureAgentWindowSnapshot, completeAgentViewSnapshot, failAgentViewSnapshot, createActionProposal, listActionProposals, applyActionProposal, dismissActionProposal, listAgentSelectionPresets, upsertAgentSelectionPreset, runClaudeAgentChatTurn, cancelClaudeAgentChatTurn, undo, type AgentActionProposal, type AgentChatImageContext, type AgentSelectionPreset, type AgentVisualLevel, type ClaudeAgentStreamEvent, type ImageWithFile, type PreviewState } from '$lib/api';
@@ -441,8 +442,9 @@
     }
 
     function handleWindowKeydown(event: KeyboardEvent) {
-        if (previewDisplayWindow) return;
-        if (document.querySelector("dialog[data-today][open]")) return;
+        // Also cover the interval before the positioned menu receives focus.
+        if (previewDisplayWindow || hasContextMenu()) return;
+        if (document.querySelector("dialog[data-today][open],dialog[data-develop][open]")) return;
         handleKeydown(event);
     }
 
@@ -1450,8 +1452,13 @@
         flex: 1;
         min-height: 0;
     }
+    .main-with-commandbar:has(:global(.recent)) .command-bar-area:has(:global(.search-hint)){
+        position:absolute;right:16px;top:10px;width:clamp(210px,26%,320px);padding:0;z-index:2
+    }
+    .main-with-commandbar{position:relative}
+    .main-with-commandbar :global(.recent .top){min-height:56px;border-bottom:1px solid var(--border)}
     .command-bar-area {
-        padding: 8px 12px 0;
+        padding: 10px 16px;
         flex-shrink: 0;
     }
 </style>

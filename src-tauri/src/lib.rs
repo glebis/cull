@@ -31,6 +31,8 @@ mod watcher;
 /// builds. See `tests/compat_golden.rs`.
 #[cfg(feature = "test-support")]
 pub mod test_support {
+    #[cfg(target_os = "macos")]
+    pub use crate::commands::master::{fixture_copy, Job};
     pub use crate::db_core::db::Database;
 
     /// Validate a frozen static-publishing package with the production reader.
@@ -494,7 +496,12 @@ pub fn run() {
             let detection_engine = Mutex::new(DetectionEngine::new_yolo(&model_dir));
             let safety_engine = Mutex::new(DetectionEngine::new_nudenet(&model_dir));
 
-            let secrets = Box::new(KeychainStore::new("cull"));
+            let service = if app.config().identifier == "com.glebkalinin.cull.develop" {
+                "cull-develop"
+            } else {
+                "cull"
+            };
+            let secrets = Box::new(KeychainStore::new(service));
             // Persist job lifecycle rows so interrupted jobs are reported as
             // failed on the next start.
             let jobs = crate::services::jobs::JobRegistry::with_db(db.clone());
@@ -959,6 +966,9 @@ pub fn run() {
             menu::update_menu_state,
             commands::raw::backfill_raw_previews,
             commands::raw::get_raf_sensor_preview,
+            commands::develop::develop_source,
+            commands::develop::develop_export,
+            commands::master::develop_master,
             commands::privacy::get_data_flow_status,
             commands::privacy::get_api_audit_log,
             commands::privacy::export_audit_log,

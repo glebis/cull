@@ -494,3 +494,23 @@ describe('native menu bridge', () => {
         expect(get(stores.loupePanY)).toBe(0);
     });
 });
+
+it('routes native undo and redo to Develop without touching the catalog', async () => {
+    vi.resetModules();
+    let action: ((event:{payload:string})=>void)|undefined;
+    mocks.listen.mockImplementationOnce(async (_,handler)=>{action=handler;return ()=>{}});
+    mocks.getPreviewDisplayWebStreamStatus.mockResolvedValue({active:false});
+    const {initMenu}=await import('./menu');
+    const api=await import('./api');
+    const dialog=document.createElement('dialog');
+    dialog.dataset.develop='';dialog.open=true;document.body.append(dialog);
+    const received:string[]=[];
+    const handle=(e:Event)=>received.push((e as CustomEvent).detail);
+    window.addEventListener('develop-history',handle);
+    try {
+        await initMenu();
+        action?.({payload:'undo'});action?.({payload:'redo'});
+        expect(received).toEqual(['undo','redo']);
+        expect(api.undo).not.toHaveBeenCalled();expect(api.redo).not.toHaveBeenCalled();
+    } finally {dialog.remove();window.removeEventListener('develop-history',handle)}
+});

@@ -99,6 +99,8 @@ function mockThumbnailPath(i: number): string {
 }
 
 function makeMockImage(i: number) {
+  const develop = typeof window !== 'undefined' && new URLSearchParams(location.search).has('developFixture') && i < 2;
+  const fullJpeg = develop && i === 1 && new URLSearchParams(location.search).has('fullJpeg');
   const selection: MockSelectionState | null = i > 0 && i % 3 === 0 ? {
     image_id: `img-${i}`,
     project_id: null,
@@ -110,14 +112,14 @@ function makeMockImage(i: number) {
     image: {
       id: `img-${i}`,
       sha256_hash: `hash${i}`,
-      width: 1920,
-      height: 1080,
-      format: 'png',
+      width: fullJpeg ? 11648 : 1920,
+      height: fullJpeg ? 8736 : 1080,
+      format: develop ? (i === 0 ? 'raf' : 'jpg') : 'png',
       file_size: 2048000,
       created_at: '2026-01-01',
       imported_at: '2026-05-01',
     },
-    path: mockImagePath(i),
+    path: develop ? (i === 0 ? '/mock/fixture.RAF' : '/mock/fixture.jpg') : mockImagePath(i),
     thumbnail_path: mockThumbnailPath(i),
     selection,
     source_label: null as string | null,
@@ -1814,6 +1816,12 @@ const MOCK_HANDLERS: Record<string, (...args: any[]) => any> = {
 };
 
 export async function invoke<T>(cmd: string, args?: any): Promise<T> {
+  if (typeof window !== 'undefined' && new URLSearchParams(location.search).has('developFixture')
+      && ['get_raf_sensor_preview','develop_source','develop_export','develop_master'].includes(cmd)) {
+    const response = await fetch('/__develop/' + cmd, { method: 'POST', body: JSON.stringify(args) });
+    if (!response.ok) throw new Error(await response.text());
+    return (cmd === 'develop_export' || cmd === 'develop_master' ? await response.text() : await response.arrayBuffer()) as T;
+  }
   const handler = MOCK_HANDLERS[cmd];
   if (handler) {
     await new Promise(r => setTimeout(r, 50 + Math.random() * 100));

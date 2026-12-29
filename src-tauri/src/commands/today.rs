@@ -15,6 +15,7 @@ use tauri_plugin_opener::OpenerExt;
 
 #[path = "today_policy.rs"]
 mod policy;
+pub(crate) fn thumbnail_is_offline(meta: &fs::Metadata) -> bool { policy::source_is_dataless(meta) }
 
 // iCloud can restore a slightly different sub-microsecond timestamp when
 // materializing a placeholder. Keep this identity evidence native only.

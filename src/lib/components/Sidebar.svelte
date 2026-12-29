@@ -23,7 +23,8 @@
         lastResult = text;
         lastResultKind = kind;
     }
-    let foldersExpanded = $state(true);
+    let foldersExpanded = $state(false);
+    let showSingleSmart = $state(false);
     let clipboardStatus = $state<ClipboardMonitorStatus | null>(null);
     let clipboardMoving = $state(false);
     let clipboardPublishing = $state(false);
@@ -1376,7 +1377,7 @@
 <aside class="sidebar" aria-label="Library sidebar">
     <div class="sidebar-scroll">
         <SessionSwitcher />
-        <button class="today-launch" onclick={onToday}>Today <span>Media review</span></button>
+        <button class="today-launch" onclick={onToday}>Today</button>
         <DevicesSection onimportfolder={handleImportFolder} onrevealfolder={revealFolder} oncopypath={copyFolderPath} />
 
     {#if $activeSession}
@@ -1420,11 +1421,11 @@
         </div>
     {/if}
 
-    <div class="sidebar-filter">
+    <details class="sidebar-filter" open={filterActive}><summary>Filter scopes</summary>
         <input
             type="search"
             class="sidebar-filter-input"
-            placeholder="Filter scopes — Enter searches images"
+            placeholder="Folders and collections"
             aria-label="Filter sidebar scopes; press Enter to search images"
             bind:value={$sidebarFilter}
             onkeydown={(e: KeyboardEvent) => {
@@ -1434,7 +1435,7 @@
                 if (e.key === 'Enter') promoteFilterToGrid();
             }}
         />
-    </div>
+    </details>
 
     {#if matchingCanvases.length > 0}
     <div class="section">
@@ -1505,14 +1506,14 @@
             <button
                 class="folders-toggle"
                 onclick={() => foldersExpanded = !foldersExpanded}
-                aria-expanded={foldersExpanded}
+                aria-expanded={foldersExpanded || filterActive}
             >
-                <span class="toggle-arrow">{foldersExpanded ? '▾' : '▸'}</span>
+                <span class="toggle-arrow">{foldersExpanded || filterActive ? '▾' : '▸'}</span>
                 <span class="folders-toggle-label">Folders</span>
                 <span class="count">{formatSidebarCount(displayFolders.length)}</span>
             </button>
 
-            {#if foldersExpanded}
+            {#if foldersExpanded || filterActive}
                 <!-- svelte-ignore a11y_no_noninteractive_element_to_interactive_role -->
                 <div
                     class="folder-tree"
@@ -1637,11 +1638,11 @@
     </div>
 
     {#if visibleSmartCollections.length > 0}
-    {@const smartCollapsed = isSectionCollapsed($sidebarSectionsCollapsed, 'smart')}
+    {@const smartCollapsed = !filterActive && ($totalCount===1 ? !showSingleSmart : isSectionCollapsed($sidebarSectionsCollapsed, 'smart'))}
     <div class="section">
         <button
             class="folders-toggle"
-            onclick={() => toggleSection('smart')}
+            onclick={() => {if($totalCount===1)showSingleSmart=!showSingleSmart;else toggleSection('smart')}}
             aria-expanded={!smartCollapsed}
         >
             <span class="toggle-arrow">{smartCollapsed ? '▸' : '▾'}</span>
@@ -2675,4 +2676,12 @@
         white-space: nowrap;
         width: 1px;
     }
+
+    .sidebar-scroll{padding:10px 12px;font:14px -apple-system,BlinkMacSystemFont,Arial,sans-serif}
+    .sidebar-scroll .today-launch{margin:4px 0;width:100%;padding:7px 10px;font:inherit;text-align:left;background:transparent;border:0;color:var(--text)}
+    .sidebar-filter summary{font-size:13px;color:var(--text-caption);cursor:pointer;padding:6px 0}
+    .sidebar-filter[open] input{margin-block:5px}
+    .section .section-header{font-size:13px;text-transform:none;letter-spacing:normal;color:var(--text-caption)}
+    .sidebar-scroll .section-item,.sidebar-scroll .folders-toggle{font-size:13px;min-height:31px}
+    .sidebar-scroll .today-launch:hover{background:var(--surface)}
 </style>
