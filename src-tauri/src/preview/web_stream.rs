@@ -355,12 +355,24 @@ async fn serve_preview_web_stream_request(
     match req.uri().path() {
         "/" => html_response(preview_web_stream_viewer_html()),
         "/state" => match preview_web_stream_snapshot(&app, &token) {
-            Ok(snapshot) => json_response(&snapshot),
-            Err(err) => text_response(StatusCode::INTERNAL_SERVER_ERROR, &err),
+            Ok(snapshot)
+                if !cancel.is_cancelled()
+                    && snapshot.preview.version
+                        == app.state::<AppState>().preview_state.get().version =>
+            {
+                json_response(&snapshot)
+            }
+            _ => text_response(StatusCode::CONFLICT, "Presentation changed"),
         },
         path if path.starts_with("/image/") => {
             let image_id = path.trim_start_matches("/image/");
-            serve_preview_web_stream_image(app, image_id).await
+            let version = req
+                .uri()
+                .query()
+                .unwrap_or("")
+                .split('&')
+                .find_map(|part| part.strip_prefix("v=")?.parse::<u64>().ok());
+            serve_preview_web_stream_image(app, image_id, version, cancel).await
         }
         _ => text_response(StatusCode::NOT_FOUND, "Not Found"),
     }
@@ -368,28 +380,37 @@ async fn serve_preview_web_stream_request(
 
 #[derive(Debug, Serialize)]
 struct PreviewWebStreamSnapshot {
-    preview: PreviewState,
-    image: Option<PreviewWebStreamImage>,
-    images: Vec<PreviewWebStreamImage>,
+    preview: PublicPresentation,
+    images: Vec<serde_json::Value>,
 }
 
-#[derive(Debug, Clone, Serialize)]
-struct PreviewWebStreamImage {
-    id: String,
-    url: String,
-    filename: String,
-    width: u32,
-    height: u32,
-    rating: Option<u8>,
-    decision: Option<String>,
-    source_label: Option<String>,
-    format: String,
-    prompt: Option<String>,
-    provider: Option<String>,
-    model: Option<String>,
-    tags: Vec<String>,
-    histogram: Option<ImageHistogram>,
-    missing: bool,
+#[derive(Debug, Serialize)]
+struct PublicPresentation {
+    version: u64,
+    blanked: bool,
+    layout: super::state::PreviewDisplayLayout,
+    overlay: super::state::PreviewOverlayConfig,
+}
+
+fn public_presentation(state: &PreviewState) -> PublicPresentation {
+    PublicPresentation {
+        version: state.version,
+        blanked: state.blanked,
+        layout: state.layout,
+        overlay: if state.blanked {
+            Default::default()
+        } else {
+            state.overlay
+        },
+    }
+}
+
+// URLs contain a version-scoped tile position, never a catalog identifier.
+fn presented(state: &PreviewState, slot: usize, version: Option<u64>) -> Option<&str> {
+    if state.blanked || version != Some(state.version) {
+        return None;
+    }
+    state.image_ids.get(slot).map(String::as_str)
 }
 
 fn preview_web_stream_snapshot(
@@ -425,8 +446,9 @@ fn preview_web_stream_snapshot(
 
         image_ids
             .iter()
-            .filter_map(|image_id| by_id.get(image_id).copied())
-            .map(|image| {
+            .enumerate()
+            .filter_map(|(slot, image_id)| by_id.get(image_id).copied().map(|image| (slot, image)))
+            .map(|(slot, image)| {
                 let tags = if preview.overlay.show_tags {
                     state
                         .db
@@ -445,7 +467,9 @@ fn preview_web_stream_snapshot(
                 } else {
                     None
                 };
-                let histogram = if preview.overlay.show_histogram {
+                let histogram = if preview.overlay.show_histogram
+                    && !image.image.format.eq_ignore_ascii_case("pdf")
+                {
                     state
                         .preview_web_stream
                         .histogram_for_image(image, &state.app_data_dir)
@@ -459,80 +483,78 @@ fn preview_web_stream_snapshot(
                     .or_else(|| image.image.ai_prompt.clone());
                 let provider = generation_run.as_ref().and_then(|run| run.provider.clone());
                 let model = generation_run.as_ref().and_then(|run| run.model.clone());
-                preview_web_stream_image(
-                    image,
-                    &state.app_data_dir,
-                    token,
-                    preview.version,
-                    tags,
-                    prompt,
-                    provider,
-                    model,
-                    histogram,
-                )
+                let mut fields = public_fields(&preview, slot, token, image);
+                if preview.overlay.show_tags {
+                    fields["tags"] = serde_json::json!(tags);
+                }
+                if preview.overlay.show_source {
+                    fields["provider"] = serde_json::json!(provider);
+                    fields["model"] = serde_json::json!(model);
+                }
+                if preview.overlay.show_prompt {
+                    fields["prompt"] = serde_json::json!(prompt);
+                }
+                if let Some(histogram) = histogram {
+                    fields["histogram"] = serde_json::json!(histogram);
+                }
+                fields
             })
-            .collect::<Vec<_>>()
+            .collect()
     };
-    let image = images.first().cloned();
-
     Ok(PreviewWebStreamSnapshot {
-        preview,
-        image,
+        preview: public_presentation(&preview),
         images,
     })
 }
 
-fn preview_web_stream_image(
-    image: &ImageWithFile,
-    app_data_dir: &Path,
+fn public_fields(
+    state: &PreviewState,
+    slot: usize,
     token: &PreviewWebStreamToken,
-    version: u64,
-    tags: Vec<String>,
-    prompt: Option<String>,
-    provider: Option<String>,
-    model: Option<String>,
-    histogram: Option<ImageHistogram>,
-) -> PreviewWebStreamImage {
-    let path = preview_image_file_for_web_stream(image, app_data_dir);
-    PreviewWebStreamImage {
-        id: image.image.id.clone(),
-        url: format!(
-            "/image/{}?token={}&v={}",
-            url_encode_component(&image.image.id),
-            token.as_str(),
-            version
-        ),
-        filename: Path::new(&image.path)
+    image: &ImageWithFile,
+) -> serde_json::Value {
+    use serde_json::json;
+    let overlay = &state.overlay;
+    let mut fields =
+        json!({"url": format!("/image/{slot}?token={}&v={}", token.as_str(), state.version)});
+    if overlay.show_filename {
+        fields["filename"] = json!(Path::new(&image.path)
             .file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or(&image.path)
-            .to_string(),
-        width: image.image.width,
-        height: image.image.height,
-        rating: image
-            .selection
-            .as_ref()
-            .and_then(|selection| selection.star_rating),
-        decision: image
-            .selection
-            .as_ref()
-            .map(|selection| selection.decision.clone()),
-        source_label: image.source_label.clone(),
-        format: image.image.format.clone(),
-        prompt,
-        provider,
-        model,
-        tags,
-        histogram,
-        missing: !path.exists(),
+            .and_then(|name| name.to_str()));
     }
+    if overlay.show_rating {
+        fields["rating"] = json!(image.selection.as_ref().and_then(|s| s.star_rating));
+    }
+    if overlay.show_decision {
+        fields["decision"] = json!(image.selection.as_ref().map(|s| &s.decision));
+    }
+    if overlay.show_source {
+        fields["source_label"] = json!(image.source_label);
+    }
+    if overlay.show_format {
+        fields["format"] = json!(image.image.format);
+    }
+    if overlay.show_dimensions {
+        fields["width"] = json!(image.image.width);
+        fields["height"] = json!(image.image.height);
+    }
+    fields
 }
 
-async fn serve_preview_web_stream_image(app: AppHandle, image_id: &str) -> Response<Full<Bytes>> {
-    if image_id.is_empty() || image_id.contains('/') {
+async fn serve_preview_web_stream_image(
+    app: AppHandle,
+    tile: &str,
+    version: Option<u64>,
+    cancel: CancellationToken,
+) -> Response<Full<Bytes>> {
+    let Ok(slot) = tile.parse::<usize>() else {
         return text_response(StatusCode::BAD_REQUEST, "Bad Request");
-    }
-
+    };
+    let current = || app.state::<AppState>().preview_state.get();
+    let preview = current();
+    let Some(image_id) = presented(&preview, slot, version) else {
+        return text_response(StatusCode::FORBIDDEN, "Forbidden");
+    };
     let path = {
         let state = app.state::<AppState>();
         let images = match state.db.get_images_by_ids(&[image_id]) {
@@ -544,11 +566,21 @@ async fn serve_preview_web_stream_image(app: AppHandle, image_id: &str) -> Respo
         let Some(image) = images.first() else {
             return text_response(StatusCode::NOT_FOUND, "Not Found");
         };
+        if image.image.format.eq_ignore_ascii_case("pdf")
+            && slot == 0
+            && preview.pdf_page_index.unwrap_or(0) != 0
+        {
+            return text_response(StatusCode::NOT_FOUND, "Page unavailable");
+        }
         preview_image_file_for_web_stream(image, &state.app_data_dir)
     };
 
     let mime = mime_for_image_path(&path);
-    match tokio::fs::read(&path).await {
+    let result = tokio::fs::read(&path).await;
+    if cancel.is_cancelled() || presented(&current(), slot, version) != Some(image_id) {
+        return text_response(StatusCode::FORBIDDEN, "Forbidden");
+    }
+    match result {
         Ok(bytes) => bytes_response(StatusCode::OK, mime, bytes),
         Err(_) => text_response(StatusCode::NOT_FOUND, "Not Found"),
     }
@@ -556,7 +588,10 @@ async fn serve_preview_web_stream_image(app: AppHandle, image_id: &str) -> Respo
 
 fn preview_image_file_for_web_stream(image: &ImageWithFile, app_data_dir: &Path) -> PathBuf {
     let source = PathBuf::from(&image.path);
-    if browser_supported_image_path(&source) && source.exists() {
+    if !image.image.format.eq_ignore_ascii_case("pdf")
+        && browser_supported_image_path(&source)
+        && source.exists()
+    {
         return source;
     }
 
@@ -588,19 +623,6 @@ fn mime_for_image_path(path: &Path) -> &'static str {
         Some("bmp") => "image/bmp",
         _ => "application/octet-stream",
     }
-}
-
-fn url_encode_component(value: &str) -> String {
-    let mut encoded = String::new();
-    for byte in value.bytes() {
-        match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                encoded.push(byte as char)
-            }
-            _ => encoded.push_str(&format!("%{byte:02X}")),
-        }
-    }
-    encoded
 }
 
 fn preview_web_stream_viewer_html() -> &'static str {
@@ -671,6 +693,7 @@ function render(snapshot) {
   const preview = snapshot.preview;
   const items = snapshot.images && snapshot.images.length ? snapshot.images : (snapshot.image ? [snapshot.image] : []);
   const item = items[0];
+  if (preview.version < lastVersion) return;
   if (preview.version === lastVersion && item && image.src.endsWith(item.url)) return;
   lastVersion = preview.version;
   if (!item || preview.blanked) {
@@ -679,7 +702,8 @@ function render(snapshot) {
     layout.style.display = 'none';
     layout.innerHTML = '';
     empty.style.display = 'block';
-    empty.textContent = preview.blanked ? 'Preview Display blanked' : 'Waiting for Preview Display';
+    empty.textContent = preview.blanked ? '' : 'Waiting for Preview Display';
+    overlay.textContent = ''; rail.innerHTML = ''; rail.classList.remove('visible');
     overlay.style.display = 'none';
     rail.classList.remove('visible');
     rail.innerHTML = '';
@@ -695,7 +719,7 @@ function render(snapshot) {
     image.style.display = 'none';
     layout.dataset.layout = preview.layout || 'grid';
     layout.style.display = 'grid';
-    layout.innerHTML = items.map((entry) => `<figure class="tile"><img src="${entry.url}" alt="${escapeHtml(entry.filename)}"><figcaption>${escapeHtml(entry.filename)}</figcaption></figure>`).join('');
+    layout.innerHTML = items.map((entry) => `<figure class="tile"><img src="${entry.url}" alt=""><figcaption>${preview.overlay.showFilename ? escapeHtml(entry.filename) : ''}</figcaption></figure>`).join('');
   }
   empty.style.display = 'none';
   const parts = [];
@@ -736,7 +760,9 @@ async function tick() {
     image.style.display = 'none';
     layout.style.display = 'none';
     empty.style.display = 'block';
+    image.removeAttribute('src'); layout.innerHTML = '';
     empty.textContent = 'Preview Display stream unavailable';
+    overlay.textContent = ''; rail.innerHTML = ''; rail.classList.remove('visible');
     overlay.style.display = 'none';
   }
 }
@@ -788,4 +814,38 @@ fn bytes_response(status: StatusCode, content_type: &str, bytes: Vec<u8>) -> Res
                 .body(Full::new(Bytes::from_static(b"Internal Server Error")))
                 .unwrap()
         })
+}
+
+#[cfg(test)]
+mod presentation_tests {
+    use super::*;
+    #[test]
+    fn presentation_scope_and_hidden_fields() {
+        let mut state = PreviewState::default();
+        assert_eq!(presented(&state, 0, Some(0)), None);
+        state.image_ids.push("private-id".into());
+        state.pdf_page_index = Some(8);
+        state.version = 2;
+        assert_eq!(presented(&state, 0, Some(2)), Some("private-id"));
+        assert_eq!(presented(&state, 1, Some(2)), None);
+        assert_eq!(presented(&state, 0, Some(1)), None);
+        let image: ImageWithFile=serde_json::from_value(serde_json::json!({
+            "path":"/private/test.pdf","source_label":"private-source",
+            "image":{"id":"private-id","width":5,"height":3,"format":"pdf","file_size":42,"sha256_hash":"private-hash","created_at":"","imported_at":"","ai_prompt":"private-prompt"}
+        })).unwrap();
+        let token = PreviewWebStreamToken::for_test("abc");
+        assert_eq!(
+            public_fields(&state, 0, &token, &image),
+            serde_json::json!({"url":"/image/0?token=abc&v=2"})
+        );
+        state.overlay.show_filename = true;
+        assert_eq!(
+            public_fields(&state, 0, &token, &image)["filename"],
+            "test.pdf"
+        );
+        state.blanked = true;
+        assert_eq!(presented(&state, 0, Some(2)), None);
+        let json = serde_json::to_string(&public_presentation(&state)).unwrap();
+        assert!(!json.contains("private") && !json.contains("pdf_page"));
+    }
 }

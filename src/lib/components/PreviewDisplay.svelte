@@ -56,7 +56,6 @@
     let requestSeq = 0;
     let headerVisible = $state(true);
     let pointerOverHeader = $state(false);
-    let blankMessageVisible = $state(false);
     let capturing = $state(false);
     let captureStatus = $state('');
     let captureStatusTimer: ReturnType<typeof setTimeout> | null = null;
@@ -75,7 +74,6 @@
     let savedPreviewFocus = { x: 0.5, y: 0.5 };
     let savedPreviewZoom = 1;
     let headerHideTimer: ReturnType<typeof setTimeout> | null = null;
-    let blankMessageTimer: ReturnType<typeof setTimeout> | null = null;
     let captureRoot: HTMLDivElement;
 
     type PdfFrame = { id: string; index: number; url: string; width: number; height: number };
@@ -356,12 +354,6 @@
         scheduleHeaderHide();
     }
 
-    function clearBlankMessageTimer() {
-        if (!blankMessageTimer) return;
-        clearTimeout(blankMessageTimer);
-        blankMessageTimer = null;
-    }
-
     function clearCaptureStatusTimer() {
         if (!captureStatusTimer) return;
         clearTimeout(captureStatusTimer);
@@ -374,20 +366,6 @@
         captureStatusTimer = setTimeout(() => {
             captureStatus = '';
             captureStatusTimer = null;
-        }, 3000);
-    }
-
-    function hideBlankMessage() {
-        clearBlankMessageTimer();
-        blankMessageVisible = false;
-    }
-
-    function showBlankMessageTemporarily() {
-        clearBlankMessageTimer();
-        blankMessageVisible = true;
-        blankMessageTimer = setTimeout(() => {
-            blankMessageVisible = false;
-            blankMessageTimer = null;
         }, 3000);
     }
 
@@ -423,11 +401,9 @@
             displayImages = [];
             replacePdfFrame(null);
             loadState = 'blanked';
-            showBlankMessageTemporarily();
             return;
         }
 
-        hideBlankMessage();
 
         const requestedIds = previewStateImageIds(next);
         if (requestedIds.length === 0) {
@@ -630,7 +606,6 @@
             captureUnlisten.then((fn) => fn());
             observer.disconnect();
             clearHeaderHideTimer();
-            clearBlankMessageTimer();
             clearCaptureStatusTimer();
         };
     });
@@ -787,9 +762,6 @@
         {:else if loadState === 'error'}
             <div class="preview-message">Preview unavailable</div>
         {:else if loadState === 'blanked'}
-            {#if blankMessageVisible}
-                <div class="preview-message">Preview is Blanked</div>
-            {/if}
         {:else}
             <div class="preview-message">No image selected</div>
         {/if}
@@ -800,6 +772,8 @@
 </div>
 
 <style>
+    .preview-display[data-state="blanked"] { background: black; }
+    .preview-display[data-state="blanked"] > * { visibility: hidden; }
     .preview-display {
         width: 100vw;
         height: 100vh;

@@ -122,3 +122,64 @@ fn preview_state_supports_concurrent_read_write_access() {
 
     assert_eq!(store.get().version, 100);
 }
+
+#[test]
+fn frozen_selection_survives_blank_and_document_changes() {
+    for layout in [
+        PreviewDisplayLayout::Single,
+        PreviewDisplayLayout::Compare,
+        PreviewDisplayLayout::Grid,
+    ] {
+        let store = PreviewStateStore::default();
+        let send = |id: &str, page, frozen, blanked| {
+            store.update(
+                Some(id.into()),
+                Some(vec![id.into(), "peer".into()]),
+                PreviewDisplayMode::ImageOnly,
+                Some(layout),
+                Default::default(),
+                Some(frozen),
+                Some(blanked),
+                Some(page),
+            )
+        };
+        let initial = send("original", 2, false, false);
+        send("original", 2, true, false);
+        assert_eq!(send("original", 6, true, false).pdf_page_index, Some(2));
+        let blank = send("other", 11, true, true);
+        assert!(
+            blank.image_ids.is_empty()
+                && blank.image_id.is_none()
+                && blank.pdf_page_index.is_none()
+        );
+        let restored = send("other", 11, true, false);
+        assert_eq!(restored.image_ids, initial.image_ids);
+        assert_eq!(restored.pdf_page_index, Some(2));
+        assert_eq!(send("other", 11, false, false).pdf_page_index, Some(11));
+        send("private", 4, false, true);
+        send("private", 4, true, true);
+        assert_eq!(
+            send("private", 4, true, false).image_id.as_deref(),
+            Some("other")
+        );
+    }
+}
+#[test]
+fn freezing_before_any_visible_content_stays_empty() {
+    let store = PreviewStateStore::default();
+    for blank in [true, false] {
+        assert!(store
+            .update(
+                Some("private".into()),
+                None,
+                PreviewDisplayMode::ImageOnly,
+                None,
+                Default::default(),
+                Some(true),
+                Some(blank),
+                Some(2)
+            )
+            .image_id
+            .is_none());
+    }
+}

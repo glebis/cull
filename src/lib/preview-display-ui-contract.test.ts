@@ -105,13 +105,9 @@ describe('Preview Display UI contract', () => {
         expect(component).toContain('transform-origin: center center');
     });
 
-    it('shows blanking text for only the first three seconds after blanking', () => {
+    it('blanks the entire presentation including transient status and header', () => {
         const component = source('src/lib/components/PreviewDisplay.svelte');
-
-        expect(component).toContain('showBlankMessageTemporarily');
-        expect(component).toContain('blankMessageVisible = true');
-        expect(component).toContain('}, 3000)');
-        expect(component).toContain('Preview is Blanked');
-        expect(component).not.toContain('Preview blanked</div>');
+        expect(component).toContain('[data-state="blanked"] > * { visibility: hidden; }');
+        expect(component).not.toContain('Preview is Blanked');
     });
 });

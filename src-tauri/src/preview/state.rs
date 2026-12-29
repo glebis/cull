@@ -112,12 +112,19 @@ impl Default for PreviewState {
 
 #[derive(Default)]
 pub struct PreviewStateStore {
-    state: Mutex<PreviewState>,
+    state: Mutex<Presentation>,
+}
+
+#[derive(Default)]
+struct Presentation {
+    published: PreviewState,
+    // Never serialized. Freezing while blanked retains the last visible selection.
+    visible: PreviewState,
 }
 
 impl PreviewStateStore {
     pub fn get(&self) -> PreviewState {
-        self.state.lock().clone()
+        self.state.lock().published.clone()
     }
 
     pub fn update(
@@ -131,24 +138,43 @@ impl PreviewStateStore {
         blanked: Option<bool>,
         pdf_page_index: Option<u32>,
     ) -> PreviewState {
-        let mut state = self.state.lock();
-        state.image_ids = image_ids.unwrap_or_else(|| image_id.iter().cloned().collect());
-        state.image_id = image_id.or_else(|| state.image_ids.first().cloned());
-        state.pdf_page_index = state.image_id.as_ref().and(pdf_page_index);
+        let mut presentation = self.state.lock();
+        let mut state = presentation.published.clone();
+        let was_blanked = state.blanked;
+        state.frozen = frozen.unwrap_or(state.frozen);
+        state.blanked = blanked.unwrap_or(state.blanked);
         state.display_mode = display_mode;
-        if let Some(layout) = layout {
-            state.layout = layout;
-        }
         state.overlay = overlay;
-        if let Some(frozen) = frozen {
-            state.frozen = frozen;
-        }
-        if let Some(blanked) = blanked {
-            state.blanked = blanked;
+        if state.blanked {
+            state.image_id = None;
+            state.image_ids.clear();
+            state.pdf_page_index = None;
+        } else if state.frozen && (was_blanked || state.version > 0) {
+            let held = &presentation.visible;
+            state.image_id = held.image_id.clone();
+            state.image_ids = held.image_ids.clone();
+            state.layout = held.layout;
+            state.pdf_page_index = held.pdf_page_index;
+        } else {
+            state.layout = layout.unwrap_or(state.layout);
+            state.image_ids = image_ids.unwrap_or_default();
+            state.image_id = image_id.or_else(|| state.image_ids.first().cloned());
+            if let Some(id) = &state.image_id {
+                state.image_ids.retain(|other| other != id);
+                state.image_ids.insert(0, id.clone());
+            }
+            if state.layout == PreviewDisplayLayout::Single {
+                state.image_ids.truncate(1);
+            }
+            state.pdf_page_index = state.image_id.as_ref().and(pdf_page_index);
         }
         state.version += 1;
         state.updated_at_ms = current_time_ms();
-        state.clone()
+        if !state.blanked {
+            presentation.visible = state.clone();
+        }
+        presentation.published = state.clone();
+        state
     }
 }
 
