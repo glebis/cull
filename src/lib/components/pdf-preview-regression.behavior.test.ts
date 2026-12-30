@@ -138,6 +138,13 @@ describe('PDF preview metadata requests', () => {
         await fireEvent(window, new CustomEvent('loupe-pdf-page-next'));
         expect(await screen.findByText('550 × 180 pt')).toBeVisible();
         expect(screen.getByTitle('Next page')).toBeDisabled();
+        images.set([{
+            ...pdfImage,
+            image: { ...pdfImage.image },
+            selection: { image_id: pdfImage.image.id, project_id: null, star_rating: 4, color_label: null, decision: 'undecided' },
+        }]);
+        await new Promise(resolve => setTimeout(resolve, 10));
+        expect(screen.getByText('Page 3/3')).toBeVisible();
         await fireEvent(window, new CustomEvent('loupe-pdf-page-prev'));
         expect(await screen.findByText('Page 2/3')).toBeVisible();
         expect(api.listPdfPages).toHaveBeenCalledOnce();

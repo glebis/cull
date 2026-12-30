@@ -15,6 +15,7 @@ export const PREVIEW_DISPLAY_LAYOUT_SETTING = 'preview_display_layout';
 export const PREVIEW_DISPLAY_OVERLAY_SETTING = 'preview_display_overlay';
 export const PREVIEW_DISPLAY_ALWAYS_ON_TOP_SETTING = 'preview_display_always_on_top';
 
+export const loupePdfPage = writable<{ imageId: string; index: number } | null>(null);
 export const previewDisplayFrozen = writable(false);
 export const previewDisplayBlanked = writable(false);
 export const previewDisplayAlwaysOnTop = writable(false);

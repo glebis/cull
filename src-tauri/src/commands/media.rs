@@ -127,8 +127,12 @@ pub async fn render_pdf_page(
 ) -> Result<tauri::ipc::Response, String> {
     #[cfg(target_os = "macos")]
     {
-        let (_, path) = pdf_source(&state.db, &media_asset_id)?;
+        static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+        let permit = SLOTS.acquire().await.map_err(|e| e.to_string())?;
+        let db = state.db.clone();
         tauri::async_runtime::spawn_blocking(move || {
+            let _permit = permit;
+            let (_, path) = pdf_source(&db, &media_asset_id)?;
             crate::db_core::pdf::render(&path, page_index, edge).map(tauri::ipc::Response::new)
         })
         .await

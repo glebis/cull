@@ -199,6 +199,7 @@ let previewWebStreamStatus = {
 };
 
 let previewState = {
+  pdf_page_index: null as number | null,
   image_id: null as string | null,
   image_ids: [] as string[],
   display_mode: 'image_only',
@@ -1183,6 +1184,7 @@ const MOCK_HANDLERS: Record<string, (...args: any[]) => any> = {
     const imageIds = args.imageIds ?? (args.imageId ? [args.imageId] : []);
     previewState = {
       image_id: args.imageId ?? imageIds[0] ?? null,
+      pdf_page_index: args.pdfPageIndex ?? null,
       image_ids: imageIds,
       display_mode: args.displayMode ?? previewState.display_mode,
       layout: args.layout ?? previewState.layout,

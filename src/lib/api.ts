@@ -4,6 +4,7 @@
 import { invoke, type Channel } from '@tauri-apps/api/core';
 import type { LocalMasks } from './capture-retouch';
 import type { Reference as CaptureReference } from './capture-match';
+import { latestRender } from './pdf-render';
 import type { LibraryScope, SelectionSourceScope } from './library-scope';
 
 
@@ -447,6 +448,7 @@ export interface PreviewOverlayConfig {
 }
 
 export interface PreviewState {
+    pdf_page_index?: number | null;
     image_id: string | null;
     image_ids: string[];
     display_mode: PreviewDisplayMode;
@@ -493,8 +495,8 @@ export interface WindowInfo {
     title: string;
 }
 
-export async function openPreviewDisplay(): Promise<string> {
-    return invoke<string>('open_preview_display');
+export async function openPreviewDisplay(forCapture = false): Promise<string> {
+    return invoke<string>('open_preview_display', { forCapture });
 }
 
 export async function setPreviewDisplayAlwaysOnTop(alwaysOnTop: boolean): Promise<boolean> {
@@ -505,7 +507,7 @@ export async function listPreviewDisplayMonitors(): Promise<PreviewDisplayMonito
     return invoke<PreviewDisplayMonitor[]>('list_preview_display_monitors');
 }
 
-export async function placePreviewDisplay(monitorId: string | null, fullscreen: boolean): Promise<string> {
+export async function placePreviewDisplay(monitorId: string | null, fullscreen: boolean | null): Promise<string> {
     return invoke<string>('place_preview_display', { monitorId, fullscreen });
 }
 
@@ -537,8 +539,10 @@ export async function updatePreviewState(
     blanked?: boolean,
     layout?: PreviewDisplayLayout,
     imageIds?: string[],
+    pdfPageIndex?: number | null,
 ): Promise<PreviewState> {
     return invoke<PreviewState>('update_preview_state', {
+        pdfPageIndex,
         imageId,
         imageIds: imageIds ?? (imageId ? [imageId] : []),
         displayMode,
@@ -775,6 +779,11 @@ export async function getMediaAssetForImage(imageId: string): Promise<MediaAsset
 export async function listMediaFiles(mediaAssetId: string): Promise<MediaFile[]> {
     return invoke<MediaFile[]>('list_media_files', { mediaAssetId });
 }
+
+
+export const renderPdfPage = latestRender(async (mediaAssetId: string, pageIndex: number, edge: number): Promise<ArrayBuffer> => {
+    return invoke<ArrayBuffer>('render_pdf_page', { mediaAssetId, pageIndex, edge });
+});
 
 export async function listPdfPages(mediaAssetId: string): Promise<PdfPage[]> {
     return invoke<PdfPage[]>('list_pdf_pages', { mediaAssetId });

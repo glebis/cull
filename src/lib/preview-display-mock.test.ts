@@ -26,6 +26,7 @@ describe('Preview Display E2E mock', () => {
 
         const updated = await invoke<any>('update_preview_state', {
             imageId: 'img-2',
+            pdfPageIndex: 2,
             imageIds: ['img-2', 'img-3'],
             displayMode: 'client_review',
             layout: 'compare',
@@ -41,6 +42,7 @@ describe('Preview Display E2E mock', () => {
         });
         expect(updated).toMatchObject({
             image_id: 'img-2',
+            pdf_page_index: 2,
             image_ids: ['img-2', 'img-3'],
             display_mode: 'client_review',
             layout: 'compare',
@@ -50,6 +52,7 @@ describe('Preview Display E2E mock', () => {
 
         await expect(invoke('get_preview_state')).resolves.toMatchObject({
             image_id: 'img-2',
+            pdf_page_index: 2,
             image_ids: ['img-2', 'img-3'],
             display_mode: 'client_review',
             layout: 'compare',

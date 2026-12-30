@@ -384,30 +384,18 @@ pub(crate) fn persist_pdf_media_metadata(
             Err(_) => return Ok(()),
         },
     };
-    let page_count = metrics.len() as u32;
-    db.set_media_asset_page_count_by_image_id(image_id, page_count)
-        .map_err(|e| e.to_string())?;
-
-    let page_texts = thumbnails::read_pdf_page_texts(file_path).unwrap_or_else(|_| {
-        (0..page_count)
-            .map(|page_index| (page_index, None))
-            .collect()
-    });
+    let mut page_texts: std::collections::HashMap<_, _> =
+        thumbnails::read_pdf_page_texts(file_path)
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
     let media_title = thumbnails::read_pdf_title(file_path).unwrap_or(None);
-
-    db.clear_pdf_pages(&media_asset.id)
-        .map_err(|e| e.to_string())?;
-
-    if let Some(title) = media_title {
-        db.set_media_asset_title_by_image_id(image_id, &title)
-            .map_err(|e| e.to_string())?;
-    }
-
+    let mut pages = Vec::with_capacity(metrics.len());
     for (page_index, width_points, height_points) in metrics {
-        let extracted_text = page_texts
-            .iter()
-            .find(|(index, _)| *index == page_index)
-            .and_then(|(_, text)| text.clone());
+        let text_extracted_at = page_texts
+            .contains_key(&page_index)
+            .then(|| Utc::now().to_rfc3339());
+        let extracted_text = page_texts.remove(&page_index).flatten();
         let page = crate::db_core::models::PdfPage {
             id: format!("pp_{}_{}", media_asset.id, page_index),
             media_asset_id: media_asset.id.clone(),
@@ -417,12 +405,12 @@ pub(crate) fn persist_pdf_media_metadata(
             thumbnail_path: None,
             preview_path: None,
             extracted_text,
-            text_extracted_at: Some(Utc::now().to_rfc3339()),
+            text_extracted_at,
         };
-        db.upsert_pdf_page(&page).map_err(|e| e.to_string())?;
+        pages.push(page);
     }
-
-    Ok(())
+    db.replace_pdf_pages(&media_asset.id, media_title.as_deref(), &pages)
+        .map_err(|e| e.to_string())
 }
 
 pub fn import_file(

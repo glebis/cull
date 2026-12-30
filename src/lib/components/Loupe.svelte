@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { loupePdfPage } from '$lib/preview-display-store';
     import Develop from './Develop.svelte';
     let resumeSensor = $state(0);
     function closeDevelop() {
@@ -31,7 +32,7 @@
         developing=true;
     }
     import { convertFileSrc, invoke } from '@tauri-apps/api/core';
-    import { onMount, tick } from 'svelte';
+    import { onMount, tick, untrack } from 'svelte';
     import ContextMenu from './ContextMenu.svelte';
     import PromptResubmitDialog from './PromptResubmitDialog.svelte';
     import { images, focusedIndex, focusedImage, showLoupeHistogram, loupeScale, loupePanX, loupePanY, loupeZoomRequest, navigateBack, showDetectionBoxes, showDetectionInspector, nsfwMode, showToast, selectedIds, shortlistIds } from '$lib/stores';
@@ -45,6 +46,7 @@
         getGenerationRun,
         getImageHistogram,
         isRawFormat,
+        renderPdfPage,
         getMediaAssetForImage,
         listPdfPages,
     } from '$lib/api';
@@ -108,6 +110,11 @@
     let filename = $derived(image?.path.split('/').pop() ?? '');
     let dimensions = $derived(image ? `${activeRaf?.width ?? image.image.width}x${activeRaf?.height ?? image.image.height}` : '');
     let pdfPage = $derived(isPdf ? pdfPages[pdfPageIndex] : undefined);
+    $effect(() => {
+        const id = image?.image.id;
+        loupePdfPage.set(id && pdfPage && mediaAsset?.primary_image_id === id
+            ? { imageId: id, index: pdfPage.page_index } : null);
+    });
     // PDF points are 1/72 inch, CSS pixels 1/96. Zoom is independent of raster DPI.
     let displaySize = $derived(pdfPage?.width_points && pdfPage.height_points
         ? { width: pdfPage.width_points * 96 / 72, height: pdfPage.height_points * 96 / 72 }
@@ -116,7 +123,13 @@
         ? `${Math.round(pdfPage.width_points)} × ${Math.round(pdfPage.height_points)} pt` : null);
     let pdfRaster = $state<{ id: string; url: string } | null>(null);
     let pdfError = $state('');
-    let pdfSrc = $derived(pdfRaster && pdfRaster.id === pdfPage?.id ? pdfRaster.url : '');
+    let pdfLookupPending = $state(false);
+    let heldStyle = $state('');
+    // Keep the last decoded page at its own size until the next one is ready.
+    let holdingPdf = $derived(isPdf && !!pdfRaster && (pdfLookupPending ||
+        (!!pdfPage && pdfRaster.id !== pdfPage.id && !pdfError)));
+    let pdfSrc = $derived(isPdf && pdfRaster && (holdingPdf || pdfRaster.id === pdfPage?.id)
+        ? pdfRaster.url : '');
     let infoDimensions = $derived(pdfDimensionLabel || dimensions);
     let pdfPageCount = $derived(pdfPages.length || (mediaAsset?.page_count ?? 0));
     let pdfCurrentPageLabel = $derived(
@@ -171,20 +184,20 @@
         if (!page || typeof window === 'undefined' || !('__TAURI_INTERNALS__' in window)) return;
         let cancelled = false;
         pdfError = '';
+        const resizing = untrack(() => pdfRaster?.id === page.id);
         const timer = setTimeout(async () => {
             let url = '';
             try {
-                const bytes = await invoke<ArrayBuffer>('render_pdf_page', {
-                    mediaAssetId: page.media_asset_id, pageIndex: page.page_index, edge,
-                });
+                const bytes = await renderPdfPage(page.media_asset_id, page.page_index, edge);
                 if (cancelled) return;
                 url = URL.createObjectURL(new Blob([bytes], { type: 'image/png' }));
                 const decoded = new Image();
                 decoded.src = url;
                 await decoded.decode();
                 if (cancelled) return;
-                if (pdfRaster) URL.revokeObjectURL(pdfRaster.url);
+                const previous = pdfRaster;
                 pdfRaster = { id: page.id, url };
+                if (previous) void tick().then(() => URL.revokeObjectURL(previous.url));
                 url = '';
             } catch {
                 if (cancelled) return;
@@ -196,16 +209,14 @@
             } finally {
                 if (url) URL.revokeObjectURL(url);
             }
-        }, 65);
+        }, resizing ? 65 : 16);
         return () => { cancelled = true; clearTimeout(timer); };
     });
     $effect(() => {
-        const id = pdfPage?.id;
+        if (!isPdf) return;
         return () => {
-            if (pdfRaster?.id === id && pdfRaster) {
-                URL.revokeObjectURL(pdfRaster.url);
-                pdfRaster = null;
-            }
+            if (pdfRaster) URL.revokeObjectURL(pdfRaster.url);
+            pdfRaster = null;
         };
     });
     let imageTransformStyle = $derived([
@@ -214,6 +225,9 @@
             : '',
         `transform: scale(${$loupeScale}) translate(${$loupePanX / $loupeScale}px, ${$loupePanY / $loupeScale}px)`,
     ].filter(Boolean).join('; '));
+    $effect(() => {
+        if (pdfSrc && !holdingPdf) heldStyle = imageTransformStyle;
+    });
     let overlayTransformStyle = $derived(
         `transform: scale(${$loupeScale}) translate(${$loupePanX / $loupeScale}px, ${$loupePanY / $loupeScale}px);`
     );
@@ -340,6 +354,7 @@
         window.addEventListener('loupe-pdf-page-next', handlePdfPageNext);
 
         return () => {
+            loupePdfPage.set(null);
             clearBlobSrc();
             window.removeEventListener('toggle-loupe-overlays', toggleOverlays);
             window.removeEventListener('image-updated', handleImageUpdated);
@@ -513,12 +528,12 @@
         if (e.code === 'Space') spaceHeld = false;
     }
 
+    let pdfImageId = $derived(isPdf ? image?.image.id : undefined);
     $effect(() => {
-        const current = image;
-        const imageId = current?.image.id;
-
-        if (!current || !imageId || !isPdf) {
+        const imageId = pdfImageId;
+        if (!imageId) {
             pdfLookupSeq += 1;
+            pdfLookupPending = false;
             mediaAsset = null;
             pdfPages = [];
             pdfPageIndex = 0;
@@ -526,6 +541,8 @@
         }
 
         const seq = ++pdfLookupSeq;
+        pdfLookupPending = true;
+        pdfError = '';
         mediaAsset = null;
         pdfPages = [];
         pdfPageIndex = 0;
@@ -547,6 +564,8 @@
                 pdfPages = [];
                 pdfPageIndex = 0;
             }
+        }).finally(() => {
+            if (seq === pdfLookupSeq) pdfLookupPending = false;
         });
     });
 
@@ -1195,10 +1214,10 @@
                     class:blurred={shouldBlur}
                     class:unblurring={detectionsLoaded}
                     class:pixel-zoom={!isPdf && $loupeScale > 4}
-                    style={imageTransformStyle}
+                    style={holdingPdf ? heldStyle : imageTransformStyle}
                 />
-            {:else}
-                <div class="preview-unavailable">{pdfPage ? pdfError || 'Rendering page…' : 'Preview unavailable'}</div>
+            {:else if !isPdf || pdfError || (!pdfLookupPending && !pdfPage)}
+                <div class="preview-unavailable">{pdfError && isPdf ? pdfError : 'Preview unavailable'}</div>
             {/if}
 
             {#if shouldBlur}
@@ -1384,7 +1403,7 @@
                     onmousedown={(e) => e.stopPropagation()}
                     onclick={() => setPdfPage(-1)}
                     disabled={pdfPageIndex <= 0}
-                    title="Previous page"
+                    title="Previous page" aria-keyshortcuts="ArrowUp PageUp"
                 >‹</button>
                 <span class="pdf-page-label" aria-live="polite">{pdfCurrentPageLabel}</span>
                 <button
@@ -1392,7 +1411,7 @@
                     onmousedown={(e) => e.stopPropagation()}
                     onclick={() => setPdfPage(1)}
                     disabled={!hasPdfPages() || pdfPageIndex + 1 >= pdfPageCount}
-                    title="Next page"
+                    title="Next page" aria-keyshortcuts="ArrowDown PageDown"
                 >›</button>
             </span>
         {/if}

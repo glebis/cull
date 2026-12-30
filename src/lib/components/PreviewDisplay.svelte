@@ -1,10 +1,15 @@
 <script lang="ts">
+    import { previewPage } from '../pdf-render';
     import { convertFileSrc } from '@tauri-apps/api/core';
-    import { listen } from '@tauri-apps/api/event';
+    import { validateCapture, type CaptureRequest } from '../preview-sync';
+    import { emit, listen } from '@tauri-apps/api/event';
     import { save as saveDialog } from '@tauri-apps/plugin-dialog';
     import { onMount, tick } from 'svelte';
     import { toPng } from 'html-to-image';
     import {
+        renderPdfPage,
+        listPdfPages,
+        getMediaAssetForImage,
         getGenerationRun,
         getImageHistogram,
         getImagesByIds,
@@ -12,8 +17,7 @@
         isRawFormat,
         listImageTags,
         savePngToPath,
-        setAppSetting,
-        updatePreviewState,
+
         type GenerationRun,
         type ImageHistogram,
         type ImageTag,
@@ -29,7 +33,7 @@
         clampPreviewDisplayZoom,
         isPreviewDisplayPresetCycleShortcut,
         nextPreviewDisplayPresetMode,
-        overlayForPreviewDisplayMode,
+
         previewDisplayNormalizedFocus,
         previewDisplayPanForNormalizedFocus,
         previewDisplayImageSourcePath,
@@ -37,10 +41,9 @@
         previewDisplayZoomedSize,
         previewStateImageIds,
     } from '$lib/preview-display';
-    import { PREVIEW_DISPLAY_MODE_SETTING, PREVIEW_DISPLAY_OVERLAY_SETTING } from '$lib/preview-display-store';
+
 
     type DisplayLoadState = 'loading' | 'empty' | 'ready' | 'missing' | 'error' | 'blanked';
-    type CaptureDestination = 'clipboard' | 'png';
 
     let previewState = $state<PreviewState | null>(null);
     let image = $state<ImageWithFile | null>(null);
@@ -53,7 +56,6 @@
     let requestSeq = 0;
     let headerVisible = $state(true);
     let pointerOverHeader = $state(false);
-    let blankMessageVisible = $state(false);
     let capturing = $state(false);
     let captureStatus = $state('');
     let captureStatusTimer: ReturnType<typeof setTimeout> | null = null;
@@ -72,14 +74,59 @@
     let savedPreviewFocus = { x: 0.5, y: 0.5 };
     let savedPreviewZoom = 1;
     let headerHideTimer: ReturnType<typeof setTimeout> | null = null;
-    let blankMessageTimer: ReturnType<typeof setTimeout> | null = null;
     let captureRoot: HTMLDivElement;
+
+    type PdfFrame = { edge: number; count: number; points: string; id: string; index: number; url: string; width: number; height: number };
+    let unavailableId = $state<string | null>(null);
+    let pendingFrame = $state(false);
+    let pdfFrame = $state<PdfFrame | null>(null);
+
+    function replacePdfFrame(frame: PdfFrame | null) {
+        const old = pdfFrame;
+        pdfFrame = frame;
+        if (old && old !== frame) void tick().then(() => URL.revokeObjectURL(old.url));
+    }
+
+    let density = $state(1);
+    let renderEdge = $derived(Math.min(4096, Math.max(1536, 512 * Math.ceil(
+        Math.max(stageWidth, stageHeight) * density * Math.max(1, previewZoom) / 512
+    ))));
+    $effect(() => {
+        const current = pdfFrame;
+        if (!current || current.edge === renderEdge || pendingFrame || unavailableId || !previewState) return;
+        const state = previewState;
+        const timer = setTimeout(() => void applyPreviewState(state, true), 160);
+        return () => clearTimeout(timer);
+    });
+    async function renderPage(id: string, index: number, seq: number): Promise<PdfFrame | null> {
+        const edge = renderEdge;
+        if (pdfFrame?.id === id && pdfFrame.index === index && pdfFrame.edge === edge) return pdfFrame;
+        const asset = await getMediaAssetForImage(id);
+        if (seq !== requestSeq) return null;
+        if (!asset) throw new Error('Missing PDF asset');
+        const [bytes, pages] = await Promise.all([renderPdfPage(asset.id, index, edge), listPdfPages(asset.id).catch(() => [])]);
+        const page = pages.find(p => p.page_index === index);
+        const points = page?.width_points && page.height_points ? `${Math.round(page.width_points)} × ${Math.round(page.height_points)} pt` : '';
+        if (seq !== requestSeq) return null;
+        const url = URL.createObjectURL(new Blob([bytes], { type: 'image/png' }));
+        const decoded = new Image();
+        decoded.src = url;
+        try {
+            await decoded.decode();
+            if (seq === requestSeq) return { id, index, url, edge, points, count: Math.max(pages.length, asset.page_count ?? 0, index + 1), width: decoded.naturalWidth, height: decoded.naturalHeight };
+        } catch (error) {
+            URL.revokeObjectURL(url);
+            throw error;
+        }
+        URL.revokeObjectURL(url);
+        return null;
+    }
 
     let imageSrc = $derived(image ? displayImageSrc(image) : '');
     let filename = $derived(image?.path.split('/').pop() ?? '');
     let rating = $derived(image?.selection?.star_rating ?? 0);
     let decision = $derived(image?.selection?.decision ?? 'undecided');
-    let dimensions = $derived(image ? `${image.image.width}x${image.image.height}` : '');
+    let dimensions = $derived(pdfFrame ? [pdfFrame.points, `${pdfFrame.width} × ${pdfFrame.height} px`].filter(Boolean).join(' · ') : image ? `${image.image.width}x${image.image.height}` : '');
     let promptPreview = $derived(generationRun?.prompt ?? image?.image.ai_prompt ?? '');
     let sourceSummary = $derived([
         image?.source_label,
@@ -98,6 +145,7 @@
     let previewZoomLabel = $derived(`${Math.round(previewZoom * 100)}%`);
 
     function displayImageSrc(img: ImageWithFile): string {
+        if (pdfFrame?.id === img.image.id) return pdfFrame.url;
         return convertFileSrc(previewDisplayImageSourcePath(img, sourceLoadFailures[img.image.id] === true));
     }
 
@@ -141,6 +189,7 @@
 
     function currentImageSize() {
         if (!image) return null;
+        if (pdfFrame?.id === image.image.id) return pdfFrame;
         return { width: image.image.width, height: image.image.height };
     }
 
@@ -318,12 +367,6 @@
         scheduleHeaderHide();
     }
 
-    function clearBlankMessageTimer() {
-        if (!blankMessageTimer) return;
-        clearTimeout(blankMessageTimer);
-        blankMessageTimer = null;
-    }
-
     function clearCaptureStatusTimer() {
         if (!captureStatusTimer) return;
         clearTimeout(captureStatusTimer);
@@ -339,20 +382,6 @@
         }, 3000);
     }
 
-    function hideBlankMessage() {
-        clearBlankMessageTimer();
-        blankMessageVisible = false;
-    }
-
-    function showBlankMessageTemporarily() {
-        clearBlankMessageTimer();
-        blankMessageVisible = true;
-        blankMessageTimer = setTimeout(() => {
-            blankMessageVisible = false;
-            blankMessageTimer = null;
-        }, 3000);
-    }
-
     async function loadDetails(next: PreviewState, imageId: string, seq: number) {
         const runPromise = next.overlay.showPrompt || next.overlay.showSource
             ? getGenerationRun(imageId).catch(() => null)
@@ -360,7 +389,7 @@
         const tagsPromise = next.overlay.showTags
             ? listImageTags(imageId).catch(() => [])
             : Promise.resolve([]);
-        const histogramPromise = next.overlay.showHistogram
+        const histogramPromise = next.overlay.showHistogram && image?.image.format.toLowerCase() !== 'pdf'
             ? getImageHistogram(imageId).catch(() => null)
             : Promise.resolve(null);
 
@@ -371,7 +400,14 @@
         histogram = nextHistogram;
     }
 
-    async function applyPreviewState(next: PreviewState) {
+    let rendering: Promise<void> = Promise.resolve();
+    function applyPreviewState(next: PreviewState, retry = false) {
+        if (previewState && (next.version < previewState.version || (!retry && next.version === previewState.version))) return rendering;
+        rendering = renderState(next);
+        return rendering;
+    }
+    async function renderState(next: PreviewState) {
+        pendingFrame = false;
         previewState = next;
         sourceLoadFailures = {};
         resetDetails();
@@ -381,12 +417,11 @@
             requestSeq++;
             image = null;
             displayImages = [];
+            replacePdfFrame(null);
             loadState = 'blanked';
-            showBlankMessageTemporarily();
             return;
         }
 
-        hideBlankMessage();
 
         const requestedIds = previewStateImageIds(next);
         if (requestedIds.length === 0) {
@@ -394,17 +429,28 @@
             requestSeq++;
             image = null;
             displayImages = [];
+            replacePdfFrame(null);
             loadState = 'empty';
             return;
         }
 
         const seq = ++requestSeq;
-        loadState = 'loading';
+        pendingFrame = true;
+        if (!pdfFrame) loadState = 'loading';
 
         try {
             const records = await getImagesByIds(requestedIds);
             if (seq !== requestSeq) return;
+            const focused = records.find(record => record.image.id === next.image_id);
+            const index = next.pdf_page_index ?? 0;
+            const { frame, unavailable } = focused?.image.format.toLowerCase() === 'pdf'
+                ? await previewPage(index, () => renderPage(focused.image.id, index, seq))
+                : { frame: null, unavailable: false };
+            if (seq !== requestSeq) return;
             rememberPreviewView();
+            pendingFrame = false;
+            unavailableId = unavailable && focused ? focused.image.id : null;
+            replacePdfFrame(frame);
             const byId = new Map(records.map((record) => [record.image.id, record]));
             displayImages = requestedIds
                 .map((id) => byId.get(id))
@@ -420,6 +466,8 @@
             console.error('Failed to load Preview Display image:', e);
             image = null;
             displayImages = [];
+            replacePdfFrame(null);
+            pendingFrame = false;
             loadState = 'error';
         }
     }
@@ -438,77 +486,104 @@
     }
 
     async function capturePreviewPng(): Promise<string> {
-        if (!captureRoot || loadState !== 'ready') {
+        if (pendingFrame || unavailableId || !captureRoot || loadState !== 'ready') {
             throw new Error('Preview Display has no rendered content to capture');
         }
         capturing = true;
         await tick();
+        let staging: HTMLDivElement | undefined;
         try {
-            return await toPng(
-                captureRoot,
-                buildHtmlToImageOptions(window.innerWidth, window.innerHeight)
-            );
+            // html-to-image fetches image URLs again. A blob URL with a cache-busting
+            // query is invalid in WebKit. Copy the already decoded pixels instead.
+            const raster = captureRoot.querySelector<HTMLImageElement>('img[src^="blob:"]');
+            if (raster) {
+                const canvas = document.createElement('canvas');
+                const ctx = canvas.getContext('2d');
+                if (!ctx) throw new Error('Canvas unavailable');
+                if (!captureRoot.querySelector('.preview-info, .preview-layout')) {
+                    canvas.width = window.innerWidth;
+                    canvas.height = window.innerHeight;
+                    ctx.fillStyle = getComputedStyle(captureRoot).backgroundColor;
+                    ctx.fillRect(0, 0, canvas.width, canvas.height);
+                    const rect = raster.getBoundingClientRect();
+                    const scale = Math.min(rect.width / raster.naturalWidth, rect.height / raster.naturalHeight);
+                    const width = raster.naturalWidth * scale;
+                    const height = raster.naturalHeight * scale;
+                    ctx.drawImage(raster, rect.x + (rect.width - width) / 2, rect.y + (rect.height - height) / 2, width, height);
+                    return canvas.toDataURL('image/png');
+                }
+                canvas.width = raster.naturalWidth;
+                canvas.height = raster.naturalHeight;
+                ctx.drawImage(raster, 0, 0);
+                staging = captureRoot.cloneNode(true) as HTMLDivElement;
+                const copy = staging.querySelector<HTMLImageElement>('img[src^="blob:"]')!;
+                copy.src = canvas.toDataURL('image/png');
+                Object.assign(staging.style, { position:'fixed', left:'-200vw', top:'0' });
+                document.body.appendChild(staging);
+                await copy.decode();
+            }
+            return await toPng(staging ?? captureRoot, {
+                ...buildHtmlToImageOptions(window.innerWidth, window.innerHeight),
+                cacheBust: false,
+                style: { transform:'none', left:'0', top:'0' },
+            });
         } finally {
+            staging?.remove();
             capturing = false;
         }
     }
 
-    async function copyPreviewToClipboard(dataUrl: string) {
+    async function copyPreviewToClipboard(dataUrl: string, request: CaptureRequest) {
         if (!navigator.clipboard?.write || typeof ClipboardItem === 'undefined') {
             throw new Error('Image clipboard write is unavailable in this webview');
         }
         const blob = await (await fetch(dataUrl)).blob();
+        await verifyCapture(request);
         await navigator.clipboard.write([
             new ClipboardItem({ [blob.type || 'image/png']: blob }),
         ]);
     }
 
-    async function exportPreviewPng(dataUrl: string) {
+    async function exportPreviewPng(dataUrl: string, request: CaptureRequest) {
         const stamp = new Date().toISOString().replace(/[:.]/g, '-');
         const target = await saveDialog({
             title: 'Export Preview Display',
             defaultPath: `cull-preview-display-${stamp}.png`,
             filters: [{ name: 'PNG Image', extensions: ['png'] }],
         });
-        if (!target) return;
+        if (!target) throw new Error('Export cancelled');
+        await verifyCapture(request);
         const written = await savePngToPath(target, pngBase64(dataUrl));
         showCaptureStatus(`Exported ${written.split('/').pop() ?? written}`);
     }
 
-    async function handleCaptureRequest(destination: CaptureDestination) {
-        try {
-            const dataUrl = await capturePreviewPng();
-            if (destination === 'clipboard') {
-                await copyPreviewToClipboard(dataUrl);
-                showCaptureStatus('Copied Monitor Image');
-                return;
-            }
-            await exportPreviewPng(dataUrl);
-        } catch (e) {
-            showCaptureStatus(`Capture failed: ${formatExportError(e)}`);
-            console.error('Failed to capture Preview Display:', e);
-        }
+    async function verifyCapture(request: CaptureRequest) {
+        validateCapture(request, await getPreviewState());
+        validateCapture(request, previewState);
+    }
+
+    async function handleCaptureRequest(request: CaptureRequest) {
+        const intended = await getPreviewState();
+        validateCapture(request, intended);
+        await applyPreviewState(intended);
+        await tick();
+        if (!captureRoot || loadState !== 'ready' || unavailableId || pendingFrame) throw new Error('Preview unavailable');
+        const tiles = Array.from(captureRoot.querySelectorAll('img'));
+        if (tiles.length !== displayImages.length) throw new Error('Incomplete presentation');
+        await Promise.all(tiles.map(tile => tile.decode()));
+        await document.fonts.ready;
+        await tick();
+        await verifyCapture(request);
+        const dataUrl = await capturePreviewPng();
+        await verifyCapture(request);
+        if (request.destination === 'clipboard') {
+            await copyPreviewToClipboard(dataUrl, request);
+            showCaptureStatus('Copied Monitor Image');
+        } else await exportPreviewPng(dataUrl, request);
     }
 
     async function applyPreviewPreset(displayMode: PreviewDisplayMode) {
-        if (!previewState) return;
-        const overlay = overlayForPreviewDisplayMode(displayMode);
-        const next = await updatePreviewState(
-            previewState.image_id,
-            displayMode,
-            overlay,
-            previewState.frozen,
-            previewState.blanked,
-            previewState.layout,
-            previewStateImageIds(previewState)
-        );
-        await applyPreviewState(next);
-        try {
-            await setAppSetting(PREVIEW_DISPLAY_MODE_SETTING, displayMode);
-            await setAppSetting(PREVIEW_DISPLAY_OVERLAY_SETTING, JSON.stringify(overlay));
-        } catch (e) {
-            console.warn('Failed to persist Preview Display preset:', e);
-        }
+        await emit('preview-display:preset', displayMode);
     }
 
     function handlePreviewKeydown(event: KeyboardEvent) {
@@ -537,6 +612,32 @@
     }
 
     onMount(() => {
+        let pixelQuery: MediaQueryList;
+        function observeDensity() {
+            pixelQuery?.removeEventListener('change', observeDensity);
+            density = window.devicePixelRatio || 1;
+            pixelQuery = matchMedia(`(resolution: ${density}dppx)`);
+            pixelQuery.addEventListener('change', observeDensity);
+        }
+        observeDensity();
+        let refreshing = false;
+        const refresh = setInterval(async () => {
+            if (refreshing || pendingFrame || !previewState || !image || loadState !== 'ready') return;
+            const state = previewState;
+            const seq = requestSeq;
+            const overlay = state.overlay;
+            if (!(overlay.showRating || overlay.showDecision || overlay.showFilename || railVisible)) return;
+            refreshing = true;
+            try {
+                const records = await getImagesByIds(previewStateImageIds(state));
+                if (seq !== requestSeq || disposed) return;
+                const byId = new Map(records.map(record => [record.image.id, record]));
+                displayImages = displayImages.map(old => byId.get(old.image.id) ?? old);
+                image = displayImages[0];
+                if (image && railVisible) await loadDetails(state,image.image.id,seq);
+            } catch (error) { console.warn('Preview metadata refresh failed',error); }
+            finally { refreshing = false; }
+        }, 1200);
         const observer = new ResizeObserver((entries) => {
             const rect = entries[0]?.contentRect;
             if (!rect) return;
@@ -548,32 +649,40 @@
         });
         if (stageEl) observer.observe(stageEl);
 
-        getPreviewState()
-            .then(applyPreviewState)
-            .catch((e) => {
-                console.error('Failed to load Preview Display state:', e);
-                loadState = 'error';
-            });
-
+        let disposed = false;
+        const seen = new Set<string>();
         const stateUnlisten = listen<PreviewState>('preview:state-changed', (event) => {
-            applyPreviewState(event.payload).catch((e) => {
-                console.error('Failed to apply Preview Display state:', e);
-                loadState = 'error';
-            });
+            if (!disposed) void applyPreviewState(event.payload);
         });
-        const captureUnlisten = listen<{ destination: CaptureDestination }>('preview-display:capture-request', (event) => {
-            handleCaptureRequest(event.payload.destination).catch((e) => {
-                console.error('Failed to handle Preview Display capture request:', e);
-            });
+        const captureUnlisten = listen<CaptureRequest>('preview-display:capture-request', async ({payload}) => {
+            if (disposed || seen.has(payload.id) || Date.now() >= payload.expires) return;
+            seen.add(payload.id);
+            setTimeout(() => seen.delete(payload.id), Math.max(0, payload.expires - Date.now()));
+            let error: string | undefined;
+            try { await handleCaptureRequest(payload); }
+            catch (e) { error = String(e); }
+            await emit('preview-display:capture-result', { id: payload.id, error });
+        });
+        Promise.all([stateUnlisten, captureUnlisten]).then(async () => {
+            if (disposed) return;
+            await emit('preview-display:ready');
+            const state = await getPreviewState();
+            if (!disposed) await applyPreviewState(state);
+        }).catch(() => {
+            if (!disposed && !previewState) loadState = 'error';
         });
         scheduleHeaderHide();
 
         return () => {
+            disposed = true;
+            requestSeq++;
+            replacePdfFrame(null);
             stateUnlisten.then((fn) => fn());
             captureUnlisten.then((fn) => fn());
             observer.disconnect();
+            clearInterval(refresh);
+            pixelQuery.removeEventListener('change', observeDensity);
             clearHeaderHideTimer();
-            clearBlankMessageTimer();
             clearCaptureStatusTimer();
         };
     });
@@ -607,6 +716,9 @@
     >
         {#if loadState === 'ready' && image}
             {#if previewState?.layout === 'single' || displayImages.length === 1}
+                {#if unavailableId === image.image.id}
+                    <button onclick={() => previewState && applyPreviewState(previewState, true)}>Page unavailable · Retry</button>
+                {:else}
                 <img
                     class="preview-image"
                     class:zoomed={previewZoom > 1}
@@ -621,6 +733,7 @@
                     onpointerup={stopPreviewDrag}
                     onpointercancel={stopPreviewDrag}
                 />
+                {/if}
             {:else}
                 <div
                     class="preview-layout"
@@ -629,6 +742,9 @@
                 >
                     {#each displayImages as displayImage (displayImage.image.id)}
                         <figure class="preview-tile">
+                            {#if unavailableId === displayImage.image.id}
+                                <button onclick={() => previewState && applyPreviewState(previewState, true)}>Page unavailable · Retry</button>
+                            {:else}
                             <img
                                 class="preview-tile-image"
                                 src={displayImageSrc(displayImage)}
@@ -636,6 +752,7 @@
                                 draggable="false"
                                 onerror={() => handleImageError(displayImage)}
                             />
+                            {/if}
                             {#if previewState?.overlay.showFilename || previewState?.overlay.showRating || previewState?.overlay.showDecision}
                                 <figcaption class="preview-tile-caption">
                                     {#if previewState?.overlay.showFilename}
@@ -663,6 +780,7 @@
                 >
                     {#if previewState?.overlay.showFilename}
                         <div class="info-primary">{filename}</div>
+                        {#if pdfFrame?.count}<div class="info-row">Page {pdfFrame.index + 1}/{pdfFrame.count}</div>{/if}
                     {/if}
                     {#if previewState?.overlay.showRating || previewState?.overlay.showDecision}
                         <div class="info-row">
@@ -697,7 +815,7 @@
                                 <div class="value tag-list line-clamp">{tagSummary || 'No tags'}</div>
                             {/if}
                         </div>
-                        {#if previewState?.overlay.showHistogram}
+                        {#if previewState?.overlay.showHistogram && image.image.format.toLowerCase() !== 'pdf'}
                             <div class="histogram-panel" aria-label="RGB histogram">
                                 {#if histogram}
                                     <svg class="histogram-svg" viewBox="0 0 255 64" preserveAspectRatio="none">
@@ -720,12 +838,8 @@
         {:else if loadState === 'missing'}
             <div class="preview-message">Image unavailable</div>
         {:else if loadState === 'error'}
-            <div class="preview-message">Preview unavailable</div>
-        {:else if loadState === 'blanked'}
-            {#if blankMessageVisible}
-                <div class="preview-message">Preview is Blanked</div>
-            {/if}
-        {:else}
+            <button onclick={() => getPreviewState().then(state => applyPreviewState(state,true))}>Preview unavailable · Retry</button>
+        {:else if loadState !== 'blanked'}
             <div class="preview-message">No image selected</div>
         {/if}
         {#if captureStatus}
@@ -735,6 +849,8 @@
 </div>
 
 <style>
+    .preview-display[data-state="blanked"] { background: black; }
+    .preview-display[data-state="blanked"] > * { visibility: hidden; }
     .preview-display {
         width: 100vw;
         height: 100vh;
@@ -742,6 +858,7 @@
         color: var(--text);
         display: grid;
         grid-template-rows: minmax(0, 1fr);
+        grid-template-columns: minmax(0, 1fr);
         overflow: hidden;
         position: relative;
     }
@@ -787,7 +904,10 @@
         width: 100%;
         height: 100%;
         min-height: 0;
+        min-width: 0;
         display: grid;
+        /* Prevent intrinsic raster dimensions from expanding the implicit grid. */
+        grid-template: minmax(0, 1fr) / minmax(0, 1fr);
         place-items: center;
         overflow: hidden;
         position: relative;
