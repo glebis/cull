@@ -9,6 +9,14 @@
     import ContextMenu from './ContextMenu.svelte';
 
     import { comparePairIndices } from '$lib/current-image-target';
+    import BurstReview from './BurstReview.svelte';
+    let burst = $state<ImageWithFile[]>([]);
+    function openBurst() {
+        burst = $selectedIds.size >= 2
+            ? $images.filter(item => $selectedIds.has(item.image.id))
+            : [...pair].filter((item): item is ImageWithFile => !!item);
+    }
+
 
     let pair = $derived(comparePairIndices($images, $selectedIds, $focusedIndex)
         .map(index => $images[index] ?? null));
@@ -144,6 +152,12 @@
 </script>
 
 <div class="compare-container" class:images-only={imageOnly} bind:this={compareEl} onwheel={handleWheel}>
+    {#if !imageOnly && leftImage && rightImage}
+        <button class="rank-eyes" onclick={openBurst}>Rank eyes · {$selectedIds.size >= 2 ? $selectedIds.size : 2}</button>
+    {/if}
+    {#if burst.length}
+        <BurstReview items={burst} close={() => burst = []} />
+    {/if}
     <div
         class="panel"
         class:active={$compareActiveSide === 0}
@@ -271,7 +285,23 @@
 </div>
 
 <style>
+    .rank-eyes {
+        position: absolute;
+        bottom: 8px;
+        left: 50%;
+        transform: translateX(-50%);
+        z-index: 1;
+        background: var(--surface);
+        border: 1px solid var(--border);
+        color: var(--blue);
+        font: 12px var(--font);
+        border-radius: var(--radius);
+        padding: 8px 12px;
+        cursor: pointer;
+    }
+    .rank-eyes:hover { border-color: var(--blue); }
     .compare-container {
+        position: relative;
         grid-area: main;
         display: grid;
         grid-template-columns: minmax(0, 1fr) 1px minmax(0, 1fr);

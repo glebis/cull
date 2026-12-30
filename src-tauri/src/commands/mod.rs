@@ -19,6 +19,7 @@ pub mod dictation;
 pub mod embeddings;
 pub mod exchange;
 pub mod export;
+pub mod eyes;
 pub mod files;
 pub mod generation;
 pub mod import;

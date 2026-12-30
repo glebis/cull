@@ -2435,3 +2435,6 @@ export const todayPlayback = (id: string) => invoke<string>('today_preview', { i
 export const todayDownload = (id: string, request: boolean) => invoke<'ready'|'waiting'>('today_download', { id, request });
 export const todayPrepare = (ids: string[]) => invoke<TodayDraft>('today_prepare', { ids });
 export const todayShare = (key: string) => invoke<void>('today_share', { key });
+export function inspectEyes(imageId: string, points: import('./eye-ranking').Point[] | null = null) {
+    return invoke<import('./eye-ranking').Inspection>('inspect_eyes', { imageId, points });
+}
