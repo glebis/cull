@@ -1026,7 +1026,7 @@
  header span{min-width:0;color:#c3c8cc}
  header button,header strong{flex:none;white-space:nowrap}
  header:not(.shipping) button:not(.primary){background:transparent;border-color:transparent}
- header:not(.shipping) button:is(:hover,.active):enabled{background:#303639}
+ header:not(.shipping) button:not(.primary):is(:hover,.active):enabled{background:#303639}
  header .compare{margin-inline:6px}
  header .edit-actions{display:flex;align-items:center;gap:6px;font-size:15px;font-weight:600;padding-inline:5px;margin-left:-5px}
  .edit-actions svg{width:12px;height:12px;fill:none;stroke:#b7bec3;stroke-width:1.6}
