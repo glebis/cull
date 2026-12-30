@@ -338,14 +338,15 @@
     {/if}
 </div>
 
-{#if contextMenu}
+<!-- Actions can finish after close. Each menu retains its own verified target. -->
+{#each contextMenu ? [contextMenu] : [] as menu (menu)}
     <ContextMenu
-        image={contextMenu.image}
-        x={contextMenu.x}
-        y={contextMenu.y}
-        onclose={() => contextMenu = null}
+        image={menu.image}
+        x={menu.x}
+        y={menu.y}
+        onclose={() => { if (contextMenu === menu) contextMenu = null; }}
     />
-{/if}
+{/each}
 
 {#if groupContextMenu}
     {#key groupContextMenu.group.id}
