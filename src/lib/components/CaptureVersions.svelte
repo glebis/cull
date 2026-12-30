@@ -11,7 +11,7 @@
     import { paintColor } from '$lib/capture-color';
     import { fromCos } from '$lib/capture-draft';
     import {
-        checkFraming, matchCaptureExposure, MATCH_SIZE, preferredReference, restoreCapture,
+        checkFraming, guardLight, matchCaptureExposure, MATCH_SIZE, preferredReference, restoreCapture, setCaptureWork,
         type CaptureDraft, type Reference
     } from '$lib/capture-match';
     import { fresh, grade } from '$lib/develop';
@@ -39,6 +39,7 @@
     let editingLocal=$state(false), renderError=$state('');
     let exposed: { ev:number; image:HTMLCanvasElement; work?:string } | undefined;
     let baseSkin: { key:string; data:Uint8ClampedArray } | undefined;
+    let baseLight: typeof baseSkin;
     let legacy=$state(false);
     let initial = $state<CaptureDraft>(fresh()), recipe = $state<CaptureDraft>(fresh()), baseline = $state('');
     let proposal = $state.raw<CaptureDraft>(), showBefore = $state(false), matchError = $state('');
@@ -92,12 +93,13 @@
         }
     }
 
-    function gradedCrop(canvas:HTMLCanvasElement,draft:CaptureDraft,plain=false) {
+    function gradedCrop(canvas:HTMLCanvasElement,draft:CaptureDraft,pass:'all'|'plain'|'heals'='all') {
         const {x,y,w,h}=frame(draft);
-        const ev=draft.adjust.basic[2], work=plain?undefined:draft.retouch;
+        const ev=draft.adjust.basic[2];
+        const work=pass==='plain'?undefined:pass==='heals' && draft.retouch?{...draft.retouch,strokes:[]}:draft.retouch;
         let input=original;
         if(source?.pixels) {
-            if(plain) input=paintedHighlights(source,ev);
+            if(pass!=='all') input=paintedHighlights(source,ev,work);
             else {
                 const key=JSON.stringify(work);
                 if(exposed?.ev!==ev || exposed.work!==key)
@@ -118,6 +120,15 @@
     function paintPreview(canvas:HTMLCanvasElement,draft:CaptureDraft,showMask:boolean) {
         const {x,y,w,h}=frame(draft);
         const pixels=gradedCrop(canvas,draft);
+        const work=draft.retouch;
+        if (draft.captureBrushGuard && work?.ev && work.strokes.length && draft.captureColor?.mix) {
+            const key=JSON.stringify([draft.crop,draft.adjust,draft.captureColor,work.heals]);
+            if (baseLight?.key!==key) {
+                const data=gradedCrop(document.createElement('canvas'),draft,'heals').data;
+                baseLight={key,data};
+            }
+            guardLight(pixels.data,baseLight.data,work.ev);
+        }
         let lighting:Uint8ClampedArray|undefined;
         // Freeze skin lighting at the global grade. A spot must never change
         // its sample, or any of the unpainted skin around it.
@@ -125,7 +136,7 @@
             !draft.captureRetouch.disabled && hasWork(draft.retouch)) {
             const key=JSON.stringify([draft.crop,draft.adjust,draft.captureColor]);
             if (baseSkin?.key!==key) {
-                const data=gradedCrop(document.createElement('canvas'),draft,true).data;
+                const data=gradedCrop(document.createElement('canvas'),draft,'plain').data;
                 baseSkin={key,data};
             }
             lighting=baseSkin.data;
@@ -149,8 +160,7 @@
 
     function withLocal(edits: LocalEdits) {
         const draft:CaptureDraft=$state.snapshot(recipe);
-        if(hasWork(edits.work)) draft.retouch=edits.work;
-        else delete draft.retouch;
+        setCaptureWork(draft,edits.work);
         if(draft.captureRetouch && !draft.captureRetouch.disabled) {
             if(edits.cuts.length) draft.captureRetouch.cuts=edits.cuts;
             else delete draft.captureRetouch.cuts;
@@ -313,7 +323,7 @@
         sources.clear();
         switching=editingLocal=false;
         renderError='';
-        source=exposed=baseSkin=undefined;
+        source=exposed=baseSkin=baseLight=undefined;
         if(original) original.width=result.width=1;
         if(start) start.width=proof.width=closeup.width=1;
     }
@@ -340,7 +350,7 @@
             throw Error('Active frame changed. Reopen this photo.');
         sources.set(protect, image);
         source = image;
-        exposed = baseSkin = undefined;
+        exposed = baseSkin = baseLight = undefined;
         width = image.activeWidth;
         height = image.activeHeight;
         original.width = image.image.width;

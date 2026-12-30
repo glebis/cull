@@ -1,7 +1,7 @@
 import {describe,expect,it} from 'vitest';
 import {checkWork,checkSpot,coverage,emptyWork,paintWork,projection,unit,type Pin,type Spot,type Stroke} from './retouch';
 import {fresh, restore} from './develop';
-import {restoreCapture} from './capture-match';
+import {guardLight,restoreCapture,setCaptureWork,type CaptureDraft} from './capture-match';
 import {checkedMasks,paintRetouch} from './capture-retouch';
 const view=projection(256,256);
 const pin=(x:number,y:number):Pin=>view.unproject(x+.5,y+.5);
@@ -9,6 +9,34 @@ const spot:Spot={from:pin(70,80),to:pin(160,84),radius:500,mix:100};
 const cut:Stroke={add:false,radius:180,points:[pin(7,79),pin(244,79)]};
 
 describe('local retouch',()=>{
+    it('prevents color matching from reversing local exposure, without changing alpha',()=>{
+        const base=new Uint8ClampedArray([32,1,18,255,1,9,38,127]);
+        const p=new Uint8ClampedArray([36,0,20,255,0,12,42,255]);
+        const pos=p.slice(),neg=p.slice(),zero=p.slice();
+        guardLight(pos,base,0.2); guardLight(neg,base,-0.5); guardLight(zero,base,0);
+        expect([...pos]).toEqual([36,1,20,255,1,12,42,255]);
+        expect([...neg]).toEqual([32,0,18,255,0,9,38,255]);
+        expect(zero).toEqual(p);
+        expect(()=>guardLight(p,base.slice(4),1)).toThrow();
+    });
+    it('keeps existing work unchanged until exposure or its strokes change',()=>{
+        const painted={...emptyWork(),strokes:[{...cut,add:true}]};
+        const d:CaptureDraft={...fresh(),retouch:painted};
+        const legacy=JSON.stringify(d);
+        setCaptureWork(d,structuredClone(painted));
+        expect(JSON.stringify(d)).toBe(legacy);
+        setCaptureWork(d,{...painted,heals:[spot]});
+        expect(d.captureBrushGuard).toBeUndefined();
+        setCaptureWork(d,{...painted,ev:.2});
+        expect(restoreCapture(JSON.stringify(d)).captureBrushGuard).toBe(true);
+        setCaptureWork(d,emptyWork());
+        expect(d.captureBrushGuard).toBeUndefined();
+        expect(d.retouch).toBeUndefined();
+        for(const invalid of [true,'true',null,1])
+            expect(()=>restoreCapture(JSON.stringify({...d,captureBrushGuard:invalid}))).toThrow(/exposure/);
+        setCaptureWork(d,painted);
+        expect(d.captureBrushGuard).toBe(true);
+    });
     it('sweeps continuous strokes across tiles, restores only the painted portion',()=>{
         const a=coverage(256,256,view,[cut],true);
         expect(a.slice(79*256+7,79*256+245).every(v=>v===0)).toBe(true);

@@ -17,6 +17,8 @@ This adjustment uses the RAF, with no pixels copied from a reference. A fully cl
 
 Choose **Brush**. **Local exposure** gives you a new empty mask with a single exposure setting between −2 and +2 EV. Paint with **Add**. Use **Subtract** to erase part of the mask. Hold ⌥ to temporarily reverse the current action. Click once for a dab or drag for a continuous stroke. **Show mask** displays a red overlay. Turn it off to inspect the result. **Clear paint** clears this mask without removing repairs.
 
+In a Session draft with a matched color grade, new or edited exposure strokes guard against channel reversals. Brightening a dark iris can otherwise drive a channel to black. The check compares the same repaired pixel before and after the stroke, ahead of the optional Teeth and Skin layers. Existing saved strokes keep their previous rendering until you edit that mask or its exposure.
+
 With an imported layer, choose **Teeth** or **Skin** in the Mask menu. **Subtract** removes part of the effect. **Restore** brings the original sampled mask back under the brush. It cannot extend the sampled region. **Reset mask** restores the whole sampled mask. If a source carries both supported effects, they share the manual exclusions. Disabling the layer retains its settings.
 
 ## Repair a spot

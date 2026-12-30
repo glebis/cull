@@ -1,4 +1,4 @@
-import { checkStrokes, type Stroke } from './retouch';
+import { checkStrokes, hasWork, type Retouch, type Stroke } from './retouch';
 import { afterExposure, exposeSamples } from './capture-highlights';
 import { checkColor, fitColor, held, type CaptureColor } from './capture-color';
 import { flat, vignette, type Point } from './adjustments';
@@ -8,12 +8,16 @@ export type CaptureDraft = Recipe & {
     captureBase?: 'srgb16-v1' | 'srgb16-highlight-v2';
     captureReferenceId?: string;
     captureColor?: CaptureColor;
+    captureBrushGuard?: boolean;
     captureRetouch?: { source: string; amounts: number[]; protectLips?: boolean; enamelDetail?: number; disabled?: boolean; cuts?: Stroke[] };
 };
 
 export function restoreCapture(text:string) {
     const draft:CaptureDraft = restore(text);
     if (draft.captureBase!==undefined && draft.captureBase!=='srgb16-v1' && draft.captureBase!=='srgb16-highlight-v2') throw Error('Unsupported render version.');
+    if ((draft.captureBrushGuard!==undefined && typeof draft.captureBrushGuard!=='boolean') ||
+        (draft.captureBrushGuard && !draft.retouch?.strokes.length))
+        throw Error('Invalid local exposure guard.');
     checkColor(draft.captureColor);
     if (draft.captureColor && !draft.captureReferenceId) throw Error('Color match has no reference.');
     if (draft.captureRetouch) {
@@ -28,6 +32,29 @@ export function restoreCapture(text:string) {
     }
     return draft;
 }
+// Preserve existing Session drafts byte-for-byte until the local light
+// itself is edited. Healing and mask exclusions must not upgrade it.
+export function setCaptureWork(draft: CaptureDraft, work: Retouch) {
+    if (!work.strokes.length) delete draft.captureBrushGuard;
+    else if (draft.retouch?.ev !== work.ev ||
+        JSON.stringify(draft.retouch.strokes) !== JSON.stringify(work.strokes)) {
+        draft.captureBrushGuard = true;
+    }
+    if (hasWork(work)) draft.retouch = work;
+    else delete draft.retouch;
+}
+
+// A color match may darken one channel when an iris is lifted. Compare
+// with the same crop and same repairs, before the exposure strokes, as
+// in capture_pixels.rs. The fourth channel is canvas alpha.
+export function guardLight(p: Uint8ClampedArray, base: Uint8ClampedArray, ev: number) {
+    if (p.length !== base.length || p.length%4) throw Error('Local exposure preview changed size.');
+    if (!ev) return;
+    for (let i=0; i<p.length; i+=4) {
+        for(let j=i; j<i+3; j++) p[j] = ev>0 ? Math.max(p[j],base[j]) : Math.min(p[j],base[j]);
+    }
+}
+
 export type Reference = { id: string; label: string };
 export type Sample = Pick<ImageData, 'data' | 'width' | 'height'>;
 export const MATCH_SIZE = 240;

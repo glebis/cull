@@ -159,23 +159,46 @@ impl Mask {
                 }
                 let factor = 1. + alpha as f64 / 255. * delta;
                 let offset = ((y0 + i / TILE) * w + x0 + i % TILE) * ch;
-                for c in &mut src[offset..offset + 3] {
-                    let v = *c as f64 / 65535.;
-                    let linear = if v <= 0.04045 {
-                        v / 12.92
-                    } else {
-                        ((v + 0.055) / 1.055).powf(2.4)
-                    };
-                    let a = linear * factor;
-                    let code = if a <= 0.0031308 {
-                        12.92 * a
-                    } else {
-                        1.055 * a.powf(1. / 2.4) - 0.055
-                    };
-                    *c = (code.clamp(0., 1.) * 65535.).round() as u16;
-                }
+                apply_gain(&mut src[offset..offset + 3], factor);
             }
         }
+    }
+}
+
+fn apply_gain(rgb: &mut [u16], factor: f64) {
+    for c in rgb {
+        let v = *c as f64 / 65535.;
+        let linear = if v <= 0.04045 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        };
+        let a = linear * factor;
+        let code = if a <= 0.0031308 {
+            12.92 * a
+        } else {
+            1.055 * a.powf(1. / 2.4) - 0.055
+        };
+        *c = (code.clamp(0., 1.) * 65535.).round() as u16;
+    }
+}
+
+// Session color matching may reverse the direction of individual channels
+// near black. Sample the healed pixel with and without the local gain under
+// the same grade. Store the sparse mask, never a second full-size image.
+pub(super) struct LightBrush {
+    mask: Mask,
+    delta: f64,
+}
+impl LightBrush {
+    pub(super) fn sample(&self, x: usize, y: usize, src: &[u16]) -> Option<([u16; 3], bool)> {
+        let alpha = self.mask.at(x, y);
+        if alpha == 0 {
+            return None;
+        }
+        let mut p = [src[0], src[1], src[2]];
+        apply_gain(&mut p, 1. + alpha as f64 / 255. * self.delta);
+        Some((p, self.delta > 0.))
     }
 }
 
@@ -282,7 +305,11 @@ impl Retouch {
         }
         Ok(())
     }
-    pub(super) fn apply(&self, src: &mut [u16], w: usize, h: usize, ch: usize) -> Result<()> {
+    pub(super) fn has_strokes(&self) -> bool {
+        !self.strokes.is_empty()
+    }
+
+    pub(super) fn heal(&self, src: &mut [u16], w: usize, h: usize, ch: usize) -> Result<()> {
         self.validate_frame(w, h)?;
         ensure!(
             matches!(ch, 3 | 4) && src.len() == w * h * ch,
@@ -291,7 +318,17 @@ impl Retouch {
         for spot in &self.heals {
             spot.apply(src, w, h, ch);
         }
-        if !self.strokes.is_empty() && self.ev != 0. {
+        Ok(())
+    }
+    pub(super) fn brush(&self, w: usize, h: usize) -> Option<LightBrush> {
+        (self.has_strokes() && self.ev != 0.).then(|| LightBrush {
+            mask: Mask::make(w, h, &self.strokes, false),
+            delta: self.ev.exp2() - 1.,
+        })
+    }
+    pub(super) fn apply(&self, src: &mut [u16], w: usize, h: usize, ch: usize) -> Result<()> {
+        self.heal(src, w, h, ch)?;
+        if self.has_strokes() && self.ev != 0. {
             Mask::make(w, h, &self.strokes, false).apply_ev(src, w, ch, self.ev);
         }
         Ok(())

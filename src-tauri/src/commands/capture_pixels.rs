@@ -320,6 +320,8 @@ pub struct Recipe {
     capture_base: String,
     pub capture_reference_id: Option<String>,
     capture_color: Option<Color>,
+    #[serde(default)]
+    capture_brush_guard: bool,
     pub capture_retouch: Option<LocalRecipe>,
     pub(super) retouch: Option<super::retouch::Retouch>,
 }
@@ -386,6 +388,13 @@ impl Recipe {
                 "Invalid color correction"
             );
         }
+        ensure!(
+            !r.capture_brush_guard
+                || r.retouch
+                    .as_ref()
+                    .is_some_and(|manual| manual.has_strokes()),
+            "No exposure strokes to protect"
+        );
         if let Some(ref manual) = r.retouch {
             manual.validate()?;
         }
@@ -565,6 +574,7 @@ fn render(
     // Reuse the active RGB buffer for the output. Keeping a second full
     // 102MP buffer live here costs an unnecessary 582 MiB for a single dab.
     let mut dst = Vec::<u16>::new();
+    let mut brush = None;
     if let Some(work) = &r.retouch {
         work.validate_frame(active.width, active.height)?;
         dst.try_reserve_exact(active.width * active.height * 3)?;
@@ -572,7 +582,12 @@ fn render(
             let from = (y * stride + active.left) * 3;
             dst.extend_from_slice(&src[from..from + active.width * 3]);
         }
-        work.apply(&mut dst, active.width, active.height, 3)?;
+        if r.capture_brush_guard && r.capture_color.as_ref().is_some_and(|c| c.mix > 0) {
+            work.heal(&mut dst, active.width, active.height, 3)?;
+            brush = work.brush(active.width, active.height);
+        } else {
+            work.apply(&mut dst, active.width, active.height, 3)?;
+        }
         if active != f {
             let left = f.left - active.left;
             let top = f.top - active.top;
@@ -641,10 +656,22 @@ fn render(
             }
             let yy = 4096. * (2. * y as f32 / dy - 1.).powi(2);
             for (x, p) in line.chunks_exact_mut(3).enumerate() {
-                let rgb = grade(p, x, yy);
+                let mut rgb = grade(p, x, yy);
+                let mut lit = false;
+                if let Some(light) = &brush {
+                    if let Some((exposed, lift)) =
+                        light.sample(x + f.left - active.left, y + f.top - active.top, p)
+                    {
+                        let after = grade(&exposed, x, yy);
+                        for (out, v) in rgb.iter_mut().zip(after) {
+                            *out = if lift { (*out).max(v) } else { (*out).min(v) };
+                        }
+                        lit = true;
+                    }
+                }
                 if let Some(cells) = &mut bias {
                     let before = &unpainted[x * 3..x * 3 + 3];
-                    if before != p {
+                    if lit || before != p {
                         cells.record(f, x, y, grade(before, x, yy), rgb);
                     }
                 }
@@ -824,6 +851,89 @@ mod tests {
             cropped,
             image::imageops::crop_imm(&full, 128, 64, 128, 128).to_image()
         );
+    }
+
+    #[test]
+    fn guarded_exposure_respects_heal_crop_mask_and_channel_direction() {
+        let f = Frame {
+            left: 7,
+            top: 8,
+            width: 256,
+            height: 256,
+        };
+        let stride = 270;
+        // Dark, saturated samples exercise a color fit whose cross terms
+        // can turn positive light into an apparent loss of one channel.
+        let src: Vec<_> = (0..stride * 268)
+            .flat_map(|i| {
+                [
+                    ((i * 9173) % 17500) as u16,
+                    ((i * 179) % 5700) as u16,
+                    ((i * 853) % 13200) as u16,
+                ]
+            })
+            .collect();
+        let run = |j: &serde_json::Value| {
+            render(
+                &src,
+                stride,
+                f,
+                &Recipe::read(&j.to_string()).unwrap(),
+                None,
+            )
+            .unwrap()
+            .into_rgb16()
+        };
+        let mut j = draft();
+        j["captureReferenceId"] = json!("a".repeat(64));
+        j["captureColor"] = json!({"version":1,"mix":100,
+           "red":[0.0,0.0,0.1,-0.5,-0.23,0.2],"blue":[0.0,0.0,-0.4,0.3,0.15,-0.3]});
+        j["captureBrushGuard"] = json!(true);
+        assert!(Recipe::read(&j.to_string()).is_err());
+        let pin = |x: usize, y: usize| [(x * 256 + 128), (y * 256 + 128)];
+        j["retouch"] = json!({"v":1,"ev":0.0,"strokes":[
+           {"add":true,"radius":975,"points":[pin(142,132),pin(206,133)]},
+           {"add":false,"radius":390,"points":[pin(188,135)]}],
+           "heals":[{"from":pin(40,48),"to":pin(152,134),"radius":408,"mix":100}]});
+        let base = run(&j);
+        for ev in [0.2, -0.3] {
+            j["retouch"]["ev"] = json!(ev);
+            j["captureBrushGuard"] = json!(false);
+            let old = run(&j);
+            j["captureBrushGuard"] = json!(true);
+            let guarded = run(&j);
+            let mut protected = 0;
+            for ((&before, &after), &value) in
+                base.as_raw().iter().zip(old.as_raw()).zip(guarded.as_raw())
+            {
+                assert_eq!(
+                    value,
+                    if ev > 0. {
+                        before.max(after)
+                    } else {
+                        before.min(after)
+                    }
+                );
+                protected += usize::from(value != after);
+            }
+            assert!(
+                protected > 0,
+                "synthetic case must catch actual channel reversals"
+            );
+            assert_eq!(base.get_pixel(188, 135), guarded.get_pixel(188, 135));
+            j["crop"] = json!([50, 25, 0, 25]);
+            assert_eq!(
+                run(&j),
+                image::imageops::crop_imm(&guarded, 128, 64, 128, 128).to_image()
+            );
+            j["crop"] = json!([0, 0, 0, 0]);
+        }
+        j["captureColor"]["mix"] = json!(0);
+        let no_mix = run(&j);
+        j.as_object_mut().unwrap().remove("captureBrushGuard");
+        assert_eq!(run(&j), no_mix);
+        j["captureBrushGuard"] = json!("true");
+        assert!(Recipe::read(&j.to_string()).is_err());
     }
     #[test]
     fn exact_ramp_and_crop() {
