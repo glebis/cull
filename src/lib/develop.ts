@@ -3,7 +3,7 @@ import {defaultsAdjust,validate,transfer,sample,light,type Adjust} from './adjus
 import {isFujiLut} from './fuji-luts';
 import {looks,type Look} from './fuji-look';
 export type Cube = {size:number, values:Float32Array};
-export type Recipe = {libRawHighlights?:boolean,retouch?:Retouch,adjust:Adjust,asShot?:boolean,fujiLut?:string,look:Look,film:'off'|'mono'|'colour',mask:number[]|null,turns:number,angle:number,curves:number[][], crop:number[], cropAspect?:number, amount:number, lut:string, label:string};
+export type Recipe = {libRawHighlights?:boolean,retouch?:Retouch,adjust:Adjust,asShot?:boolean,fujiLut?:string,look:Look,film:'off'|'mono'|'colour',mask:number[]|null,turns:number,angle:number,curves:number[][], crop:number[], cropAspect?:number, cropOriginal?:boolean, amount:number, lut:string, label:string};
 export const identity = () => [0,64,128,192,255];
 // Original Cull tone maps at the same encoded sRGB knots used in master.m.
 // Store the actual points so a future preset change can't alter an old edit.
@@ -62,6 +62,7 @@ export function restore(text:string|null):Recipe {
     r.turns??=0;r.angle??=0;
     if(!Number.isInteger(r.turns)||r.turns<0||r.turns>3||!Number.isFinite(r.angle)||Math.abs(r.angle)>45) throw Error('Invalid orientation');
     const valid=(a:number[],n:number,max:number)=>Array.isArray(a)&&a.length===n&&a.every(x=>Number.isInteger(x)&&x>=0&&x<=max);
+    if(r.cropOriginal!==undefined && (r.cropOriginal!==true||r.cropAspect!==undefined)) throw Error('Invalid Original crop lock');
     if(r.cropAspect!==undefined && (!Number.isFinite(r.cropAspect)||r.cropAspect<=0)) throw Error('Invalid crop aspect');
     if(!Array.isArray(r.crop)||r.crop.length!==4||r.crop.some(v=>!Number.isFinite(v)||v<0||v>95)||r.crop[0]+r.crop[2]>95.0000001||r.crop[1]+r.crop[3]>95.0000001||
        !Array.isArray(r.curves)||r.curves.length!==4||!r.curves.every(a=>valid(a,5,255))||

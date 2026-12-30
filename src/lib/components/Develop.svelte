@@ -9,7 +9,7 @@
     import {levels} from '$lib/levels';
     import {defaults,savedPatterns,resolveNames,type Naming} from '$lib/output-name';
     import CropFrame from './CropFrame.svelte';
-    import {centered} from '$lib/crop-frame';
+    import {centered,cropPixels,cropRatios,lockedFrame} from '$lib/crop-frame';
     import {cameraFilm,filmGroups,filters,filterFamily,shotId,type Look} from '$lib/fuji-look';
     import { EditHistory } from '$lib/develop-history';
     import { sizes, aspect, place } from '$lib/export-sizes';
@@ -171,7 +171,9 @@
         if(!frame||!ready||picking)return;
         sampling=false;
         tool='trim';line=null;before=false;message='';
-        draft=[...recipe.crop];aspectLock=recipe.cropAspect??0;draftAngle=recipe.angle;leveling=draw;
+        draft=lockedFrame(sourceAspect,1,recipe);
+        aspectLock=recipe.cropOriginal?-1:recipe.cropAspect??0;
+        draftAngle=recipe.angle;leveling=draw;
         boxes=new EditHistory(geometry(),same);
         canvas.focus({preventScroll:true});
         updateButtons();
@@ -186,12 +188,14 @@
         const a=value===-1?w/h:value;
         if(a&&Math.min(a*h/w,w/(a*h))<.05){message='Aspect too narrow for this frame';return}
         aspectLock=value;message='';
-        changeCrop(value?centered(w,h,a):[...draft],true);
+        changeCrop(value?centered(w,h,a,draft):[...draft],true);
     }
     function finishCrop(apply:boolean){
         tool=null;line=null;leveling=false;message='';
         if(apply){
             recipe.crop=[...draft];recipe.angle=draftAngle;
+            if(aspectLock===-1)recipe.cropOriginal=true;
+            else delete recipe.cropOriginal;
             if(aspectLock>0)recipe.cropAspect=aspectLock;
             else delete recipe.cropAspect;
             save();
@@ -289,10 +293,8 @@
     function paintLocal(out:HTMLCanvasElement,edits:LocalEdits){
         if(!base) throw Error('Wait for the source.');
         const c=oriented(workSource(base,edits.work),recipe.angle);
-        const [l,t,right,bottom]=recipe.crop;
-        const x=Math.round(c.width*l/100), y=Math.round(c.height*t/100);
-        out.width=Math.max(1,c.width-x-Math.round(c.width*right/100));
-        out.height=Math.max(1,c.height-y-Math.round(c.height*bottom/100));
+        const {x,y,w,h}=cropPixels(c.width,c.height,recipe);
+        out.width=w;out.height=h;
         const pixels=c.getContext('2d')!.getImageData(x,y,out.width,out.height);
         grade(pixels.data,highlights?afterExposure(recipe):recipe,lut,allowLook);
         vignette(pixels.data,out.width,out.height,recipe.adjust);
@@ -327,8 +329,9 @@
     function pointer(e:PointerEvent){
         if(sampling&&tool!=='trim'&&!delivery&&!picking&&frame&&ready&&!busy&&e.type==='pointerdown'&&e.button===0){
             const rect=canvas.getBoundingClientRect();
-            const x=Math.round(frame.width*recipe.crop[0]/100)+Math.floor((e.clientX-rect.left)*canvas.width/rect.width);
-            const y=Math.round(frame.height*recipe.crop[1]/100)+Math.floor((e.clientY-rect.top)*canvas.height/rect.height);
+            const origin=cropPixels(frame.width,frame.height,recipe);
+            const x=origin.x+Math.floor((e.clientX-rect.left)*canvas.width/rect.width);
+            const y=origin.y+Math.floor((e.clientY-rect.top)*canvas.height/rect.height);
             const px=frame.getContext('2d')!.getImageData(Math.max(0,Math.min(frame.width-5,x-2)),Math.max(0,Math.min(frame.height-5,y-2)),5,5).data;
             const sum=[0,0,0];
             for(let i=0;i<100;i+=4)for(let k=0;k<3;k++)sum[k]+=px[i+k]/25;
@@ -525,9 +528,7 @@
     $effect(()=>{
         const c=frame,r=recipe,original=before,look=lut;
         if(!c)return;
-        const [l,t,right,bottom]=picking||tool==='trim'?[0,0,0,0]:r.crop;
-        const x=Math.round(c.width*l/100), y=Math.round(c.height*t/100);
-        const w=Math.max(1,c.width-x-Math.round(c.width*right/100)),h=Math.max(1,c.height-y-Math.round(c.height*bottom/100));
+        const {x,y,w,h}=picking||tool==='trim'?{x:0,y:0,w:c.width,h:c.height}:cropPixels(c.width,c.height,r);
         // Keep framing and CSS dimensions fixed during a gesture. A full-size
         // preview always replaces the draft on release, blur or cancellation.
         const quick=scrubbing&&!delivery&&!tool&&!original&&!picking&&Math.max(w,h)>800;
@@ -649,9 +650,12 @@
                     <select aria-label="Crop aspect" onchange={e=>{aspectCrop(+e.currentTarget.value);setGuide(false)}}
                         value={aspectLock}>
                         <option value={0}>Freeform</option><option value={-1}>Original</option>
-                        {#each [[1,1],[4,5],[3,4],[4,3],[3,2],[2,3],[16,9],[9,16]] as a}
+                        {#each cropRatios as a}
                             <option value={a[0]/a[1]}>{a[0]}:{a[1]}</option>
                         {/each}
+                        {#if aspectLock>0 && !cropRatios.some(([w,h])=>w/h===aspectLock)}
+                            <option value={aspectLock}>{+aspectLock.toFixed(4)}:1</option>
+                        {/if}
                     </select>
                 </label>
                     <button onclick={()=>{aspectLock=0;changeCrop([0,0,0,0],true)}}>Reset frame</button>

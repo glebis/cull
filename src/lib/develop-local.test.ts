@@ -18,6 +18,13 @@ const lens={route:'compat',highlights:true,lens:false,format:'tif',quality:95,ta
     fill:false,position:[50,50] as [number,number],upscale:false,print:false} as const;
 
 describe('local photography patches',()=>{
+    it('keeps Original while rotating and clears the lock when replacing a crop',()=>{
+        const source={...fresh(),cropOriginal:true};
+        expect(editRecipe(source,{turns:3},asset).cropOriginal).toBe(true);
+        expect(editRecipe(source,{crop:[20,10,20,10]},asset).cropOriginal).toBeUndefined();
+        expect(()=>editRecipe(source,{crop:[0,0,0,0],crop_aspect:999},asset)).toThrow();
+    });
+
     it('keeps the original immutable and rotates its crop when only turns change',()=>{
         const source=openRecipe(null,asset);
         const edited=editRecipe(source,{crop:[3,5,10,14],crop_aspect:1.5,angle:-2.2},asset);

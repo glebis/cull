@@ -3,6 +3,8 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import { invoke } from '@tauri-apps/api/core';
 import Develop from './Develop.svelte';
+import { fresh } from '../develop';
+import { recipeKey } from '../develop-master';
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
 vi.mock('$lib/api', () => ({ getRafSensorPreview: vi.fn() }));
@@ -14,7 +16,7 @@ afterEach(() => {
     localStorage.clear();
 });
 
-it('keeps the Loupe handoff out of PNG export even when both previews have identical sizes', async () => {
+async function readyDevelop() {
     // WKWebView can reject toDataURL on a canvas that ever drew the Loupe asset.
     const initial = new Image();
     Object.defineProperties(initial, {
@@ -34,6 +36,7 @@ it('keeps the Loupe handoff out of PNG export even when both previews have ident
     vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(function(this: HTMLCanvasElement) {
         return {
             drawImage: (img: CanvasImageSource) => { if (img === initial) loupe.add(this); },
+            rotate: vi.fn(), translate: vi.fn(),
             createImageData: pixels,
             getImageData: (_x: number, _y: number, w: number, h: number) => pixels(w, h),
             putImageData: () => rendered.add(this)
@@ -65,8 +68,48 @@ it('keeps the Loupe handoff out of PNG export even when both previews have ident
     expect(publish.hasAttribute('disabled')).toBe(true);
     resolve(raw);
     await waitFor(() => expect(publish.hasAttribute('disabled')).toBe(false));
+    return {publish,loupe};
+}
+
+it('keeps the Loupe handoff out of PNG export even when both previews have identical sizes', async () => {
+    const {publish,loupe}=await readyDevelop();
     await fireEvent.click(publish);
     await fireEvent.click(screen.getByRole('button', {name:'Export PNG copy'}));
     expect(invoke).toHaveBeenCalledWith('develop_export', expect.objectContaining({png:'UkFX'}));
     expect([...loupe][0].hidden).toBe(true);
+});
+
+it('retains Original after Apply and offers the inverse of a rotated 4:5 crop', async () => {
+    await readyDevelop();
+    const click=(name:string)=>fireEvent.click(screen.getByRole('button',{name}));
+    const lock=()=>screen.getByLabelText('Crop aspect') as HTMLSelectElement;
+    await click('Crop & straighten');
+    await fireEvent.change(lock(),{target:{value:'-1'}});
+    await click('Apply crop');
+    await click('Crop & straighten');
+    expect(lock().value).toBe('-1');
+    await fireEvent.change(lock(),{target:{value:'0.8'}});
+    await click('Apply crop');
+    await click('Rotate right');
+    await click('Crop & straighten');
+    expect(lock().selectedOptions[0].textContent).toBe('5:4');
+    await click('Reset frame');
+    expect(lock().value).toBe('0');
+    await click('Undo');
+    expect(lock().value).toBe('1.25');
+});
+
+it('shows the bounds of a custom MCP aspect in the preview and the crop tool', async () => {
+    const recipe={...fresh(),libRawHighlights:true,cropAspect:1.2};
+    localStorage.setItem(recipeKey('test','test'), JSON.stringify(recipe));
+    await readyDevelop();
+    const preview=screen.getByLabelText('Edited preview') as HTMLCanvasElement;
+    expect([preview.width,preview.height]).toEqual([29,24]);
+    await fireEvent.click(screen.getByRole('button',{name:'Crop & straighten'}));
+    const lock=screen.getByLabelText('Crop aspect') as HTMLSelectElement;
+    expect(lock.selectedOptions[0].textContent).toBe('1.2:1');
+    expect([preview.width,preview.height]).toEqual([32,24]);
+    await fireEvent.click(screen.getByRole('button',{name:'Cancel'}));
+    expect([preview.width,preview.height]).toEqual([29,24]);
+    expect(JSON.parse(localStorage.getItem(recipeKey('test','test'))!)).toEqual(recipe);
 });

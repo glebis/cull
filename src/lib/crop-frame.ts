@@ -1,10 +1,45 @@
 // Coordinates are percentages of the *whole oriented frame*, never the last crop.
 const clamp=(v:number,lo:number,hi:number)=>Math.min(hi,Math.max(lo,v));
 const clean=(values:number[])=>values.map(v=>+clamp(v,0,95).toFixed(5));
-export function centered(width:number,height:number,aspect:number){
+type Trim = {crop:number[]; cropAspect?:number};
+export const cropRatios = [[1,1],[4,5],[3,4],[4,3],[3,2],[2,3],[16,9],[9,16],[5,4]] as const;
+
+// Preserve the subject and area when changing proportions. Starting from
+// the entire photo still gives the largest possible inscribed rectangle.
+export function centered(width:number,height:number,aspect:number,crop=[0,0,0,0]){
     const ratio=aspect*height/width;
-    const x=50*(1-Math.min(1,ratio)),y=50*(1-Math.min(1,1/ratio));
-    return clean([x,y,x,y]);
+    const [l,t,r,b]=crop;
+    const area=(100-l-r)*(100-t-b);
+    const w=clamp(Math.sqrt(area*ratio),Math.max(5,5*ratio),Math.min(100,100*ratio));
+    const h=w/ratio;
+    const x=clamp((100+l-r-w)/2,0,100-w),y=clamp((100+t-b-h)/2,0,100-h);
+    return clean([x,y,100-x-w,100-y-h]);
+}
+
+// A saved crop can come from another decoder or the local editing API.
+// Match master.rs even when its trim is wider/taller than the aspect lock.
+export function cropPixels(width:number,height:number,{crop,cropAspect}:Trim){
+    const [l,t,r,b]=crop;
+    let x=Math.round(width*l/100),y=Math.round(height*t/100);
+    let w=Math.max(1,width-x-Math.round(width*r/100));
+    let h=Math.max(1,height-y-Math.round(height*b/100));
+    if(cropAspect){
+        const cw=Math.min(w,Math.max(1,Math.round(h*cropAspect)));
+        const ch=Math.min(h,Math.max(1,Math.round(w/cropAspect)));
+        x+=Math.round((w-cw)/2);y+=Math.round((h-ch)/2);
+        w=cw;h=ch;
+    }
+    return {x,y,w,h};
+}
+
+export function lockedFrame(width:number,height:number,{crop,cropAspect}:Trim) {
+    if(!cropAspect)return [...crop];
+    const [l,t,r,b]=crop;
+    const w=100-l-r,h=100-t-b,ratio=cropAspect*height/width;
+    const fitW=Math.min(w,h*ratio),fitH=Math.min(h,w/ratio);
+    if(fitW<5||fitH<5)return [...crop];
+    const dx=(w-fitW)/2,dy=(h-fitH)/2;
+    return clean([l+dx,t+dy,r+dx,b+dy]);
 }
 export function resizeCrop(start:number[],grip:string,dx:number,dy:number,ratio=0){
     const [l,t,r,b]=start,w=100-l-r,h=100-t-b;
