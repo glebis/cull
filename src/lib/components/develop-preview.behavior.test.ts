@@ -114,6 +114,65 @@ it('shows the bounds of a custom MCP aspect in the preview and the crop tool', a
     expect(JSON.parse(localStorage.getItem(recipeKey('test','test'))!)).toEqual(recipe);
 });
 
+
+// A real window can change between pointer-down and release (tiling, display
+// change). Do not mix origins from the old photo with the new pixel scale.
+async function cropGesture() {
+    await readyDevelop();
+    const canvas=screen.getByLabelText('Edited preview');
+    canvas.setPointerCapture=vi.fn();
+    await fireEvent.click(screen.getByRole('button',{name:'Crop & straighten'}));
+    const frame=screen.getByRole('button',{name:'Crop frame'});
+    frame.setPointerCapture=vi.fn();
+    frame.parentElement!.getBoundingClientRect=frame.getBoundingClientRect=canvas.getBoundingClientRect=()=>new DOMRect(172,112,856,642);
+    const point=(type:string,x:number,y:number,el=frame,ctrlKey=false)=>fireEvent(el,Object.assign(
+        new MouseEvent(type,{bubbles:true,clientX:x,clientY:y,ctrlKey,buttons:type==='pointerup'?0:1}),
+        {pointerId:11,isPrimary:true}
+    ));
+    const undo=()=>screen.getByRole('button',{name:'Undo'}) as HTMLButtonElement;
+    return {canvas,frame,point,undo};
+}
+
+it('fits the overlay to the visible photo before a ResizeObserver callback or an immediate drag', async()=>{
+    const {frame,point,undo}=await cropGesture();
+    expect(frame.parentElement!.parentElement!.style.getPropertyValue('--photo-width')).toBe('32px');
+    expect(Number(frame.parentElement!.parentElement!.style.getPropertyValue('--photo-ratio'))).toBeCloseTo(4/3);
+    await point('pointerdown',386,272.5);
+    await point('pointerup',814,593.5);
+    expect(undo().disabled).toBe(false);
+    await fireEvent.click(screen.getByRole('button',{name:'Apply crop'}));
+    expect(grade().crop).toEqual([25,25,25,25]);
+});
+
+it('cancels an interrupted frame on resize and accepts the next complete gesture',async()=>{
+    const {frame,point,undo}=await cropGesture();
+    await point('pointerdown',379,289);
+    await point('pointermove',439,369);
+    await fireEvent(window,new Event('resize'));
+    await point('pointerup',482,422);
+    expect(undo().disabled).toBe(true);
+    await point('pointerdown',379,289,frame,true);
+    await point('pointerup',482,422,frame,true);
+    expect(undo().disabled).toBe(true);
+    await point('pointerdown',379,289);
+    await point('pointerup',482,422);
+    expect(undo().disabled).toBe(false);
+});
+
+it('does not straighten from stale screen coordinates after the window resizes',async()=>{
+    const {point,canvas,undo}=await cropGesture();
+    await fireEvent.click(screen.getByRole('button',{name:'Straighten'}));
+    await point('pointerdown',423,294,canvas);
+    await point('pointermove',530,280,canvas);
+    await fireEvent(window,new Event('resize'));
+    await point('pointerup',562,277,canvas);
+    expect(undo().disabled).toBe(true);
+    await point('pointerdown',423,294,canvas);
+    await point('pointerup',562,277,canvas);
+    expect(undo().disabled).toBe(false);
+    expect((screen.getByLabelText('Angle') as HTMLInputElement).value).toBe('6.97');
+});
+
 const grade = () => JSON.parse(localStorage.getItem(recipeKey('test', 'test'))!);
 const neutralCube = 'LUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n';
 const press = (name:string) => fireEvent.click(screen.getByRole('button',{name}));

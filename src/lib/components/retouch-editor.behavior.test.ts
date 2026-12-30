@@ -50,6 +50,31 @@ function openEditor(imported?:string) {
 const button=(name:string)=>screen.getByRole('button',{name}) as HTMLButtonElement;
 const light=(n:number)=>fireEvent.input(screen.getByRole('slider',{name:/Light/}),{target:{value:String(n)}});
 
+it.each(['Brush','Teeth','Heal'])('drops the interrupted %s gesture when the window resizes',async mode=>{
+    vi.spyOn(HTMLElement.prototype,'clientWidth','get').mockReturnValue(400);
+    vi.spyOn(HTMLElement.prototype,'clientHeight','get').mockReturnValue(300);
+    const {stamp}=openEditor(mode==='Teeth'?'Teeth':undefined);
+    if(mode==='Heal')await fireEvent.click(button('Heal'));
+    const stage=screen.getByRole('application');
+    const point=(type:string,x:number)=>fireEvent(stage,Object.assign(
+        new MouseEvent(type,{bubbles:true,clientX:x,clientY:150,buttons:type==='pointerup'?0:1}),
+        {pointerId:1,isPrimary:true}
+    ));
+    await point('pointerdown',190);
+    await point('pointermove',214);
+    await fireEvent(window,new Event('resize'));
+    await point('pointerup',245);
+    expect(button('Undo retouch').disabled).toBe(true);
+    expect(button('Apply').disabled).toBe(true);
+
+    if(mode==='Heal'){
+        await point('pointerdown',190);
+        await point('pointerup',245);
+    }else await stamp();
+    expect(button('Undo retouch').disabled).toBe(false);
+    expect(button('Apply').disabled).toBe(false);
+});
+
 it('treats an unpainted EV as a tool setting and only applies the intended edit',async()=>{
     const {stamp,commit}=openEditor();
     await fireEvent.click(screen.getByRole('checkbox',{name:'Show mask'}));

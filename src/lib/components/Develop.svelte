@@ -654,7 +654,7 @@
                 <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M16 8H8a5 5 0 0 0 0 10h3M12 3l5 5-5 5"/></svg>
             </button>
 {/snippet}
-<svelte:window onkeydown={keys} onpointerdowncapture={startGesture} onpointerup={finishGesture} onpointercancel={finishGesture} onblur={()=>{line=null;finishGesture()}}/>
+<svelte:window onkeydown={keys} onresize={()=>line=null} onpointerdowncapture={startGesture} onpointerup={finishGesture} onpointercancel={finishGesture} onblur={()=>{line=null;finishGesture()}}/>
 <dialog bind:this={modal} data-develop aria-label="Develop" oncancel={e=>{e.preventDefault();if(editingLocal)return;if(tool==='trim')finishCrop(false);else if(!exporting)close();}}>
     <header role="toolbar" tabindex="-1" aria-label="Develop tools" data-tauri-drag-region class:shipping={delivery} onmouseup={releaseHeader} oncontextmenu={headerMenu}>
         {#if delivery}
@@ -736,11 +736,13 @@
                 {/if}
             </div>
             {/if}
-            <div class="stage" aria-busy={busy}>
+            <div class="stage" aria-busy={busy}
+                style:--photo-width={tool==='trim'&&frame?frame.width+'px':null}
+                style:--photo-ratio={tool==='trim'&&frame?frame.width/frame.height:null}>
                 <canvas bind:this={loupe} style:grid-area="1/1" hidden={!showingLoupe} aria-hidden="true"></canvas>
                 <canvas bind:clientWidth={viewW} bind:clientHeight={viewH} style:grid-area="1/1" bind:this={canvas} tabindex="-1" class:aim={leveling||picking||sampling} onpointerdown={pointer} onpointermove={pointer} onpointerup={pointer} onpointercancel={pointer} onlostpointercapture={pointer} hidden={showingLoupe||!hasImage||(delivery&&!!target&&!invalid)} aria-label="Edited preview"></canvas>
                 {#if tool==='trim'}
-                    <CropFrame {leveling} width={viewW} height={viewH} crop={draft} {ratio} change={changeCrop} commit={()=>finishCrop(true)}/>
+                    <CropFrame {leveling} {viewW} {viewH} crop={draft} {ratio} change={changeCrop} commit={()=>finishCrop(true)}/>
                 {/if}
                 {#if delivery&&target&&!invalid}
                     <canvas class="delivery" bind:this={preview} aria-label="Output framing"></canvas>
@@ -973,7 +975,7 @@
  header{height:56px;padding:0 18px;border-bottom:1px solid #373839}header span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}small{margin-left:auto;color:#bbc1c7}strong{font-size:16px;margin-right:15px}
  main{display:grid;grid-template-columns:minmax(0,1fr) 306px;height:calc(100% - 57px)}
  section{display:flex;flex-direction:column;background:#0d0e0f;min-height:0}
- .stage{flex:1;min-height:0;display:grid;place-items:center;grid-template:100%/100%;padding:16px}
+ .stage{flex:1;min-height:0;display:grid;place-items:center;grid-template:100%/100%;padding:16px;container-type:size}
  .guide{position:fixed;inset:0;width:100vw;height:100vh;z-index:2;pointer-events:none}
  .aim{cursor:crosshair;touch-action:none;outline:1px solid #ebc383}
  .aspect{grid-template-columns:55px 1fr}
@@ -993,7 +995,7 @@
  footer{font-size:12px;text-align:center;padding:0 8px}
  @media(max-width:850px){header small,header span{display:none}header strong{margin-right:auto}}
  canvas{max-width:100%;max-height:100%;object-fit:contain}
- footer{justify-content:center;height:36px;color:#b7bec3}
+ footer{justify-content:center;height:36px;flex-shrink:0;color:#b7bec3}
  aside{padding:0 18px 18px;overflow:auto}
  .renderer-warning{margin:12px 0 3px}
  button,input,select{color:inherit;font:inherit;accent-color:#bad7dc;box-sizing:border-box}
@@ -1035,9 +1037,10 @@
  .render-notice{grid-area:1/1;z-index:1;align-self:center;margin:0;display:flex;align-items:center;gap:10px;background:#141719eb;color:#f6f7f8;border:1px solid #ffffff30;border-radius:9px;padding:7px 12px;font-size:13px;box-shadow:0 2px 8px #0004}
  .stage[aria-busy=true] canvas{pointer-events:none}
  main{height:calc(100% - 56px)}
- .cropping .photo-tools{padding:10px 16px 0;gap:8px}
- .cropping .stage{padding:16px 20px 8px}
- .cropping footer{height:38px;flex-shrink:0}
+ /* Keep the top tools, stage and footer on their current baselines when
+    entering crop. Only the available horizontal space should change. */
+ .cropping .photo-tools{padding-inline:16px;gap:8px}
+ .cropping .stage{padding-inline:20px}
  .cropping .photo-tools select,.cropping .degrees input{height:28px}
  @media(max-width:980px){header{gap:5px;padding-inline:80px 12px}header small{font-size:0}}
  @media(max-width:740px){header strong{display:none}header:not(.shipping) .round:first-of-type{margin-left:auto}header .edit-actions{margin-right:auto}}

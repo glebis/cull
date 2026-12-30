@@ -309,11 +309,14 @@
         window.addEventListener('keyup',keyup,true);
         window.addEventListener('develop-history',native);
         window.addEventListener('blur',blur);
+        // A stroke or Heal donor cannot span two different photo projections.
+        window.addEventListener('resize',abort);
         return ()=>{
             window.removeEventListener('keydown',key,true);
             window.removeEventListener('keyup',keyup,true);
             window.removeEventListener('develop-history',native);
             window.removeEventListener('blur',blur);
+            window.removeEventListener('resize',abort);
             cancelAnimationFrame(frame);
             cancelAnimationFrame(scheduled);
             dialog.close();
