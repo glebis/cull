@@ -5,6 +5,7 @@ import {
     activeFolder,
     activeReferencedFolder,
     activeSmartCollection,
+    focusedImageOverride,
     focusedIndex,
     gridScrollTop,
     imageLoadState,
@@ -17,6 +18,7 @@ import {
     showRejected,
     similarityViewActive,
     totalCount,
+    viewMode,
 } from './stores';
 import {
     evaluateSmartCollection,
@@ -211,6 +213,20 @@ export function clearImageScope() {
 
 export async function refreshImageCount() {
     totalCount.set(await getImageCount(get(showRejected)));
+}
+
+/** A local tool can finish a Session import before the user opens the tray.
+ * Populate an empty default grid. Reloading a populated grid by index could
+ * replace the photo in Loupe or Develop with a different image. */
+export async function refreshAfterSessionImport() {
+    invalidateImageCache();
+    if (selectionModeOwnsView()) return;
+    if (get(viewMode) === 'grid' && !get(images).length && !get(focusedImageOverride)
+        && !get(similarityViewActive) && currentLibraryScope().type === 'all') {
+        await loadImagesForCurrentScope({ resetFocus: false, force: true, throwOnError: true });
+    } else {
+        await refreshImageCount();
+    }
 }
 
 export async function loadAllImages(options: ImageLoadOptions = {}) {
