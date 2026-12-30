@@ -28,6 +28,48 @@
         return () => URL.revokeObjectURL(url);
     });
 
+    import { workflowOwner,versionToken } from '$lib/workflow-mcp';
+    import { tick } from 'svelte';
+    const revisionFor=versionToken();
+    const inspect=()=>{
+        const track=player?.querySelector('track')?.track;
+        return {revision:revisionFor(JSON.stringify([src,trackUrl,track?.mode])),loaded:!!file,
+            mode:track?.mode??'none',cues:track?.cues?.length??0,problem};
+    };
+    workflowOwner(({captions:p})=>p && src && player?.isConnected ? async ()=>{
+        if(p.action==='state')return inspect();
+        if(!p.confirm || p.revision!==inspect().revision)throw Error('Player changed or unconfirmed');
+        if(p.action==='load'){
+            const data=p.vtt;
+            if(!data||!/^WEBVTT(?:[ \t][^\r\n]*)?\r?\n/.test(data))throw Error('Expected inline WebVTT');
+            // Parse before replacing the current local track. An invalid file must
+            // not erase working subtitles.
+            const candidate=new File([data],'captions.vtt',{type:'text/vtt'});
+            const probe=document.createElement('video'),track=document.createElement('track');
+            const url=URL.createObjectURL(candidate);
+            try{
+                await new Promise<void>((resolve,reject)=>{
+                    const timer=setTimeout(()=>reject(Error('WebVTT timed out')),3000);
+                    track.onload=()=>{clearTimeout(timer);if(track.track.cues?.length)resolve();else reject(Error('No valid cues'))};
+                    track.onerror=()=>{clearTimeout(timer);reject(Error('Invalid WebVTT'))};
+                    track.src=url;probe.append(track);track.track.mode='hidden';
+                });
+            } finally {track.remove();URL.revokeObjectURL(url)}
+            if(!player?.isConnected||p.revision!==inspect().revision)throw Error('Player changed');
+            problem='';file=candidate;
+        }else if(p.action==='remove'){file=undefined;problem=''}
+        else{
+            const track=player?.querySelector('track')?.track;
+            if(!track)throw Error('Load captions first');
+            track.mode=p.action==='show'?'showing':'disabled';
+        }
+        await tick();
+        if(p.action==='load'){
+            for(let retry=0;retry<60 && file && !inspect().cues;retry++)await new Promise(r=>setTimeout(r,25));
+            if(!player?.isConnected||!inspect().cues||inspect().mode!=='showing')throw Error('Check player and captions');
+        }
+        return inspect();
+    } : undefined);
     function choose() {
         const next = picker?.files?.[0];
         if (picker) picker.value = '';

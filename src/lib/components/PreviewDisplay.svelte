@@ -3,6 +3,7 @@
     import { convertFileSrc } from '@tauri-apps/api/core';
     import { validateCapture, type CaptureRequest } from '../preview-sync';
     import { emit, listen } from '@tauri-apps/api/event';
+    import { listenForPresentation } from '$lib/presentation-mcp';
     import { save as saveDialog } from '@tauri-apps/plugin-dialog';
     import { onMount, tick } from 'svelte';
     import { toPng } from 'html-to-image';
@@ -651,6 +652,10 @@
 
         let disposed = false;
         const seen = new Set<string>();
+        const presentationUnlisten = listenForPresentation(async () => {
+            if (disposed) throw new Error("Display closed");
+            await applyPreviewState(await getPreviewState(), true);
+        });
         const stateUnlisten = listen<PreviewState>('preview:state-changed', (event) => {
             if (!disposed) void applyPreviewState(event.payload);
         });
@@ -677,6 +682,7 @@
             disposed = true;
             requestSeq++;
             replacePdfFrame(null);
+            presentationUnlisten.then(fn => fn());
             stateUnlisten.then((fn) => fn());
             captureUnlisten.then((fn) => fn());
             observer.disconnect();

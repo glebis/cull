@@ -90,6 +90,7 @@
     import { effectiveAgentVisualLevel } from '$lib/agent-visual-context';
     import { agentFailureCopy } from '$lib/agent-error-copy';
     import { listen } from '@tauri-apps/api/event';
+    import { listenForPresentation } from '$lib/presentation-mcp';
     import { onMount } from 'svelte';
     import { requestTrashImages, resolveTrashRequestIds, TRASH_IMAGES_REQUESTED_EVENT, type TrashImagesRequestDetail } from '$lib/trash-actions';
 
@@ -1048,6 +1049,7 @@
         }
         initMenu().catch(e => console.error('Failed to init menu:', e));
 
+        const presentationUnlisten = listenForPresentation();
         const presetUnlisten = listen<string>('preview-display:preset', ({payload}) => {
             if (payload === 'image_only' || payload === 'metadata_review' || payload === 'client_review') {
                 void handlePreviewDisplayPreset(payload);
@@ -1152,6 +1154,7 @@
         return () => {
             unsub();
             unsubMissing();
+            presentationUnlisten.then(fn => fn());
             presetUnlisten.then(fn => fn());
             dragUnlisten.then(fn => fn());
             selectionEventsUnlisten.then(fn => fn());

@@ -19,7 +19,18 @@ use crate::services::tokens;
 use crate::AppState;
 
 fn local_workflow(name: &str) -> bool {
-    matches!(name, "preview_photo_selection" | "apply_photo_selection")
+    matches!(
+        name,
+        "preview_photo_selection"
+            | "apply_photo_selection"
+            | "capture_one_session"
+            | "capture_one_versions"
+            | "export_capture_one_draft"
+            | "develop_photo"
+            | "video_captions"
+            | "compare_panes"
+            | "search_library_filenames"
+    )
 }
 
 fn can_expose_private_metadata(auth: &AuthContext) -> bool {
@@ -337,7 +348,9 @@ pub struct CullMcp {
 
 impl CullMcp {
     pub fn new(app_handle: tauri::AppHandle) -> Self {
-        Self::with_auth(app_handle, AuthContext::Local)
+        let mut local = Self::with_auth(app_handle, AuthContext::Local);
+        local.tool_router += presentation::router() + workflow::router() + shortlist::router();
+        local
     }
 
     pub fn with_auth(app_handle: tauri::AppHandle, auth: AuthContext) -> Self {
@@ -350,7 +363,6 @@ impl CullMcp {
 
     fn compose_tool_router() -> ToolRouter<Self> {
         ToolRouter::<Self>::new()
-            + shortlist::router()
             + catalog::router()
             + clipboard::router()
             + collections::router()
@@ -1082,10 +1094,12 @@ mod curation;
 mod export;
 mod library;
 mod ml;
+mod presentation;
 mod sessions;
 mod shortlist;
 mod system;
 mod vision;
+mod workflow;
 
 impl ServerHandler for CullMcp {
     fn get_info(&self) -> ServerInfo {

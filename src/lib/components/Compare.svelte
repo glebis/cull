@@ -13,6 +13,14 @@
     let pair = $derived(comparePairIndices($images, $selectedIds, $focusedIndex)
         .map(index => $images[index] ?? null));
 
+    import { selectPair, workflowOwner } from '$lib/workflow-mcp';
+    workflowOwner(({compare})=>compare ? ()=>{
+        const left=leftImage?.image.id??'', right=rightImage?.image.id??'';
+        const side=selectPair(compare,left,right,$compareActiveSide);
+        if(compare.active!=null)compareActiveSide.set(side);
+        return {left,right,active:side===0?left:right};
+    } : undefined);
+
     let leftImage = $derived(pair[0]);
     let rightImage = $derived(pair[1]);
 

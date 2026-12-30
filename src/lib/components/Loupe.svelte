@@ -25,6 +25,12 @@
         return ()=>clearTimeout(timer);
     });
     let handoff=$state.raw<{id:string,element:HTMLImageElement}|null>(null);
+    import { workflowOwner } from '$lib/workflow-mcp';
+    workflowOwner(({develop:p})=>p?.action==='open' && p.image_id===image?.image.id ? ()=>{
+        if(cropMode || !(isRaf || /^jpe?g$/i.test(format)))throw Error('Develop is unavailable');
+        if(!developing)openDevelop();
+        return {image_id:p.image_id,opening:true};
+    } : undefined);
     function openDevelop(){
         if(!image)return;
         handoff=!shouldBlur&&imgEl?.complete&&imgEl.naturalWidth&&imgEl.currentSrc===imgEl.src
@@ -352,6 +358,7 @@
         window.addEventListener('enter-crop-mode', enterCropMode);
         window.addEventListener('loupe-pdf-page-prev', handlePdfPagePrev);
         window.addEventListener('loupe-pdf-page-next', handlePdfPageNext);
+        window.addEventListener('loupe-pdf-request', handlePdfRequest);
 
         return () => {
             loupePdfPage.set(null);
@@ -361,6 +368,7 @@
             window.removeEventListener('enter-crop-mode', enterCropMode);
             window.removeEventListener('loupe-pdf-page-prev', handlePdfPagePrev);
             window.removeEventListener('loupe-pdf-page-next', handlePdfPageNext);
+            window.removeEventListener('loupe-pdf-request', handlePdfRequest);
         };
     });
 
@@ -592,6 +600,19 @@
         sourceLoadFailed = false;
         loupePanX.set(0);
         loupePanY.set(0);
+    }
+
+    function handlePdfRequest(event: Event) {
+        const change = (event as CustomEvent<import('$lib/presentation-mcp').PageChange>).detail;
+        const id = image?.image.id;
+        if (!id || !pdfPage || mediaAsset?.primary_image_id !== id || (change.image_id && change.image_id !== id)) return;
+        if (change.action === 'select') {
+            if (!change.page || change.page > pdfPageCount) return;
+            setPdfPage(change.page - 1 - pdfPageIndex);
+        } else if (change.action === 'next' || change.action === 'previous') {
+            setPdfPage(change.action === 'next' ? 1 : -1);
+        }
+        change.result = {image_id: id, page: pdfPageIndex + 1, page_count: pdfPageCount};
     }
 
     function handlePdfPagePrev() {

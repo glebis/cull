@@ -419,7 +419,7 @@
             .then(data=>{cameraName=cameraFilm(new Uint8Array(data));})
             .catch(()=>{cameraName='';});
         try{
-            const stored=localStorage.getItem(key);
+            const stored=localStorage.getItem(key);knownStorage=stored;
             recipe=restore(stored);
             // Old recipes keep their approved LibRaw rendering. The new
             // default only affects newly opened RAWs in this editor.
@@ -446,7 +446,7 @@
     }
     function persist(){
         if(!canSave)return;
-        try{localStorage.setItem(key,JSON.stringify(recipe));saved='Saved locally';}
+        try{localStorage.setItem(key,JSON.stringify(recipe));knownStorage=storageSnapshot();saved='Saved locally';}
         catch{saved='Local storage full · edits unsaved';}
     }
     function reset(){sampling=false;const reload=recipe.film!=='off';picking=false;tool=null;line=null;canSave=true;const protect=recipe.libRawHighlights;recipe=fresh();if(protect!==undefined)recipe.libRawHighlights=protect;before=false;message='';save();if(reload)void load('apple',false);}
@@ -568,17 +568,71 @@
             delete recipe.asShot;recipe.lut=text;recipe.label=file.name;importing=false;message='';save();
         }catch(e){message=String(e);}
     }
+    import { workflowOwner, versionToken, type DevelopRequest } from '$lib/workflow-mcp';
+    import { tick } from 'svelte';
+    const version=versionToken();
+    const storageSnapshot=()=>localStorage.getItem(key);
+    let knownStorage:string|null=null;
+    function inspectEdit(){
+        const serialized=JSON.stringify(recipe);
+        return {image_id:id,recipe:serialized,renderer:effective,lens,warning,
+            ready:ready&&!busy&&!exporting&&!editingLocal&&!tool&&!scrubbing&&!picking&&!before&&!localError&&canSave,
+            revision:version(JSON.stringify([id,serialized,effective,lens,knownStorage]))};
+    }
+    workflowOwner(({develop:p})=>p && p.action!=='open' && p.image_id===id ? ()=>handleEdit(p) : undefined);
+    async function handleEdit(p:DevelopRequest){
+        const current=inspectEdit();
+        if(p.action==='state')return current;
+        if(!p.confirm||!current.ready||p.revision!==current.revision||storageSnapshot()!==knownStorage)
+            throw Error('Develop is busy, changed, or unconfirmed. Read state again');
+        if(p.action==='apply'){
+            if(!p.recipe||p.name!=null||p.format!=null)throw Error('Supply only a complete recipe and optional RAW renderer');
+            const next=restore(p.recipe);
+            if(next.film==='colour'&&!next.mask)throw Error('Sample the film mask before applying');
+            if(!raf && (p.renderer!=null||next.film!=='off'||next.libRawHighlights||next.fujiLut||next.look!=='off'))
+                throw Error('RAW source required');
+            if(p.renderer!=null && p.renderer!=='apple' && p.renderer!=='compat')throw Error('Unknown renderer');
+            if(next.film!=='off' && p.renderer==='compat')throw Error('Film needs the linear Apple renderer');
+            const renderer:Route=next.film!=='off'?'apple':p.renderer??route;
+            if(renderer==='camera')throw Error('Select a RAW renderer first');
+            const reload=renderer!==route||next.film!==recipe.film||!same(next.mask,recipe.mask)
+                || (renderer==='compat' && !!next.libRawHighlights!==!!recipe.libRawHighlights);
+            // Store before publishing. Failed writes leave the active editor intact.
+            const serialized=JSON.stringify(next);
+            localStorage.setItem(key,serialized);
+            knownStorage=serialized;
+            recipe=next;sampling=false;message='';saved='Saved locally';
+            edits.record($state.snapshot(recipe),undefined);updateButtons();
+            if(reload)await load(renderer,false);
+            await tick();
+            return {...inspectEdit(),applied:true};
+        }
+        if(p.action!=='export'||p.recipe!=null||p.renderer!=null||!p.name||!/^[-_a-zA-Z0-9][-_a-zA-Z0-9 ]{0,99}$/.test(p.name)
+            || (p.format!=='jpg'&&p.format!=='tif')||effective==='camera'||(p.format==='tif'&&effective==='jpeg'))
+            throw Error('Use jpg or RAW-source tif with a new simple basename');
+        exporting=true;
+        try{
+            const job={...masterJob(),format:p.format,quality:94,target:null,fill:false,position:[50,50],upscale:false,print:false};
+            const path=await invoke<string>('develop_master',{imageId:id,name:p.name,folder:null,destination:'Downloads',job});
+            if(!path)throw Error('Export unavailable');
+            message='Saved '+path;
+            return {image_id:id,path,format:p.format,revision:current.revision};
+        } finally {exporting=false}
+    }
+    function masterJob(){
+                const {film,mask,turns,angle,crop,curves,amount,retouch}=restore(JSON.stringify(recipe));
+                const layers=highlights?afterExposure(recipe):recipe;
+                return {crop_aspect:recipe.cropAspect,retouch,highlightEv:highlights?recipe.adjust.basic[2]:undefined,
+                    vignette:recipe.adjust.vignette??0,circular:!!recipe.adjust.circular,transfer:Array.from(transfer(layers.adjust,curves)),look:looks[allowLook?recipe.look:'off'],route:effective,lens,film,mask,turns,angle,crop,curves,amount,
+                    size:lut?.size??0,values:lut?Array.from(lut.values):[],format,quality,target,fill,
+                    position:[posX,posY],upscale,print:paper};
+    }
     async function write(){
         if(scrubbing||!ready||before||busy||exporting||picking||output.error||invalid||localError)return;
         exporting=true;message='';
         try{
             if(format!=='png'){
-                const {film,mask,turns,angle,crop,curves,amount,retouch}=restore(JSON.stringify(recipe));
-                const layers=highlights?afterExposure(recipe):recipe;
-                const job={crop_aspect:recipe.cropAspect,retouch,highlightEv:highlights?recipe.adjust.basic[2]:undefined,
-                    vignette:recipe.adjust.vignette??0,circular:!!recipe.adjust.circular,transfer:Array.from(transfer(layers.adjust,curves)),look:looks[allowLook?recipe.look:'off'],route:effective,lens,film,mask,turns,angle,crop,curves,amount,
-                    size:lut?.size??0,values:lut?Array.from(lut.values):[],format,quality,target,fill,
-                    position:[posX,posY],upscale,print:paper};
+                const job=masterJob();
                 const result=await invoke<string>('develop_master',{imageId:id,name:output.file,folder:output.folder,destination,job});
                 if(!result)throw Error('Export unavailable');
                 message='Saved '+result;return;
