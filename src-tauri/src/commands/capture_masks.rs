@@ -2,7 +2,7 @@
 //! Only spatial anchors are sampled. No Capture One retouch algorithm is used.
 //! Unsupported masks leave the source and the rendered reference alone.
 use super::{
-    capture_pixels::{Frame, Layer, Recipe},
+    capture_pixels::{FieldBias, Frame, Layer, Recipe, FIELD_EDGE},
     capture_versions::Versions,
 };
 use anyhow::{bail, ensure, Context, Result};
@@ -14,7 +14,7 @@ use std::path::Path;
 
 const W: usize = 11648;
 const H: usize = 8736;
-const TILE: usize = 64;
+const TILE: usize = FIELD_EDGE;
 const NX: usize = W.div_ceil(TILE);
 const NY: usize = H.div_ceil(TILE);
 const LIMIT: u64 = 24 * 1024 * 1024;
@@ -248,6 +248,7 @@ pub(super) struct Adjustment {
     masks: Masks,
     amounts: [f32; 4],
     protect_lips: bool,
+    cuts: Vec<super::retouch::Stroke>,
 }
 
 pub(super) fn prepare(v: &Versions, r: &Recipe, frame: Frame) -> Result<Option<Adjustment>> {
@@ -277,24 +278,30 @@ pub(super) fn prepare(v: &Versions, r: &Recipe, frame: Frame) -> Result<Option<A
     }
     Ok(Some(Adjustment {
         masks: masks.clone(),
-        amounts: edit.amounts,
+        amounts: if edit.disabled { [0.; 4] } else { edit.amounts },
         protect_lips: edit.protect_lips,
+        cuts: edit.cuts.clone(),
     }))
 }
 // Low-frequency light correction in the crop, never a blur of the final image.
 // A small tone field keeps the original high-frequency detail and limits memory.
-fn skin_deltas(src: &[u16], w: usize, h: usize) -> (Vec<f32>, usize, usize) {
+fn skin_deltas(src: &[u16], w: usize, h: usize, bias: &[FieldBias]) -> (Vec<f32>, usize, usize) {
     let (nx, ny) = (w.div_ceil(TILE), h.div_ceil(TILE));
     let mut luma = vec![0.; nx * ny];
     for y in 0..ny {
         for x in 0..nx {
             let (x0, x1, y0, y1) = (x * w / nx, (x + 1) * w / nx, y * h / ny, (y + 1) * h / ny);
-            let mut s = [0u64; 3];
+            let mut s = [0i64; 3];
             for j in y0..y1 {
                 for p in src[(j * w + x0) * 3..(j * w + x1) * 3].chunks_exact(3) {
-                    s[0] += p[0] as u64;
-                    s[1] += p[1] as u64;
-                    s[2] += p[2] as u64;
+                    s[0] += p[0] as i64;
+                    s[1] += p[1] as i64;
+                    s[2] += p[2] as i64;
+                }
+            }
+            for cells in bias {
+                for (v, change) in s.iter_mut().zip(cells.at(y * nx + x)) {
+                    *v += change;
                 }
             }
             luma[y * nx + x] = (0.2126 * s[0] as f32 + 0.7152 * s[1] as f32 + 0.0722 * s[2] as f32)
@@ -350,13 +357,15 @@ fn enamel(p: &[u16]) -> (f32, f32) {
 }
 
 impl Layer for Adjustment {
-    fn paint(&self, crop: Frame, dst: &mut [u16]) {
+    fn paint(&self, crop: Frame, dst: &mut [u16], bias: &[FieldBias]) {
         let [desat, bright, skin, opacity] = self.amounts.map(|x| x * 0.01);
         if opacity == 0. {
             return;
         }
         let (w, h) = (crop.width, crop.height);
-        let field = (skin > 0. && self.masks.skin.is_some()).then(|| skin_deltas(dst, w, h));
+        let coverage =
+            (!self.cuts.is_empty()).then(|| super::retouch::Mask::make(W, H, &self.cuts, true));
+        let field = (skin > 0. && self.masks.skin.is_some()).then(|| skin_deltas(dst, w, h, bias));
         for (t, grid) in [(true, &self.masks.teeth), (false, &self.masks.skin)] {
             let Some(mask) = grid else { continue };
             let [l, top, dx, dy] = mask.rect;
@@ -372,6 +381,9 @@ impl Layer for Adjustment {
                 {
                     let x = x0 + i;
                     let mut a = opacity * mask.sample(x + crop.left, y + crop.top);
+                    if let Some(ref coverage) = coverage {
+                        a *= coverage.at(x + crop.left, y + crop.top) as f32 / 255.;
+                    }
                     if a == 0. {
                         continue;
                     }
@@ -429,11 +441,12 @@ mod tests {
             },
             amounts: [100., 0., 0., 100.],
             protect_lips: true,
+            cuts: vec![],
         };
         let base =
             [205, 115, 130, 184, 100, 147, 220, 220, 220, 205, 177, 150].map(|c: u16| c * 257);
         let mut out = base;
-        layer.paint(Frame::camera(4, 1, false), &mut out);
+        layer.paint(Frame::camera(4, 1, false), &mut out, &[]);
         assert_eq!(&out[..9], &base[..9]);
         assert_eq!(out[9], out[10]);
         assert_eq!(out[9], out[11]);
@@ -441,12 +454,12 @@ mod tests {
         assert_ne!(out[9] % 257, 0);
         layer.amounts[1] = 100.;
         let mut brighter = base;
-        layer.paint(Frame::camera(4, 1, false), &mut brighter);
+        layer.paint(Frame::camera(4, 1, false), &mut brighter, &[]);
         assert_eq!(&brighter[..6], &base[..6]);
         assert!(brighter[9] > out[9]);
         layer.protect_lips = false;
         let mut legacy = base;
-        layer.paint(Frame::camera(4, 1, false), &mut legacy);
+        layer.paint(Frame::camera(4, 1, false), &mut legacy, &[]);
         assert_ne!(&legacy[..6], &base[..6]);
     }
     #[test]
@@ -469,10 +482,11 @@ mod tests {
             },
             amounts: [100., 0., 0., 100.],
             protect_lips: false,
+            cuts: vec![],
         };
         let full = Frame::camera(128, 64, false);
         let mut all = [52000u16, 42000, 28000].repeat(128 * 64);
-        layer.paint(full, &mut all);
+        layer.paint(full, &mut all, &[]);
         assert_eq!(&all[..3], &[52000, 42000, 28000]);
         assert!(all[192] < 52000 && all[194] > 28000);
         let mut cropped = [52000u16, 42000, 28000].repeat(64 * 64);
@@ -484,19 +498,45 @@ mod tests {
                 height: 64,
             },
             &mut cropped,
+            &[],
         );
         assert_eq!(&cropped[..192], &all[192..384]);
         layer.amounts[3] = 0.;
         let old = cropped.clone();
-        layer.paint(Frame::camera(64, 64, false), &mut cropped);
+        layer.paint(Frame::camera(64, 64, false), &mut cropped, &[]);
         assert_eq!(cropped, old);
+    }
+    #[test]
+    fn skin_ignores_manual_spots_even_across_partial_cell_boundaries() {
+        let (w, h) = (257, 149);
+        let f = Frame::camera(w, h, false);
+        let unpainted = [30000u16, 29000, 27000].repeat(w * h);
+        let mut painted = unpainted.clone();
+        let mut shifts = [FieldBias::new(w, h), FieldBias::new(w, h)];
+        for y in 35..71 {
+            for x in 44..61 {
+                let k = (y * w + x) * 3;
+                let before = [30000, 29000, 27000];
+                let after = [10001, 23000, 25999];
+                painted[k..k + 3].copy_from_slice(&after);
+                shifts[y % 2].record(f, x, y, before, after);
+            }
+        }
+        assert_ne!(
+            skin_deltas(&unpainted, w, h, &[]),
+            skin_deltas(&painted, w, h, &[])
+        );
+        assert_eq!(
+            skin_deltas(&unpainted, w, h, &[]),
+            skin_deltas(&painted, w, h, &shifts)
+        );
     }
     #[test]
     fn evenness_keeps_flat_texture_and_detail() {
         let flat = [32123u16, 40000, 48000].repeat(256 * 192);
-        let (q, _, _) = skin_deltas(&flat, 256, 192);
+        let (q, _, _) = skin_deltas(&flat, 256, 192, &[]);
         assert!(q.into_iter().all(|v| v.abs() < 1e-5));
-        let offset = skin_deltas(&[13579; 3], 1, 1);
+        let offset = skin_deltas(&[13579; 3], 1, 1, &[]);
         assert_eq!(correction(&offset, 0., 0.), 0.);
     }
     fn size(mut x: usize) -> Vec<u8> {

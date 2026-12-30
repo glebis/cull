@@ -1,5 +1,6 @@
 // User-approved Cull adjustments. We sample imported, full-frame mask anchors in
 // sensor coordinates before mapping the crop to preview pixels. No face identity.
+import { coverage, projection } from './retouch';
 import type {CaptureDraft} from './capture-match';
 
 export type Grid = {rect:number[]; alpha:number[]};
@@ -91,15 +92,19 @@ function smooth(lo:number,hi:number,v:number) {
     return x*x*(3-2*x);
 }
 
-export function paintRetouch(p:Uint8ClampedArray,w:number,h:number,draft:CaptureDraft,m?:LocalMasks,overlay=false) {
+export function paintRetouch(p:Uint8ClampedArray,w:number,h:number,draft:CaptureDraft,m?:LocalMasks,overlay=false,lighting?:Uint8ClampedArray) {
     const edit=draft.captureRetouch;
-    if (!edit && !overlay) return;
+    if ((!edit || edit.disabled) && !overlay) return;
+    if (lighting && lighting.length!==p.length) throw Error('Mismatched skin reference.');
     if (!m || (edit && m.source!==edit.source)) throw Error('Retouch mask unavailable.');
     const [desat,bright,skin,opacity]=(edit?.amounts??m.amounts).map(x=>x/100);
     const [l,t,r,b]=draft.crop;
     const x0=Math.round(width*l/100), y0=Math.round(height*t/100);
     const dw=Math.round(width*(1-(l+r)/100)), dh=Math.round(height*(1-(b+t)/100));
-    const field=skin && m.skin && !overlay ? skinField(p,w,h,Math.min(w,Math.ceil(dw/step)),Math.min(h,Math.ceil(dh/step))) : null;
+    const cuts=edit?.cuts?.length
+        ? coverage(w,h,projection(width*w/dw,height*h/dh,(width/2-x0)*w/dw,(height/2-y0)*h/dh),edit.cuts,true)
+        : null;
+    const field=skin && m.skin && !overlay ? skinField(lighting??p,w,h,Math.min(w,Math.ceil(dw/step)),Math.min(h,Math.ceil(dh/step))) : null;
     for(const mask of [m.teeth,m.skin]){
         if(!mask)continue;
         const [left,top,rw,rh]=mask.rect;
@@ -108,6 +113,7 @@ export function paintRetouch(p:Uint8ClampedArray,w:number,h:number,draft:Capture
         for(let y=y1;y<y2;y++)for(let x=x1;x<x2;x++){
             const u=(x+.5)/w,v=(y+.5)/h;
             let a=at(mask,x0+Math.floor(u*dw),y0+Math.floor(v*dh));
+            if(cuts) a*=cuts[y*w+x]/255;
             if(!a)continue;
             const k=(y*w+x)*4;
             let response=.55;

@@ -61,9 +61,27 @@ impl Frame {
 pub struct Sensor {
     data: rsraw::ProcessedImage<{ rsraw::BIT_DEPTH_16 }>,
     pub frame: Frame,
+    protected: bool,
 }
 impl Sensor {
+    #[cfg(test)]
     pub fn read(path: &Path, expected: &str) -> Result<Self> {
+        Self::read_for(path, expected, false)
+    }
+    pub fn read_for(path: &Path, expected: &str, protected: bool) -> Result<Self> {
+        let bytes = Self::read_raf(path)?;
+        ensure!(
+            hex::encode(Sha256::digest(&bytes)) == expected,
+            "Original changed. Reimport to verify."
+        );
+        Self::decode(&bytes, protected, true)
+    }
+    // Develop resolves its own catalog original. Preserve its untrimmed
+    // LibRaw coordinates, even if a Session would use the camera active area.
+    pub(super) fn develop(path: &Path) -> Result<Self> {
+        Self::decode(&Self::read_raf(path)?, true, false)
+    }
+    fn read_raf(path: &Path) -> Result<Vec<u8>> {
         let file = std::fs::File::open(path)?;
         const LIMIT: u64 = 256 * 1024 * 1024;
         let n = file.metadata()?.len();
@@ -71,13 +89,14 @@ impl Sensor {
         let mut bytes = Vec::with_capacity(n as usize);
         file.take(LIMIT + 1).read_to_end(&mut bytes)?;
         ensure!(
-            bytes.len() as u64 == n
-                && bytes.starts_with(b"FUJIFILMCCD-RAW ")
-                && hex::encode(Sha256::digest(&bytes)) == expected,
-            "Original changed. Reimport to verify."
+            bytes.len() as u64 == n && bytes.starts_with(b"FUJIFILMCCD-RAW "),
+            "Invalid or changed RAF"
         );
+        Ok(bytes)
+    }
+    fn decode(bytes: &[u8], protected: bool, trim_active: bool) -> Result<Self> {
         let mut raw =
-            rsraw::RawImage::open(&bytes).map_err(|e| anyhow::anyhow!("Cannot open RAF: {e}"))?;
+            rsraw::RawImage::open(bytes).map_err(|e| anyhow::anyhow!("Cannot open RAF: {e}"))?;
         let is_gfx = raw
             .model()
             .trim()
@@ -95,6 +114,12 @@ impl Sensor {
         p.output_color = 1;
         p.gamm[0] = 1. / 2.4;
         p.gamm[1] = 12.92;
+        // The default LibRaw output normalizes the brightest percentile to
+        // white, losing texture before an exposure slider can reduce it.
+        // Keep v1 byte-for-byte available for previously approved drafts.
+        if protected {
+            p.no_auto_bright = 1;
+        }
         let data = raw
             .process::<{ rsraw::BIT_DEPTH_16 }>()
             .map_err(|e| anyhow::anyhow!("Cannot develop RAF: {e}"))?;
@@ -112,16 +137,23 @@ impl Sensor {
         );
         Ok(Self {
             data,
-            frame: Frame::camera(w, h, is_gfx),
+            frame: Frame::camera(w, h, trim_active && is_gfx),
+            protected,
         })
     }
     pub fn preview(&self) -> Result<Vec<u8>> {
+        self.preview_at(1600)
+    }
+    pub(super) fn develop_preview(&self) -> Result<Vec<u8>> {
+        self.preview_at(2048)
+    }
+    fn preview_at(&self, edge: usize) -> Result<Vec<u8>> {
         let f = self.frame;
-        let scale = (f.width.max(f.height) as f64 / 1600.).max(1.);
+        let scale = (f.width.max(f.height) as f64 / edge as f64).max(1.);
         let w = (f.width as f64 / scale).round().max(1.) as usize;
         let h = (f.height as f64 / scale).round().max(1.) as usize;
         // The small comparison uses the identical 16-bit base as the master.
-        let mut buf = vec![0u8; w * h * 3];
+        let mut buf = Vec::with_capacity(w * h * if self.protected { 6 } else { 3 });
         let stride = self.data.width() as usize;
         for y in 0..h {
             let y0 = f.top + y * f.height / h;
@@ -139,15 +171,30 @@ impl Sensor {
                         s[2] += pix[2] as u64;
                     }
                 }
-                let denom = ((y1 - y0) * (x1 - x0)) as u64 * 257;
-                for c in 0..3 {
-                    buf[3 * (y * w + x) + c] = ((s[c] + denom / 2) / denom) as u8;
+                let n = ((y1 - y0) * (x1 - x0)) as u64;
+                for value in s {
+                    if self.protected {
+                        buf.extend_from_slice(&(((value + n / 2) / n) as u16).to_le_bytes());
+                    } else {
+                        let denom = n * 257;
+                        buf.push(((value + denom / 2) / denom) as u8);
+                    }
                 }
             }
         }
         let mut out = Vec::new();
         out.extend_from_slice(&(f.width as u32).to_le_bytes());
         out.extend_from_slice(&(f.height as u32).to_le_bytes());
+        if self.protected {
+            // Same high precision source and normalization for all exposures.
+            // Only the display copy is eventually quantized to 8 bits in JS.
+            out.extend_from_slice(b"HLD2");
+            out.extend_from_slice(&(w as u32).to_le_bytes());
+            out.extend_from_slice(&(h as u32).to_le_bytes());
+            out.extend_from_slice(&reference_gain(&self.data, stride, f).to_le_bytes());
+            out.append(&mut buf);
+            return Ok(out);
+        }
         image::codecs::png::PngEncoder::new(&mut out).write_image(
             &buf,
             w as u32,
@@ -156,7 +203,46 @@ impl Sensor {
         )?;
         Ok(out)
     }
+    // Grade the standalone, untrimmed sensor in the same order used by its
+    // high-precision preview. Never let a painted stroke affect scene gain.
+    #[cfg(target_os = "macos")]
+    pub(super) fn develop_master(
+        self,
+        ev: f64,
+        local: Option<&super::retouch::Retouch>,
+    ) -> Result<(Vec<u16>, u32, u32)> {
+        let f = self.frame;
+        ensure!(
+            self.protected
+                && f.left == 0
+                && f.top == 0
+                && self.data.len() == f.width * f.height * 3
+                && self.data.width() as usize == f.width
+                && ev.is_finite()
+                && ev.abs() <= 4.,
+            "Unexpected LibRaw source or exposure"
+        );
+        let gain = reference_gain(&self.data, f.width, f) * ev.exp2();
+        let mut pixels = Vec::new();
+        pixels.try_reserve_exact(self.data.len())?;
+        pixels.extend_from_slice(&self.data);
+        drop(self);
+        if let Some(work) = local {
+            work.apply(&mut pixels, f.width, f.height, 3)?;
+        }
+        let lut: Vec<u16> = (0..=65535)
+            .map(|p| (shoulder(srgb(linear(p as f64 / 65535.) * gain)) * 65535.).round() as u16)
+            .collect();
+        for p in &mut pixels {
+            *p = lut[*p as usize];
+        }
+        Ok((pixels, f.width as u32, f.height as u32))
+    }
     pub fn finish(&self, recipe: &Recipe, local: Option<&LocalLayer>) -> Result<DynamicImage> {
+        ensure!(
+            recipe.protected() == self.protected,
+            "Reopen the RAF to change highlight processing"
+        );
         render(
             &self.data,
             self.data.width() as usize,
@@ -209,6 +295,10 @@ pub struct LocalRecipe {
     pub amounts: [f32; 4],
     #[serde(default, rename = "protectLips")]
     pub protect_lips: bool,
+    #[serde(default)]
+    pub disabled: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) cuts: Vec<super::retouch::Stroke>,
 }
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -228,15 +318,19 @@ pub struct Recipe {
     pub capture_reference_id: Option<String>,
     capture_color: Option<Color>,
     pub capture_retouch: Option<LocalRecipe>,
+    pub(super) retouch: Option<super::retouch::Retouch>,
 }
 impl Recipe {
+    pub fn protected(&self) -> bool {
+        self.capture_base == "srgb16-highlight-v2"
+    }
     pub fn read(value: &str) -> Result<Self> {
-        ensure!(value.len() <= 32768, "Recipe too large");
+        ensure!(value.len() <= 196608, "Recipe too large");
         let r: Self = serde_json::from_str(value)
             .context("Unsupported draft. Open and review it before export.")?;
         let a = &r.adjust;
         ensure!(
-            r.capture_base == "srgb16-v1"
+            (r.capture_base == "srgb16-v1" || r.protected())
                 && r.turns == 0
                 && r.angle == 0.
                 && r.look == "off"
@@ -289,7 +383,11 @@ impl Recipe {
                 "Invalid color correction"
             );
         }
+        if let Some(ref manual) = r.retouch {
+            manual.validate()?;
+        }
         if let Some(lt) = &r.capture_retouch {
+            super::retouch::check_strokes(&lt.cuts)?;
             ensure!(
                 lt.source.len() == 64
                     && lt.source.bytes().all(|b| b.is_ascii_hexdigit())
@@ -340,12 +438,53 @@ fn srgb(v: f64) -> f64 {
         1.055 * v.powf(1. / 2.4) - 0.055
     }
 }
-fn tone(a: &Adjust) -> Vec<f32> {
+// A single scene gain, independent of crop and retouch. Sample an odd stride
+// across the active frame and use the largest R/G/B 99th percentile as the
+// reference white. Never amplify more than four stops on a very dark frame.
+fn reference_gain(src: &[u16], stride: usize, f: Frame) -> f64 {
+    let mut bins = vec![[0u32; 3]; 4096];
+    let mut n = 0usize;
+    for y in (f.top..f.top + f.height).step_by(9) {
+        let row = (y * stride + f.left) * 3;
+        for x in (0..f.width).step_by(9) {
+            for c in 0..3 {
+                bins[src[row + x * 3 + c] as usize >> 4][c] += 1;
+            }
+            n += 1;
+        }
+    }
+    let mut top = [0; 3];
+    for (i, bin) in bins.iter().enumerate().rev() {
+        for c in 0..3 {
+            top[c] += bin[c] as usize;
+        }
+        if top.iter().any(|count| *count > n / 100) {
+            return 1. / linear(((i + 1) as f64) / 4096.).max(1. / 16.);
+        }
+    }
+    1.
+}
+
+fn shoulder(v: f64) -> f64 {
+    const KNEE: f64 = 0.82;
+    if v <= KNEE {
+        v
+    } else {
+        1. - (1. - KNEE) * ((KNEE - v) / (1. - KNEE)).exp()
+    }
+}
+
+fn tone(a: &Adjust, normalization: Option<f64>) -> Vec<f32> {
     let [lo, _, hi, black, white] = a.levels[0];
-    let gain = a.basic[2].exp2();
+    let gain = a.basic[2].exp2() * normalization.unwrap_or(1.);
     (0..=65535)
         .map(|v| {
             let e = srgb(linear(v as f64 / 65535.) * gain);
+            let e = if normalization.is_some() {
+                shoulder(e)
+            } else {
+                e
+            };
             let x = black + (white - black) * ((e * 255. - lo) / (hi - lo)).clamp(0., 1.);
             let val = a.points[0].as_ref().map(|p| interpolate(p, x)).unwrap_or(x);
             (val / 255.).clamp(0., 1.) as f32
@@ -353,9 +492,39 @@ fn tone(a: &Adjust) -> Vec<f32> {
         .collect()
 }
 
+// Only a manual stroke or Heal can change the input to the skin field.
+// Accumulate the exact 16-bit change per cell while grading, so skin uses
+// the original lighting. No second 102MP master or second full grade.
+pub(super) const FIELD_EDGE: usize = 64;
+pub(super) struct FieldBias {
+    delta: Vec<[i64; 3]>,
+    cols: usize,
+    rows: usize,
+}
+impl FieldBias {
+    pub(super) fn new(w: usize, h: usize) -> Self {
+        let (cols, rows) = (w.div_ceil(FIELD_EDGE), h.div_ceil(FIELD_EDGE));
+        Self {
+            delta: vec![[0; 3]; cols * rows],
+            cols,
+            rows,
+        }
+    }
+    pub(super) fn record(&mut self, f: Frame, x: usize, y: usize, old: [u16; 3], new: [u16; 3]) {
+        // Inverse of [floor(i*w/n), floor((i+1)*w/n)), incl. partial cells.
+        let i = ((x + 1) * self.cols - 1) / f.width;
+        let j = ((y + 1) * self.rows - 1) / f.height;
+        for (c, total) in self.delta[j * self.cols + i].iter_mut().enumerate() {
+            *total += i64::from(old[c]) - i64::from(new[c]);
+        }
+    }
+    pub(super) fn at(&self, index: usize) -> [i64; 3] {
+        self.delta[index]
+    }
+}
 // Apply only validated local data. An unavailable mask must fail the export.
-pub trait Layer: Sync {
-    fn paint(&self, crop: Frame, dst: &mut [u16]);
+pub(super) trait Layer: Sync {
+    fn paint(&self, crop: Frame, dst: &mut [u16], bias: &[FieldBias]);
 }
 type LocalLayer = dyn Layer;
 
@@ -377,10 +546,37 @@ fn render(
         r.capture_retouch.is_some() == local.is_some(),
         "Retouch unavailable. Reopen this frame."
     );
-    let t = tone(&r.adjust);
+    let t = tone(
+        &r.adjust,
+        r.protected().then(|| reference_gain(src, stride, active)),
+    );
+    // Sample Healing donors before cropping. A donor may be outside the
+    // output bounds, and a change of crop must not move any source pin.
+    // Reuse the active RGB buffer for the output. Keeping a second full
+    // 102MP buffer live here costs an unnecessary 582 MiB for a single dab.
     let mut dst = Vec::<u16>::new();
-    dst.try_reserve_exact(f.width * f.height * 3)?;
-    dst.resize(f.width * f.height * 3, 0);
+    if let Some(work) = &r.retouch {
+        work.validate_frame(active.width, active.height)?;
+        dst.try_reserve_exact(active.width * active.height * 3)?;
+        for y in active.top..active.top + active.height {
+            let from = (y * stride + active.left) * 3;
+            dst.extend_from_slice(&src[from..from + active.width * 3]);
+        }
+        work.apply(&mut dst, active.width, active.height, 3)?;
+        if active != f {
+            let left = f.left - active.left;
+            let top = f.top - active.top;
+            for y in 0..f.height {
+                let from = ((y + top) * active.width + left) * 3;
+                dst.copy_within(from..from + f.width * 3, y * f.width * 3);
+            }
+            dst.truncate(f.width * f.height * 3);
+        }
+    } else {
+        dst.try_reserve_exact(f.width * f.height * 3)?;
+        dst.resize(f.width * f.height * 3, 0);
+    }
+    let from_source = r.retouch.is_none();
     let dx = (f.width - 1).max(1) as f32;
     let dy = (f.height - 1).max(1) as f32;
     let vignette = r.adjust.vignette;
@@ -393,53 +589,71 @@ fn render(
     let xs: Vec<_> = (0..f.width)
         .map(|x| 4096. * (2. * x as f32 / dx - 1.).powi(2))
         .collect();
+    let grade = |p: &[u16], x: usize, yy: f32| -> [u16; 3] {
+        let mut rgb = [t[p[0] as usize], t[p[1] as usize], t[p[2] as usize]];
+        if vignette != 0. {
+            let pos = (xs[x] + yy).clamp(0., 8192.);
+            let j = (pos as usize).min(8191);
+            let k = pos - j as f32;
+            let a = gains[j];
+            let b = gains[j + 1];
+            let hi = a.0 + k * (b.0 - a.0);
+            let lo = a.1 + k * (b.1 - a.1);
+            for v in &mut rgb {
+                let h = (*v + 0.055) * hi - 0.055;
+                *v = if *v > 0.04045 && h > 0.04045 {
+                    h
+                } else if *v <= 0.04045 && *v * lo <= 0.04045 {
+                    *v * lo
+                } else {
+                    srgb(linear(*v as f64) * lo as f64) as f32
+                };
+                *v = v.clamp(0., 1.);
+            }
+        }
+        if let Some(c) = &r.capture_color {
+            rgb = c.apply(rgb).map(|v| v.clamp(0., 1.));
+        }
+        rgb.map(|v| (v.clamp(0., 1.) * 65535. + 0.5) as u16)
+    };
+    let freeze_skin = !from_source
+        && r.capture_retouch
+            .as_ref()
+            .is_some_and(|e| !e.disabled && e.amounts[2] > 0. && e.amounts[3] > 0.);
     let job = |start: usize, part: &mut [u16]| {
+        let mut bias = freeze_skin.then(|| FieldBias::new(f.width, f.height));
         for (row, line) in part.chunks_exact_mut(f.width * 3).enumerate() {
             let y = start + row;
             let source_offset = ((y + f.top) * stride + f.left) * 3;
-            let src = &src[source_offset..source_offset + line.len()];
+            let unpainted = &src[source_offset..source_offset + line.len()];
+            if from_source {
+                line.copy_from_slice(unpainted);
+            }
             let yy = 4096. * (2. * y as f32 / dy - 1.).powi(2);
-            for (x, (s, p)) in src
-                .chunks_exact(3)
-                .zip(line.chunks_exact_mut(3))
-                .enumerate()
-            {
-                let mut rgb = [t[s[0] as usize], t[s[1] as usize], t[s[2] as usize]];
-                if vignette != 0. {
-                    let pos = (xs[x] + yy).clamp(0., 8192.);
-                    let j = (pos as usize).min(8191);
-                    let k = pos - j as f32;
-                    let a = gains[j];
-                    let b = gains[j + 1];
-                    let hi = a.0 + k * (b.0 - a.0);
-                    let lo = a.1 + k * (b.1 - a.1);
-                    for v in &mut rgb {
-                        let h = (*v + 0.055) * hi - 0.055;
-                        *v = if *v > 0.04045 && h > 0.04045 {
-                            h
-                        } else if *v <= 0.04045 && *v * lo <= 0.04045 {
-                            *v * lo
-                        } else {
-                            srgb(linear(*v as f64) * lo as f64) as f32
-                        };
-                        *v = v.clamp(0., 1.);
+            for (x, p) in line.chunks_exact_mut(3).enumerate() {
+                let rgb = grade(p, x, yy);
+                if let Some(cells) = &mut bias {
+                    let before = &unpainted[x * 3..x * 3 + 3];
+                    if before != p {
+                        cells.record(f, x, y, grade(before, x, yy), rgb);
                     }
                 }
-                if let Some(c) = &r.capture_color {
-                    rgb = c.apply(rgb).map(|v| v.clamp(0., 1.));
-                }
-                for c in 0..3 {
-                    p[c] = (rgb[c].clamp(0., 1.) * 65535. + 0.5) as u16
-                }
+                p.copy_from_slice(&rgb);
             }
         }
+        bias
     };
     let rows = f.height.div_ceil(3);
-    std::thread::scope(|s| {
+    let bias = std::thread::scope(|s| {
+        let mut workers = Vec::new();
         for (index, part) in dst.chunks_mut(rows * f.width * 3).enumerate() {
             let job = &job;
-            s.spawn(move || job(index * rows, part));
+            workers.push(s.spawn(move || job(index * rows, part)));
         }
+        workers
+            .into_iter()
+            .filter_map(|worker| worker.join().expect("grade thread"))
+            .collect::<Vec<_>>()
     });
     if let Some(layer) = local {
         layer.paint(
@@ -449,6 +663,7 @@ fn render(
                 ..f
             },
             &mut dst,
+            &bias,
         );
     }
     let image = ImageBuffer::from_raw(f.width as u32, f.height as u32, dst)
@@ -501,6 +716,65 @@ mod tests {
         let curves = vec![[0, 64, 128, 192, 255]; 4];
         json!({"captureBase":"srgb16-v1","crop":[0,0,0,0],"curves":curves,"adjust":{"levels":levels,"points":[null,null,null,null,null],
             "basic":[5500,0,0,0,0,0,0,0,0,0]},"look":"off","film":"off","mask":null,"turns":0,"angle":0,"amount":100,"label":"","lut":""})
+    }
+    #[test]
+    fn preserves_scene_gain_and_texture_above_white() {
+        let f = Frame::camera(101, 100, false);
+        let mut src = [41000, 38000, 32500].repeat(f.width * f.height);
+        let gain = reference_gain(&src, f.width, f);
+        assert!((gain - 1. / linear(41000. / 65535.)).abs() < 0.01);
+        let mut j = draft();
+        j["captureBase"] = json!("srgb16-highlight-v2");
+        j["adjust"]["basic"][2] = json!(-0.39);
+        let r = Recipe::read(&j.to_string()).unwrap();
+        src[3..12].copy_from_slice(&[
+            47000, 47000, 47000, 51000, 51000, 51000, 57000, 57000, 57000,
+        ]);
+        let out = render(&src, f.width, f, &r, None).unwrap();
+        let data = out.as_rgb16().unwrap().as_raw();
+        assert!(data[3] < data[6] && data[6] < data[9] && data[9] < 65535);
+        assert_eq!(data[6], data[7]);
+        assert_eq!(data[6], data[8]);
+        assert_eq!(shoulder(0.7), 0.7);
+    }
+
+    #[test]
+    fn heal_samples_outside_the_crop_and_keeps_source_geometry() {
+        let f = Frame {
+            left: 7,
+            top: 8,
+            width: 256,
+            height: 256,
+        };
+        let stride = 270;
+        let mut src = [25000u16, 26000, 27000].repeat(stride * 272);
+        let at = |x: usize, y: usize| ((y + f.top) * stride + x + f.left) * 3;
+        let pin = |x: u32, y: u32| [x * 256 + 128, y * 256 + 128];
+        src[at(40, 48)] = 25500;
+        src[at(191, 133)] = 1100;
+        let mut j = draft();
+        j["retouch"] = json!({"v":1,"ev":0.35,"strokes":[],"heals":[
+            {"from":pin(40,48),"to":pin(191,133),"radius":408,"mix":100}]});
+        let run = |value: &serde_json::Value| {
+            render(
+                &src,
+                stride,
+                f,
+                &Recipe::read(&value.to_string()).unwrap(),
+                None,
+            )
+            .unwrap()
+            .into_rgb16()
+        };
+        let full = run(&j);
+        assert_eq!(full.get_pixel(191, 133).0, [25500, 26000, 27000]);
+        assert_eq!(src[at(191, 133)], 1100);
+        j["crop"] = json!([50, 25, 0, 25]);
+        let cropped = run(&j);
+        assert_eq!(
+            cropped,
+            image::imageops::crop_imm(&full, 128, 64, 128, 128).to_image()
+        );
     }
     #[test]
     fn exact_ramp_and_crop() {

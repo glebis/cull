@@ -1,8 +1,9 @@
+import {checkWork, type Retouch} from './retouch';
 import {defaultsAdjust,validate,transfer,sample,light,type Adjust} from './adjustments';
 import {isFujiLut} from './fuji-luts';
 import {looks,type Look} from './fuji-look';
 export type Cube = {size:number, values:Float32Array};
-export type Recipe = {adjust:Adjust,asShot?:boolean,fujiLut?:string,look:Look,film:'off'|'mono'|'colour',mask:number[]|null,turns:number,angle:number,curves:number[][], crop:number[], cropAspect?:number, amount:number, lut:string, label:string};
+export type Recipe = {libRawHighlights?:boolean,retouch?:Retouch,adjust:Adjust,asShot?:boolean,fujiLut?:string,look:Look,film:'off'|'mono'|'colour',mask:number[]|null,turns:number,angle:number,curves:number[][], crop:number[], cropAspect?:number, amount:number, lut:string, label:string};
 export const identity = () => [0,64,128,192,255];
 // Original Cull tone maps at the same encoded sRGB knots used in master.m.
 // Store the actual points so a future preset change can't alter an old edit.
@@ -49,9 +50,11 @@ export function parseCube(text:string):Cube {
 export function restore(text:string|null):Recipe {
     if(!text)return fresh();
     const r=JSON.parse(text) as Recipe;
+    if(r.libRawHighlights!==undefined && typeof r.libRawHighlights!=='boolean')throw Error('Invalid LibRaw highlight setting');
     if(r.asShot!==undefined&&typeof r.asShot!=='boolean')throw Error('Invalid As Shot flag');
     if(r.adjust===undefined)r.adjust=defaultsAdjust();
     validate(r.adjust);
+    if (r.retouch !== undefined) checkWork(r.retouch);
     r.look??='off';
     if(typeof r.look!=='string'||!Object.hasOwn(looks,r.look))throw Error('Unknown look');
     r.film??='off';r.mask??=null;

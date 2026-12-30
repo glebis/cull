@@ -69,8 +69,8 @@ export function captureReference(frame: CaptureFrame, referenceId: string) {
     return invoke<ArrayBuffer>('capture_reference', { ...frame, referenceId });
 }
 
-export function captureSensor(frame: CaptureFrame) {
-    return invoke<ArrayBuffer>('capture_sensor', frame);
+export function captureSensor(frame: CaptureFrame, protectHighlights = false) {
+    return invoke<ArrayBuffer>('capture_sensor', { ...frame, protectHighlights });
 }
 
 export function saveCaptureDraft(frame: CaptureFrame, previous: string | null, recipe: string) {

@@ -174,6 +174,9 @@ pub async fn develop_source(
             ("raf", "apple" | "linear") => {
                 preview::render(dir.as_deref(), &path, lens, route == "linear")?
             }
+            ("raf", "libraw-highlights") => super::capture_pixels::Sensor::develop(&path)
+                .and_then(|sensor| sensor.develop_preview())
+                .map_err(|e| e.to_string())?,
             ("raf", "film") => crate::raw::fuji::camera_jpeg_prefix(&path, 256 * 1024)?,
             ("raf", "camera") => crate::raw::fuji::camera_jpeg(&path)?,
             ("jpg" | "jpeg", "jpeg") => std::fs::read(&path).map_err(|e| e.to_string())?,

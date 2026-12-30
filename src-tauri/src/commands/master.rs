@@ -6,6 +6,11 @@ use tauri::{Manager, State};
 #[serde(deny_unknown_fields)]
 pub struct Job {
     route: String,
+    retouch: Option<super::retouch::Retouch>,
+    // Absent on legacy LibRaw jobs and other renderers. Protected exposure
+    // is applied in the sensor pass, not a second time by the grade LUT.
+    #[serde(default, rename = "highlightEv")]
+    highlight_ev: Option<f64>,
     lens: bool,
     film: String,
     mask: Option<[f32; 3]>,
@@ -148,9 +153,14 @@ mod mac {
     }
     impl Job {
         fn validate(&self) -> Res<()> {
+            if let Some(local) = &self.retouch {
+                local.validate().map_err(err)?;
+            }
             let n = self.size;
             let [l, t, r, b] = self.crop;
-            if !matches!(self.format.as_str(), "tif" | "jpg")
+            if self.highlight_ev.is_some_and(|ev| {
+                self.route != "compat" || self.film != "off" || !ev.is_finite() || ev.abs() > 4.
+            }) || !matches!(self.format.as_str(), "tif" | "jpg")
                 || !(1..=100).contains(&self.quality)
                 || !self.vignette.is_finite()
                 || self.vignette.abs() > 4.
@@ -194,6 +204,25 @@ mod mac {
             }
             Ok(())
         }
+        // Core Image supplies a private owned raster. Apply local source-space
+        // changes before geometry in-place. No extra full-frame RGBA clone.
+        fn grade_mut(
+            &self,
+            src: &mut [u16],
+            width: u32,
+            height: u32,
+            channels: u32,
+        ) -> Res<Raster> {
+            if let Some(local) = &self.retouch {
+                local
+                    .apply(src, width as usize, height as usize, channels as usize)
+                    .map_err(err)?;
+                let mut prepared = self.clone();
+                prepared.retouch = None;
+                return prepared.grade(src, width, height, channels);
+            }
+            self.grade(src, width, height, channels)
+        }
         fn grade(&self, src: &[u16], width: u32, height: u32, channels: u32) -> Res<Raster> {
             self.validate()?;
             if width == 0
@@ -205,6 +234,9 @@ mod mac {
                 || src.len() != (width * height * channels) as usize
             {
                 return Err("Unexpected raster".into());
+            }
+            if self.retouch.is_some() || self.highlight_ev.is_some() {
+                return Err("Missing RAW or retouch pass".into());
             }
             let (w, h) = if self.turns % 2 == 0 {
                 (width as f64, height as f64)
@@ -270,6 +302,15 @@ mod mac {
                 return Err("Source unavailable or too large".into());
             }
             if self.route == "compat" && ext == "raf" {
+                if let Some(ev) = self.highlight_ev {
+                    let (pixels, w, h) = super::super::capture_pixels::Sensor::develop(path)
+                        .and_then(|s| s.develop_master(ev, self.retouch.as_ref()))
+                        .map_err(err)?;
+                    let mut prepared = self.clone();
+                    prepared.retouch = None;
+                    prepared.highlight_ev = None;
+                    return prepared.grade(&pixels, w, h, 3);
+                }
                 let bytes = std::fs::read(path).map_err(err)?;
                 let mut raw = rsraw::RawImage::open(&bytes).map_err(err)?;
                 if u64::from(raw.width()) * u64::from(raw.height()) > 150000000 {
@@ -288,7 +329,17 @@ mod mac {
                 }
                 drop(raw);
                 drop(bytes);
-                return self.grade(&f, f.width() as _, f.height() as _, 3);
+                let (w, h) = (f.width() as u32, f.height() as u32);
+                if self.retouch.is_none() {
+                    return self.grade(&f, w, h, 3);
+                }
+                // The processed LibRaw image is immutable. Release it before
+                // allocating the graded output.
+                let mut pixels = Vec::new();
+                pixels.try_reserve_exact(f.len()).map_err(err)?;
+                pixels.extend_from_slice(&f);
+                drop(f);
+                return self.grade_mut(&mut pixels, w, h, 3);
             }
             let raw = match (ext.as_str(), self.route.as_str(), self.format.as_str()) {
                 ("raf", "apple", _) => true,
@@ -321,8 +372,10 @@ mod mac {
             if ptr.is_null() {
                 return Err("Full resolution Core Image render failed".into());
             }
-            let result = self.grade(
-                unsafe { std::slice::from_raw_parts(ptr, (*w * *h * 4) as usize) },
+            // SAFETY: private malloc allocation returned exclusively to Rust
+            // by cull_master_source. No aliases outlive this call.
+            let result = self.grade_mut(
+                unsafe { std::slice::from_raw_parts_mut(ptr, (*w * *h * 4) as usize) },
                 *w,
                 *h,
                 4,
@@ -522,6 +575,8 @@ mod mac {
         fn defaults() -> Job {
             Job {
                 route: "apple".into(),
+                retouch: None,
+                highlight_ev: None,
                 lens: true,
                 film: "off".into(),
                 mask: None,
@@ -651,6 +706,50 @@ mod mac {
                 .pixels[7 * 3],
                 4
             );
+        }
+        #[test]
+        fn retouch_maps_before_rotation_and_crop_without_modifying_alpha() {
+            let mut j = defaults();
+            let pin = |x: u32, y: u32| [x * 256 + 128, y * 256 + 128];
+            let work = serde_json::json!({"v":1,"ev":0.0,"strokes":[],
+                "heals":[{"from":pin(40,40),"to":pin(190,100),"radius":425,"mix":100}]});
+            j.retouch = Some(serde_json::from_value(work).unwrap());
+            j.turns = 1;
+            // Keep the right half of the source after a 90 degree turn.
+            // The chosen donor is not in this crop.
+            j.crop = [0., 50., 0., 0.];
+            let mut src = [30000u16, 32000, 35000, 65535].repeat(256 * 256);
+            src[(40 * 256 + 40) * 4] += 1730;
+            src[(100 * 256 + 190) * 4] = 1000;
+            let source = src.clone();
+            assert!(j.grade(&src, 256, 256, 4).is_err());
+            let frame = j.grade_mut(&mut src, 256, 256, 4).unwrap();
+            assert_eq!((frame.w, frame.h), (256, 128));
+            assert_eq!(frame.pixels[(62 * 256 + 155) * 3], 31730);
+            assert_eq!(src[(40 * 256 + 40) * 4], 31730);
+            assert!(src.chunks_exact(4).all(|p| p[3] == 65535));
+            j.crop = [0.; 4];
+            let full = j.grade_mut(&mut source.clone(), 256, 256, 4).unwrap();
+            assert_eq!(&full.pixels[128 * 256 * 3..], frame.pixels);
+        }
+        #[test]
+        fn highlights_require_the_compat_path_and_are_part_of_the_cache_key() {
+            let mut j = defaults();
+            j.highlight_ev = Some(0.);
+            assert!(j.validate().is_err());
+            j.route = "compat".into();
+            j.validate().unwrap();
+            assert!(j.grade(&[0; 3], 1, 1, 3).is_err());
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("test.RAF");
+            std::fs::write(&path, b"identity").unwrap();
+            let original = key(&path, &j).unwrap();
+            j.highlight_ev = Some(-0.39);
+            assert!(original != key(&path, &j).unwrap());
+            j.highlight_ev = Some(4.01);
+            assert!(j.validate().is_err());
+            j.highlight_ev = None;
+            assert!(original != key(&path, &j).unwrap());
         }
         #[test]
         fn master_positive() {

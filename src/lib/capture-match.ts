@@ -1,22 +1,26 @@
+import { checkStrokes, type Stroke } from './retouch';
+import { afterExposure, exposeSamples } from './capture-highlights';
 import { checkColor, fitColor, held, type CaptureColor } from './capture-color';
 import { flat, vignette, type Point } from './adjustments';
 import { grade, identity, restore, type Recipe } from './develop';
 
 export type CaptureDraft = Recipe & {
-    captureBase?: 'srgb16-v1';
+    captureBase?: 'srgb16-v1' | 'srgb16-highlight-v2';
     captureReferenceId?: string;
     captureColor?: CaptureColor;
-    captureRetouch?: { source: string; amounts: number[]; protectLips?: boolean };
+    captureRetouch?: { source: string; amounts: number[]; protectLips?: boolean; disabled?: boolean; cuts?: Stroke[] };
 };
 
 export function restoreCapture(text:string) {
     const draft:CaptureDraft = restore(text);
-    if (draft.captureBase!==undefined && draft.captureBase!=='srgb16-v1') throw Error('Unsupported render version.');
+    if (draft.captureBase!==undefined && draft.captureBase!=='srgb16-v1' && draft.captureBase!=='srgb16-highlight-v2') throw Error('Unsupported render version.');
     checkColor(draft.captureColor);
     if (draft.captureColor && !draft.captureReferenceId) throw Error('Color match has no reference.');
     if (draft.captureRetouch) {
-        const {source, amounts, protectLips} = draft.captureRetouch;
-        if ((protectLips!==undefined && typeof protectLips!=='boolean') ||
+        const {source, amounts, protectLips, cuts, disabled} = draft.captureRetouch;
+        if (cuts !== undefined) checkStrokes(cuts);
+        if ((disabled!==undefined && typeof disabled!=='boolean') ||
+            (protectLips!==undefined && typeof protectLips!=='boolean') ||
             !/^[a-f0-9]{64}$/.test(source) || !Array.isArray(amounts) ||
             amounts.length!==4 || amounts.some(x=>!Number.isFinite(x)||x<0||x>100))
             throw Error('Invalid local adjustments.');
@@ -83,10 +87,14 @@ function checkPair(source: Sample, target: Sample) {
 // The Session renderer already evaluates editable RGB points before vignette.
 // Estimate the curve there. Undo the vignette only on a temporary reference.
 // Reserve the same spatial blocks for checking this proposal and its color fit.
-function toneCurve(source: Sample, target: Sample, base: CaptureDraft): Point[] | null {
+function gradeSample(pixels: Uint8ClampedArray, recipe: Recipe, gain?: number) {
+    if (gain) exposeSamples(pixels, gain * 2 ** recipe.adjust.basic[2]);
+    grade(pixels, gain ? afterExposure(recipe) : recipe, null);
+}
+function toneCurve(source: Sample, target: Sample, base: CaptureDraft, gain?: number): Point[] | null {
     const { width, height } = source;
     const a=source.data.slice(), b=target.data.slice();
-    grade(a,base,null);
+    gradeSample(a,base,gain);
     vignette(b,width,height,{...base.adjust,vignette:-(base.adjust.vignette??0)});
     const src=new Uint32Array(256), dst=new Uint32Array(256);
     let count=0;
@@ -139,7 +147,7 @@ function heldLuma(source:Sample,target:Sample) {
 // The full image is decoded once by the viewer. Run the same grade + vignette
 // as its actual preview on the small, already cropped, ungraded source.
 export function matchCaptureExposure(
-    source: Sample, target: Sample, draft: CaptureDraft, importedEv: number, referenceId: string
+    source: Sample, target: Sample, draft: CaptureDraft, importedEv: number, referenceId: string, gain?: number
 ): CaptureDraft {
     checkPair(source, target);
     if (!referenceId || !Number.isFinite(importedEv) || Math.abs(importedEv) > 4)
@@ -154,7 +162,7 @@ export function matchCaptureExposure(
     const view={width:source.width,height:source.height,data:pixels};
     function residual(recipe: Recipe) {
         pixels.set(source.data);
-        grade(pixels, recipe, null);
+        gradeSample(pixels, recipe, gain);
         vignette(pixels, source.width, source.height, recipe.adjust);
         const q = distribution(pixels);
         let signed = 0, absolute = 0;
@@ -195,7 +203,7 @@ export function matchCaptureExposure(
         residual(next);
     }
     const baseError = heldLuma(view,target);
-    const points = toneCurve(source,target,next);
+    const points = toneCurve(source,target,next,gain);
     let accepted = false;
     if (points && Math.abs(after.signed) / goal.length <= 10) {
         next.adjust.points[0]=points;
