@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { imageCountLabel } from '$lib/library-view-state';
     import { viewMode, totalCount, images, selectedCount, statusHint, activeCollection, collections, activeFolder, folders, activeSmartCollection, activeDetectedClass, imageLoadState, showDetectionBoxes, nsfwMode, shortcutsOpen, undoHistoryOpen, agentPanelPinned, agentPanelVisible } from '$lib/stores';
     import { previewDisplayBlanked, previewDisplayFrozen, previewDisplayWebStreamStatus } from '$lib/preview-display-store';
     import { previewDisplayStatusLabel } from '$lib/preview-display';
@@ -29,9 +30,9 @@
                 if (showing < scopeTotal && showing > 0) {
                     return `${showing} / ${scopeTotal} images`;
                 }
-                return `${scopeTotal} images`;
+                return imageCountLabel(scopeTotal);
             }
-            return $imageLoadState.hasMore ? `${showing}+ images` : `${showing} images`;
+            return $imageLoadState.hasMore ? `${showing}+ images` : imageCountLabel(showing);
         }
     );
 
@@ -105,7 +106,7 @@
             <span class="collection-name">{$collectionName}</span>
         {/if}
         <span class="sep">|</span>
-        <span>{$displayCount==='1 images'?'1 image':$displayCount}</span>
+        <span>{$displayCount}</span>
         {#if $selectedCount > 0}
             <span class="sep">|</span>
             <span class="selected">{$selectedCount} selected</span>

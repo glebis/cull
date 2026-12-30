@@ -405,6 +405,7 @@
     // Same precedence as currentScope() in image-loading.ts, so the empty
     // state describes what the user is actually looking at.
     let scopeKind = $derived.by<LibraryScopeKind>(() => {
+        if ($activeSmartCollection?.id === '__adhoc__') return 'search';
         if ($activeSmartCollection?.filter_json) return 'smart';
         if ($activeCollection) return 'collection';
         if ($activeDetectedClass) return 'detected-class';
@@ -497,6 +498,11 @@
             <div class="error-detail">{$imageLoadState.error}</div>
             <button class="retry-btn" onclick={retryLoad}>Retry</button>
         </div>
+    {:else if importingFromEmptyState && !$images.length}
+        <section class="empty library-empty" role="status">
+            <h2>Importing photos…</h2>
+            <p>The grid will open when the import finishes.</p>
+        </section>
     {:else if libraryViewState === 'loading'}
         <div class="empty" aria-live="polite">
             <div class="empty-text">Loading library&hellip;</div>
@@ -527,8 +533,8 @@
     {:else if libraryViewState === 'empty'}
         <section class="empty library-empty" aria-labelledby="library-empty-heading">
             <h2 id="library-empty-heading">No media imported</h2>
-            <button class="empty-import-btn" onclick={importFolderFromEmptyState} disabled={importingFromEmptyState}
-                aria-describedby="library-empty-hint">{importingFromEmptyState ? 'Importing…' : 'Import Folder'}</button>
+            <button class="empty-import-btn" onclick={importFolderFromEmptyState}
+                aria-describedby="library-empty-hint">Import Folder</button>
             <p id="library-empty-hint">Or drop a folder here.</p>
         </section>
     {:else}

@@ -2016,7 +2016,7 @@
     }
     dialog[data-today]:not(.quit-picks){--text-secondary:var(--text-caption);--radius:6px;gap:7px;padding:0 16px;font:14px -apple-system,BlinkMacSystemFont,Arial,sans-serif}
     header{min-height:56px;border-bottom:1px solid var(--border)}
-    header h2{font-size:21px;letter-spacing:-.6px}
+    header h2{margin-inline-start:calc(var(--macos-window-controls-width, 78px) - 16px);font-size:21px;letter-spacing:-.6px}
     .media-search,.dock .command {background:var(--surface);border:1px solid var(--text-secondary);border-radius:3px}
     .dock{display:flex;align-items:center;gap:14px;border-top:1px solid var(--border);min-height:55px;font-size:13px;color:var(--text-secondary)}
     .dock form{display:flex;flex:0 1 354px;flex-wrap:nowrap;min-width:210px}

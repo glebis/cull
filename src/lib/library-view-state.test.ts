@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
     resolveLibraryViewState,
+    imageCountLabel,
     scopeEmptyCopy,
     type LibraryScopeKind,
 } from './library-view-state';
@@ -55,4 +56,14 @@ describe('scopeEmptyCopy', () => {
         expect(scopeEmptyCopy('folder').title).toBe('No images in this folder');
         expect(scopeEmptyCopy('smart').title).toBe('No images match this smart collection');
     });
+});
+
+it('keeps unsaved searches distinct from saved smart collections', () => {
+    expect(resolveLibraryViewState({ ...loadedBase, scopeKind: 'search' })).toBe('scope-empty');
+    expect(scopeEmptyCopy('search').title).toBe('No images match this search');
+    expect(scopeEmptyCopy('search').hint).toContain('All Images');
+});
+
+it('formats the same count in rules, save confirmation and status', () => {
+    expect([0, 1, 2].map(imageCountLabel)).toEqual(['0 images', '1 image', '2 images']);
 });

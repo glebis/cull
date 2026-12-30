@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { imageCountLabel } from '$lib/library-view-state';
     import { parseNlQuery, countSmartCollection, createSmartCollection, listSmartCollections, startDictation, stopDictation } from '$lib/api';
     import { listen } from '@tauri-apps/api/event';
     import { smartCollections, activeSmartCollection, activeFolder, activeCollection, activeDetectedClass, searchOpen, viewMode, navigateTo, navigateBack, voiceDictationEnabled, showRejected, pendingGridSearch, selectionRun, selectionScopeTotal } from '$lib/stores';
@@ -412,7 +413,7 @@
                 await loadImagesForCurrentScope({ resetFocus: false });
             }
 
-            savedMessage = `Saved as "${collectionName.trim()}" — ${matchCount} images`;
+            savedMessage = `Saved as "${collectionName.trim()}" — ${imageCountLabel(matchCount)}`;
             saving = false;
             showRules = false;
             query = '';
@@ -556,7 +557,7 @@
                                 <button
                                     class="search-preset-btn"
                                     onclick={() => handlePresetSelect(preset)}
-                                    title={`${preset.imageCount} images`}
+                                    title={imageCountLabel(preset.imageCount)}
                                 >
                                     <span class="preset-name">{preset.name}</span>
                                     <span class="preset-count">{preset.imageCount}</span>
@@ -574,7 +575,7 @@
                                 <button
                                     class="search-preset-btn auto"
                                     onclick={() => handlePresetSelect(preset)}
-                                    title={`${preset.imageCount} images`}
+                                    title={imageCountLabel(preset.imageCount)}
                                 >
                                     <span class="preset-name">{preset.name}</span>
                                     <span class="preset-count">{preset.imageCount}</span>
@@ -594,7 +595,7 @@
                     <span class="parsed-label">Parsed as:</span>
                     <div class="rules-actions">
                         {#if applied}
-                            <span class="match-count">{matchCount} images</span>
+                            <span class="match-count">{imageCountLabel(matchCount)}</span>
                         {/if}
                         <button class="apply-btn" onclick={handleApply} disabled={isApplying}>
                             {isApplying ? '...' : applied ? 'Refresh' : 'Apply'}
@@ -971,11 +972,16 @@
     }
 
     .rules-header {
+        gap: 8px;
         display: flex;
+        flex-wrap: wrap;
+        min-width: 0;
         justify-content: space-between;
         align-items: center;
         margin-bottom: 12px;
     }
+
+    .parsed-label, .match-count { white-space: nowrap; }
 
     .parsed-label {
         color: var(--text-secondary);
@@ -987,6 +993,8 @@
 
     .rules-actions {
         display: flex;
+        flex-wrap: wrap;
+        min-width: 0;
         align-items: center;
         gap: 12px;
     }
@@ -1047,6 +1055,8 @@
 
     .name-bar {
         display: flex;
+        flex-wrap: wrap;
+        min-width: 0;
         align-items: center;
         gap: 10px;
         padding: 10px 14px;
@@ -1066,7 +1076,8 @@
     }
 
     .name-input {
-        flex: 1;
+        min-width: 0;
+        flex: 1 1 12em;
         background: none;
         border: none;
         color: var(--text);
