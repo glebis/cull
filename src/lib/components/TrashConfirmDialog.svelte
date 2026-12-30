@@ -3,12 +3,13 @@
 
     interface Props {
         visible: boolean;
+        timeBuzzer?: boolean;
         fileName: string;
         onconfirm: (suppress: 'none' | 'session' | 'always') => void;
         oncancel: () => void;
     }
 
-    let { visible, fileName, onconfirm, oncancel }: Props = $props();
+    let { visible, timeBuzzer = false, fileName, onconfirm, oncancel }: Props = $props();
 
     let dontAsk = $state(false);
     let scope = $state<'session' | 'always'>('session');
@@ -20,7 +21,7 @@
     });
 
     function confirm() {
-        onconfirm(dontAsk ? scope : 'none');
+        onconfirm(!timeBuzzer && dontAsk ? scope : 'none');
     }
 </script>
 
@@ -40,22 +41,26 @@
     <div class="dialog-body">
         <p id="trash-confirm-description" class="confirm-text">Move <strong class="file-name" title={fileName}>{fileName}</strong> to Trash?</p>
 
-        <label class="checkbox-row">
-            <input type="checkbox" bind:checked={dontAsk} />
-            <span>Don't ask again</span>
-        </label>
+        {#if timeBuzzer}
+            <p class="confirm-text">Tap TimeBuzzer to move this photo to Trash. Turn the dial to cancel.</p>
+        {:else}
+            <label class="checkbox-row">
+                <input type="checkbox" bind:checked={dontAsk} />
+                <span>Don't ask again</span>
+            </label>
 
-        {#if dontAsk}
-            <div class="scope-options">
-                <label class="radio-row">
-                    <input type="radio" bind:group={scope} value="session" />
-                    <span>This session (until app restart)</span>
-                </label>
-                <label class="radio-row">
-                    <input type="radio" bind:group={scope} value="always" />
-                    <span>Always</span>
-                </label>
-            </div>
+            {#if dontAsk}
+                <div class="scope-options">
+                    <label class="radio-row">
+                        <input type="radio" bind:group={scope} value="session" />
+                        <span>This session (until app restart)</span>
+                    </label>
+                    <label class="radio-row">
+                        <input type="radio" bind:group={scope} value="always" />
+                        <span>Always</span>
+                    </label>
+                </div>
+            {/if}
         {/if}
     </div>
 

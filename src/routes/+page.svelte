@@ -42,6 +42,7 @@
     import SelectionResumeDialog from '$lib/components/SelectionResumeDialog.svelte';
     import GenerationResultsStrip from '$lib/components/GenerationResultsStrip.svelte';
     import PreviewDisplay from '$lib/components/PreviewDisplay.svelte';
+    import { installTimeBuzzer } from '$lib/timebuzzer';
     import { handleKeydown } from '$lib/keys';
     import { images, focusedIndex, focusedImage, viewMode, sidebarVisible, zenMode, minSizeFilter, showToast, settingsOpen, aboutOpen, agentSkillsOpen, applePhotosCatalogOpen, searchOpen, showMissing, showRejected, smartCollections, activeSmartCollection, activeFolder, activeCollection, activeDetectedClass, staticPublishingEnabled, clientToolsEnabled, voiceDictationEnabled, pluginsEnabled, selectedIds, activeCanvas, activeSession, collections, windowLabel, agentPanelPinned, agentPanelVisible, agentVisualLevel, activeAgentProposalId, activeAgentSelectionPresetId, undoHistoryOpen, cycleAgentVisualLevel, selectionRun } from '$lib/stores';
     import { trashImagesDetailed, deleteImagesPermanently, getAppSetting, setAppSetting, checkLibraryHealth, regenerateThumbnailsByIds, listCollections, listSmartCollections, updatePreviewState, captureAgentWindowSnapshot, completeAgentViewSnapshot, failAgentViewSnapshot, createActionProposal, listActionProposals, applyActionProposal, dismissActionProposal, listAgentSelectionPresets, upsertAgentSelectionPreset, runClaudeAgentChatTurn, cancelClaudeAgentChatTurn, undo, type AgentActionProposal, type AgentChatImageContext, type AgentSelectionPreset, type AgentVisualLevel, type ClaudeAgentStreamEvent, type ImageWithFile, type PreviewState } from '$lib/api';
@@ -85,6 +86,7 @@
     import { requestTrashImages, resolveTrashRequestIds, TRASH_IMAGES_REQUESTED_EVENT, type TrashImagesRequestDetail } from '$lib/trash-actions';
 
     let dragOver = $state(false);
+    let buzzerTrash = $state(false);
     let trashConfirmVisible = $state(false);
     let trashConfirmFileName = $state('');
     let pendingTrashIds = $state<string[]>([]);
@@ -347,6 +349,11 @@
     }
 
     async function handleTrashConfirm(suppress: 'none' | 'session' | 'always') {
+        if (buzzerTrash && ($focusedImage?.image.id !== pendingTrashIds[0] || pendingTrashIds.length !== 1)) {
+            cancelTrashConfirmation();
+            return;
+        }
+        buzzerTrash = false;
         trashConfirmVisible = false;
         if (suppress === 'session') skipTrashConfirmSession = true;
         if (suppress === 'always') {
@@ -365,6 +372,7 @@
     }
 
     function cancelTrashConfirmation() {
+        buzzerTrash = false;
         trashConfirmVisible = false;
         pendingTrashIds = [];
         if (pendingTrashProposal) {
@@ -1054,6 +1062,21 @@
             return () => {};
         });
 
+        const removeTimeBuzzer = installTimeBuzzer({
+            busy: () => trashInFlight || !!pendingTrashProposal ||
+                (!buzzerTrash && (pendingTrashIds.length > 0 || trashConfirmVisible)),
+            reviewing: () => buzzerTrash ? pendingTrashIds[0] : null,
+            review(id) {
+                if (!$focusedImage || $focusedImage.image.id !== id) return;
+                // Always ask, even if ordinary keyboard Trash confirmations are disabled.
+                pendingTrashIds = [id];
+                trashConfirmFileName = $focusedImage.path.split('/').pop() || '1 image';
+                buzzerTrash = true;
+                trashConfirmVisible = true;
+            },
+            confirm: () => void handleTrashConfirm('none'),
+            cancel: cancelTrashConfirmation,
+        });
         window.addEventListener(TRASH_IMAGES_REQUESTED_EVENT, handleTrashRequest);
         window.addEventListener('delete-focused-image', handlePermanentDelete);
         const handleReloadImages = () => loadImages({ resetFocus: false, force: true, invalidateCache: true }).catch(e => console.error('Failed to reload:', e));
@@ -1152,6 +1175,7 @@
             panicUnlisten.then(fn => fn());
             taskFailUnlisten.then(fn => fn());
             cloudUnlisten.then(fn => fn());
+            removeTimeBuzzer();
             window.removeEventListener(TRASH_IMAGES_REQUESTED_EVENT, handleTrashRequest);
             window.removeEventListener('delete-focused-image', handlePermanentDelete);
             window.removeEventListener('reload-images', handleReloadImages);
@@ -1282,6 +1306,7 @@
 
     <TrashConfirmDialog
         visible={trashConfirmVisible}
+        timeBuzzer={buzzerTrash}
         fileName={trashConfirmFileName}
         onconfirm={handleTrashConfirm}
         oncancel={cancelTrashConfirmation}

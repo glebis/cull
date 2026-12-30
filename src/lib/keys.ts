@@ -134,6 +134,16 @@ function toggleSelect() {
     selectionAnchorIndex.set(idx);
 }
 
+export function togglePhotoSelection() {
+    if (isSelectionModeActive()) toggleShortlistFocused();
+    else toggleSelect();
+}
+
+export function stepPhoto(direction: -1 | 1) {
+    if (get(viewMode) === 'loupe') moveLoupeFocus(direction);
+    else if (get(viewMode) === 'grid') moveFocus(direction);
+}
+
 function showSelectionHistoryStatus(label: string) {
     const count = get(selectedIds).size;
     statusHint.set(`${label}: ${count} selected`);
@@ -513,13 +523,7 @@ function handleGridKeys(e: KeyboardEvent) {
             break;
         case ' ':
             e.preventDefault();
-            if (isSelectionModeActive()) {
-                // Selection Mode: Space toggles the focused image's shortlist
-                // membership — never the transient highlight.
-                toggleShortlistFocused();
-            } else {
-                toggleSelect();
-            }
+            togglePhotoSelection();
             break;
         case 's':
             e.preventDefault();
@@ -663,11 +667,7 @@ function handleCanvasKeys(e: KeyboardEvent) {
             break;
         case ' ':
             e.preventDefault();
-            if (isSelectionModeActive()) {
-                toggleShortlistFocused();
-            } else {
-                toggleSelect();
-            }
+            togglePhotoSelection();
             break;
         case 's':
             e.preventDefault();
@@ -804,11 +804,7 @@ function handleLoupeKeys(e: KeyboardEvent) {
             break;
         case ' ':
             e.preventDefault();
-            if (isSelectionModeActive()) {
-                toggleShortlistFocused();
-            } else {
-                toggleSelect();
-            }
+            togglePhotoSelection();
             break;
         case '+':
         case '=':
