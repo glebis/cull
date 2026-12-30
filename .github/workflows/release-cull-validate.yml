@@ -23,7 +23,8 @@ jobs:
     # ort-sys ships macOS binaries only for ARM64. Queue bursts across PRs
     # without replacing pending checks for other branches.
     concurrency:
-      group: cull-macos-checks
+      # Keep main and manual validation out of the PR backlog.
+      group: ${{ github.event_name == 'pull_request' && 'cull-macos-checks' || 'cull-macos-validation' }}
       queue: max
     timeout-minutes: 60
     steps:

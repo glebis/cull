@@ -11,12 +11,13 @@ describe('CI quality gate contract', () => {
       workflow.split(`\n  ${id}:\n`)[1]?.split(/\n  [\w-]+:\n/)[0] ?? '';
 
     for (const [body, group] of [
-      [job(ci, 'rust'), 'checks'],
-      [job(validate, 'preflight'), 'checks'],
-      [job(ci, 'packaged-interaction-smoke'), 'smoke'],
+      [job(ci, 'rust'), 'cull-macos-checks'],
+      [job(validate, 'preflight'), "${{ github.event_name == 'pull_request' && 'cull-macos-checks' || 'cull-macos-validation' }}"],
+      [job(ci, 'packaged-interaction-smoke'), 'cull-macos-smoke'],
     ]) {
       expect(body).toContain('runs-on: macos-15\n');
-      expect(body).toContain(`concurrency:\n      group: cull-macos-${group}\n      queue: max`);
+      expect(body).toContain('    concurrency:');
+      expect(body).toContain(`      group: ${group}\n      queue: max`);
       expect(body).not.toContain('cancel-in-progress: true');
     }
     expect(job(ci, 'supply-chain')).toContain('runs-on: ubuntu-latest');
