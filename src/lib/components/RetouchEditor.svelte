@@ -42,6 +42,8 @@
     const moving=$derived(panMode||space);
     const healing=$derived(mode==='heal');
     const radius=$derived(healing?repair:brush);
+    const diameterText=$derived(+(radius/50).toFixed(2)+'%');
+    const lightText=$derived(current.work.ev.toFixed(2)+' EV');
     const pen=$derived(view.radius(radius));
     const points=$derived(drag?.kind==='stroke' ? drag.points.map(p=>view.project(p).join(',')).join(' ') : '');
     const layer=$derived(mode==='imported'?current.cuts:current.work.strokes);
@@ -281,7 +283,8 @@
             else dismiss();
         } else if((e.metaKey||e.ctrlKey)&&(k==='z'||e.code==='KeyZ')) step(e.shiftKey);
         else if(e.ctrlKey||e.metaKey||e.altKey||e.target instanceof HTMLSelectElement)return;
-        else if (k===' ' && !(e.target instanceof HTMLButtonElement)) space=true;
+        else if (k===' ' && !(e.target instanceof HTMLButtonElement) &&
+            !(e.target instanceof HTMLInputElement && e.target.type==='checkbox')) space=true;
         else if (drag) return;
         else if (k==='['||k===']')size(radius+(k==='['?-1:1)*Math.max(1,Math.round(radius*.12)));
         else if (k==='m' && !healing){overlay=!overlay;before=false;queue()}
@@ -427,16 +430,18 @@
             {/if}
             <label title="Diameter relative to the short side of the original · [ ]">Size
                 <input type="range" min="8" max={healing?500:1000} step="1" value={radius}
+                    aria-label="Size" aria-valuetext={diameterText}
                     onpointerdown={()=>gesture=++serial} onpointerup={()=>gesture=undefined} onpointercancel={()=>gesture=undefined}
                     oninput={e=>{size(e.currentTarget.valueAsNumber);e.currentTarget.value=String(radius)}}/>
-                <output>{+(radius/50).toFixed(2)}%</output>
+                <span aria-hidden="true" class="readout">{diameterText}</span>
             </label>
             {#if healing}
                 <label>Mix
-                    <input type="range" min="1" max="100" value={mix} onpointerdown={()=>gesture=++serial}
+                    <input type="range" min="1" max="100" value={mix} aria-label="Mix" aria-valuetext={mix+'%'}
+                        onpointerdown={()=>gesture=++serial}
                         onpointerup={()=>gesture=undefined} onpointercancel={()=>gesture=undefined}
                         oninput={e=>opacity(e.currentTarget.valueAsNumber)}/>
-                    <output>{mix}%</output>
+                    <span aria-hidden="true" class="readout">{mix}%</span>
                 </label>
                 <button aria-pressed={choosing} onclick={()=>{const on=!choosing;select(-1);choosing=on;panMode=before=false;queue()}}>
                     {choosing?'Click a source…':sample?'Change source':'Set source'}
@@ -454,9 +459,10 @@
                 {#if mode==='local'}
                     <label>Light
                         <input type="range" min="-2" max="2" step=".05" value={current.work.ev}
+                            aria-label="Light" aria-valuetext={lightText}
                             onpointerdown={()=>gesture=++serial} onpointerup={()=>gesture=undefined} onpointercancel={()=>gesture=undefined}
                             oninput={e=>record({...current,work:{...current.work,ev:e.currentTarget.valueAsNumber}},gesture)}/>
-                        <output>{current.work.ev.toFixed(2)} EV</output>
+                        <span aria-hidden="true" class="readout">{lightText}</span>
                     </label>
                 {/if}
                 <label class="show"><input type="checkbox" checked={overlay&&!before} onchange={e=>{overlay=e.currentTarget.checked;before=false;queue()}}/> Show mask</label>
@@ -497,7 +503,16 @@
     aside{border-left:1px solid var(--border);padding:18px 14px;background:var(--surface);
         overflow:auto;display:flex;flex-direction:column;gap:16px}
     aside label{display:grid;grid-template-columns:30px minmax(0,1fr) 58px;gap:6px}
-    aside input[type=range]{width:100%;min-width:0}
+    /* Use the same range geometry as Compare versions. WebKit's dark
+       native track was almost indistinguishable from this panel. */
+    aside input[type=range]{appearance:none;background:none;width:100%;min-width:0;
+        margin:0;height:24px;border-radius:4px;cursor:pointer}
+    aside input[type=range]::-webkit-slider-runnable-track{height:4px;border-radius:2px;background:var(--text-secondary)}
+    aside input[type=range]::-webkit-slider-thumb{appearance:none;width:14px;height:14px;
+        border-radius:50%;margin-top:-5px;background:var(--text);box-shadow:0 0 0 1px var(--bg)}
+    aside input[type=range]::-moz-range-track{height:4px;border-radius:2px;background:var(--text-secondary)}
+    aside input[type=range]::-moz-range-thumb{width:14px;height:14px;border-radius:50%;
+        background:var(--text);border:1px solid var(--bg)}
     aside input{accent-color:var(--blue)}
     aside button,select,.tabs{flex-shrink:0}
     aside .target{grid-template-columns:38px minmax(0,1fr)}
@@ -521,7 +536,7 @@
     footer{min-height:48px;justify-content:space-between;font-size:12px}
     footer div{gap:1px}
     footer span{color:var(--text-caption);text-align:right;padding-left:4px}
-    output{font-variant-numeric:tabular-nums;text-align:right;font-size:12px}
+    output,.readout{font-variant-numeric:tabular-nums;text-align:right;font-size:12px}
     footer output{min-width:34px;text-align:center}
     .issue{color:var(--orange)}
     @media(max-width:850px) {

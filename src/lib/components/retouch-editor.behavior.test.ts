@@ -50,6 +50,37 @@ function openEditor(imported?:string) {
 const button=(name:string)=>screen.getByRole('button',{name}) as HTMLButtonElement;
 const light=(n:number)=>fireEvent.input(screen.getByRole('slider',{name:/Light/}),{target:{value:String(n)}});
 
+it('keeps native Space on Show mask and reserves panning for the photo',async()=>{
+    openEditor();
+    const overlay=screen.getByRole('checkbox',{name:'Show mask'});
+    const stage=screen.getByRole('application');
+    const space=()=>new KeyboardEvent('keydown',{key:' ',bubbles:true,cancelable:true});
+    overlay.focus();
+    expect(await fireEvent(overlay,space())).toBe(true);
+    expect(screen.getByText(/Paint the mask/)).toBeTruthy();
+    expect(await fireEvent(stage,space())).toBe(false);
+    expect(screen.getByText('Drag to pan')).toBeTruthy();
+    await fireEvent.keyUp(stage,{key:' '});
+    expect(screen.getByText(/Paint the mask/)).toBeTruthy();
+});
+
+it('announces the displayed diameter, light and repair mix in their visible units',async()=>{
+    openEditor();
+    const slider=(name:string)=>screen.getByRole('slider',{name});
+    const text=(name:string)=>slider(name).getAttribute('aria-valuetext');
+    expect(text('Size')).toBe('1.8%');
+    await fireEvent.input(slider('Size'),{target:{value:'62'}});
+    expect(text('Size')).toBe('1.24%');
+    await light(-.1);
+    expect(text('Light')).toBe('-0.10 EV');
+    await fireEvent.click(button('Heal'));
+    expect(text('Size')).toBe('1.28%');
+    await fireEvent.input(slider('Mix'),{target:{value:'64'}});
+    expect(text('Mix')).toBe('64%');
+    await fireEvent.click(button('Brush'));
+    expect(text('Size')).toBe('1.24%');
+});
+
 it.each(['Brush','Teeth','Heal'])('drops the interrupted %s gesture when the window resizes',async mode=>{
     vi.spyOn(HTMLElement.prototype,'clientWidth','get').mockReturnValue(400);
     vi.spyOn(HTMLElement.prototype,'clientHeight','get').mockReturnValue(300);
