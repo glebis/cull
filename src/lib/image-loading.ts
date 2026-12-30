@@ -84,6 +84,11 @@ let loadingMore = false;
 let loadError: string | null = null;
 let loadedOnce = false;
 let requestSeq = 0;
+// Focus, scrolling and paging update the current scope cache. A Session
+// arriving in the background must keep the old page usable but uncacheable
+// until a new first page has actually come back.
+let sessionVersion = 0;
+let pageVersion = 0;
 const scopeCache = new Map<string, CachedScopeState>();
 
 function scopeKey(scope: LibraryScope): string {
@@ -149,7 +154,7 @@ function setLoadState() {
 }
 
 function rememberScopeState(key = activeScopeKey) {
-    if (!key) return;
+    if (!key || pageVersion !== sessionVersion) return;
     const cached: CachedScopeState = {
         items: get(images),
         nextOffset,
@@ -219,6 +224,7 @@ export async function refreshImageCount() {
  * Populate an empty default grid. Reloading a populated grid by index could
  * replace the photo in Loupe or Develop with a different image. */
 export async function refreshAfterSessionImport() {
+    sessionVersion++;
     invalidateImageCache();
     if (selectionModeOwnsView()) return;
     if (get(viewMode) === 'grid' && !get(images).length && !get(focusedImageOverride)
@@ -242,6 +248,7 @@ export async function loadImagesForCurrentScope(options: ImageLoadOptions = {}) 
     const scope = currentLibraryScope();
     const key = scopeKey(scope);
     const seq = ++requestSeq;
+    const version = sessionVersion;
 
     if (options.invalidateCache) {
         invalidateImageCache();
@@ -289,6 +296,7 @@ export async function loadImagesForCurrentScope(options: ImageLoadOptions = {}) 
             offset += IMAGE_PAGE_SIZE;
         } while (lastRawCount === IMAGE_PAGE_SIZE && loaded.length < minItems);
 
+        pageVersion = version;
         images.set(loaded);
         if (scope.type === 'import_batch') {
             importBatchImageIds.set(loaded.map(item => item.image.id));

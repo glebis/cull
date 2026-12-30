@@ -3,7 +3,7 @@ import { get } from 'svelte/store';
 import type { ImageWithFile, SelectionRun } from './api';
 import { invalidateImageCache, loadImagesForCurrentScope, refreshAfterSessionImport, resetImagePaging } from './image-loading';
 import {
-    activeFolder, focusedImage, focusedImageOverride, focusedIndex, images, selectedIds,
+    activeFolder, focusedImage, focusedImageOverride, focusedIndex, gridScrollTop, images, selectedIds,
     selectionRun, showRejected, similarityViewActive, totalCount, viewMode
 } from './stores';
 
@@ -77,6 +77,23 @@ describe('remote Session arrival in the desktop catalog', () => {
         expect(get(similarityViewActive)).toBe(true);
         expect(api.listImages).not.toHaveBeenCalled();
         expect(api.listImagesByFolder).not.toHaveBeenCalled();
+    });
+
+    it('keeps a Session cache invalid even after focus and scroll move in the old list', async () => {
+        const next = photo('beside');
+        api.listImages.mockResolvedValueOnce([original, next]);
+        await loadImagesForCurrentScope();
+        viewMode.set('loupe');
+        await refreshAfterSessionImport();
+        focusedIndex.set(1);
+        gridScrollTop.set(30);
+        expect(get(focusedImage)).toBe(next);
+        expect(api.listImages).toHaveBeenCalledTimes(1);
+        viewMode.set('grid');
+        await loadImagesForCurrentScope();
+        expect(get(images)).toEqual([imported, original]);
+        await loadImagesForCurrentScope();
+        expect(api.listImages).toHaveBeenCalledTimes(2);
     });
 
     it('does not take over a Selection Mode run', async () => {
