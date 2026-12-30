@@ -645,7 +645,7 @@
 {#if /\.raf$/i.test(name)}
     <div class="entry"><span>{name}</span><button onclick={open}>Compare versions</button></div>
 {/if}
-<dialog bind:this={modal} data-develop oncancel={e => { e.preventDefault(); closeView(); }} aria-label="Compare versions">
+<dialog bind:this={modal} class:pair={info?.exports.length===0} data-develop oncancel={e => { e.preventDefault(); closeView(); }} aria-label="Compare versions">
     {#snippet point(canvas:()=>HTMLCanvasElement,label:string)}
         {#if canInspect}
             <button class="point" class:back={!!actual} disabled={pendingDetail && stopped}
@@ -708,7 +708,7 @@
                 {/if}
             </div>
         </section>
-        <section>
+        <section hidden={info?.exports.length===0}>
             <strong>Capture One</strong>
             {#if actual && jpeg}
                 {@const common=activeCrop(width,height,initial.crop)}
@@ -718,7 +718,7 @@
             {/if}
             <div class="photo">
                 {#if !jpeg}
-                    <span>{refError || (info && !info.exports.length ? 'No linked export' : 'Loading…')}</span>
+                    <span>{refError || 'Loading…'}</span>
                 {/if}
                 <canvas bind:this={proof} hidden={!jpeg} aria-label={detail?'Reference detail':'Capture One export'}></canvas>
                 {#if jpeg}{@render point(()=>proof,'Capture One')}{/if}
@@ -731,7 +731,7 @@
                         <option value={i}>{info.exports.some(x => item !== x && filename(x) === filename(item)) ? item.label : filename(item)}</option>
                     {/each}
                 </select>
-            {:else}JPEG{/if}
+            {/if}
         </section>
         <section>
             <strong>Cull Develop</strong>
@@ -752,7 +752,12 @@
                 <button bind:this={matchButton} class="match" disabled={!jpeg || !ready || busy || discard || publishing || !!maskError} onclick={previewMatch}
                     title="Preview exposure and color adjustments from this JPEG">Match Capture One</button>
             {:else if info}
-                {Object.keys(info.edits).length ? 'Approximate global edits' : 'Neutral starting point'}
+                <div class="view">
+                    {#if !dirty && !info.saved}
+                        <span>{Object.keys(info.edits).length ? 'Approximate edits' : 'Neutral start'} ·</span>
+                    {/if}
+                    <span title="Only verified Capture One exports can be compared.">No linked Capture One export</span>
+                </div>
             {/if}
         </section>
     </main>
@@ -932,6 +937,12 @@
         border-radius:14px; background:var(--surface); border:1px solid var(--border);
         color:var(--text); color-scheme:dark; font-variant-numeric:tabular-nums;
     }
+    /* Nothing to compare in the middle when this RAF has no linked JPEG.
+       Keep both real frames at the same scale and label the missing reference. */
+    dialog.pair {
+        --photo-height:clamp(118px,min((var(--sheet) - 2px - 2 * var(--inset) - var(--gap)) * .375,94vh - var(--controls)),58vh);
+    }
+    dialog.pair main { grid-template-columns:repeat(2,minmax(0,1fr)) }
     dialog[open] { display:flex; flex-direction:column }
     dialog::backdrop { background:color-mix(in srgb,var(--bg) 84%,transparent) }
     header { min-height:34px }
