@@ -97,7 +97,9 @@
     button { padding:4px 7px; white-space:nowrap; }
     button:hover:enabled { border-color:var(--blue); }
     button:disabled { opacity:.5; cursor:default; }
-    dialog { width:min(480px,85vw); max-height:80vh; overflow:auto; padding:calc(2 * var(--spacing)); font-size:12px; }
+    dialog { margin:auto; overflow-wrap:anywhere; width:min(480px,85vw); max-height:80vh; overflow:auto; padding:calc(2 * var(--spacing)); font-size:12px; }
+    dialog::backdrop { background:rgba(0,0,0,.45); }
+    h2, p, fieldset { margin-bottom:var(--spacing); }
     fieldset, label { display:grid; gap:var(--spacing); min-width:0; border:0; padding:0; }
     input, select { min-width:0; width:100%; box-sizing:border-box; background:var(--bg); }
     pre { max-height:20vh; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; }

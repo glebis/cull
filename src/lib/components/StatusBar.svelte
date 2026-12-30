@@ -1,6 +1,6 @@
 <script lang="ts">
     import { imageCountLabel } from '$lib/library-view-state';
-    import { viewMode, totalCount, images, selectedCount, statusHint, activeCollection, collections, activeFolder, folders, activeSmartCollection, activeDetectedClass, imageLoadState, showDetectionBoxes, nsfwMode, shortcutsOpen, undoHistoryOpen, agentPanelPinned, agentPanelVisible } from '$lib/stores';
+    import { viewMode, totalCount, images, selectedCount, statusHint, activeCollection, collections, activeFolder, folders, activeSmartCollection, activeDetectedClass, activeReferencedFolder, imageLoadState, showDetectionBoxes, nsfwMode, shortcutsOpen, undoHistoryOpen, agentPanelPinned, agentPanelVisible } from '$lib/stores';
     import { previewDisplayBlanked, previewDisplayFrozen, previewDisplayWebStreamStatus } from '$lib/preview-display-store';
     import { previewDisplayStatusLabel } from '$lib/preview-display';
     import { openCommandPalette } from '$lib/command-palette';
@@ -13,8 +13,8 @@
     let mcpStatusErrorLogged = false;
 
     const displayCount = derived(
-        [images, totalCount, activeCollection, collections, activeFolder, folders, activeSmartCollection, activeDetectedClass, imageLoadState],
-        ([$imgs, $total, $activeCollection, $collections, $activeFolder, $folders, $activeSmartCollection, $activeDetectedClass, $imageLoadState]) => {
+        [images, totalCount, activeCollection, collections, activeFolder, folders, activeSmartCollection, activeDetectedClass, activeReferencedFolder, imageLoadState],
+        ([$imgs, $total, $activeCollection, $collections, $activeFolder, $folders, $activeSmartCollection, $activeDetectedClass, $activeReferencedFolder, $imageLoadState]) => {
             const showing = $imgs.length;
             let scopeTotal: number | null = $total;
             if ($activeCollection) {
@@ -23,7 +23,7 @@
                 scopeTotal = $folders.find(f => f[0] === $activeFolder)?.[1] ?? null;
             } else if ($activeSmartCollection) {
                 scopeTotal = $activeSmartCollection.image_count;
-            } else if ($activeDetectedClass) {
+            } else if ($activeDetectedClass || $activeReferencedFolder) {
                 scopeTotal = null;
             }
             if (scopeTotal !== null) {

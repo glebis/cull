@@ -67,3 +67,15 @@ it('keeps unsaved searches distinct from saved smart collections', () => {
 it('formats the same count in rules, save confirmation and status', () => {
     expect([0, 1, 2].map(imageCountLabel)).toEqual(['0 images', '1 image', '2 images']);
 });
+
+it('keeps an offline source distinct from an empty library and still shows cached images', () => {
+    const offline = { ...loadedBase, scopeKind: 'offline' as const };
+    expect(resolveLibraryViewState(offline)).toBe('scope-empty');
+    expect(scopeEmptyCopy('offline')).toMatchObject({
+        title: 'This source is offline',
+        hint: expect.stringContaining('Locate folder'),
+        clearFilters: false,
+    });
+    expect(resolveLibraryViewState({ ...offline, imageCount: 1 })).toBe('loaded');
+    expect(resolveLibraryViewState({ ...offline, error: 'I/O error' })).toBe('error');
+});

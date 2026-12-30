@@ -5,7 +5,7 @@
 export type LibraryViewState = 'loading' | 'error' | 'empty' | 'scope-empty' | 'loaded';
 
 /** Mirrors the ImageScope discriminants in image-loading.ts. */
-export type LibraryScopeKind = 'all' | 'search' | 'smart' | 'collection' | 'detected-class' | 'folder' | 'filtered';
+export type LibraryScopeKind = 'all' | 'search' | 'smart' | 'collection' | 'detected-class' | 'folder' | 'offline' | 'filtered';
 
 export interface LibraryViewStateInput {
     /** A load is currently in flight. */
@@ -59,6 +59,12 @@ export function scopeEmptyCopy(scopeKind: LibraryScopeKind): ScopeEmptyCopy {
             return {
                 title: 'No images match this smart collection',
                 hint: 'Edit its rules or add matching images to the library',
+                clearFilters: false,
+            };
+        case 'offline':
+            return {
+                title: 'This source is offline',
+                hint: 'Reconnect the drive, or use Locate folder above if the files moved.',
                 clearFilters: false,
             };
         case 'folder':

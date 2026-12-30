@@ -1,8 +1,9 @@
 <script lang="ts">
+    import { referencedSources } from '$lib/referenced-sources';
     import { onDestroy } from 'svelte';
     import { convertFileSrc } from '@tauri-apps/api/core';
     import { open } from '@tauri-apps/plugin-dialog';
-    import { images, selectedIds, selectionAnchorIndex, focusedIndex, thumbnailSize, viewMode, gridGap, gridScrollTop, navigateTo, imageLoadState, showToast, totalCount, folders, gridPreset, GRID_PRESETS, activeSmartCollection, activeCollection, activeDetectedClass, activeFolder, minSizeFilter, clipboardMonitorStatus, showRejected, shortlistIds } from '$lib/stores';
+    import { images, selectedIds, selectionAnchorIndex, focusedIndex, thumbnailSize, viewMode, gridGap, gridScrollTop, navigateTo, imageLoadState, showToast, totalCount, folders, gridPreset, GRID_PRESETS, activeSmartCollection, activeCollection, activeDetectedClass, activeFolder, activeReferencedFolder, minSizeFilter, clipboardMonitorStatus, showRejected, shortlistIds } from '$lib/stores';
     import { loadMoreImagesForCurrentView } from '$lib/selection-view';
     import { importFolder as apiImportFolder, getImageCount, listFolders } from '$lib/api';
     import type { ImageWithFile } from '$lib/api';
@@ -410,6 +411,10 @@
         if ($activeCollection) return 'collection';
         if ($activeDetectedClass) return 'detected-class';
         if ($activeFolder) return 'folder';
+        if ($activeReferencedFolder) {
+            const source = $referencedSources.find(s => s.id === $activeReferencedFolder?.source_id);
+            return source?.offline_at ? 'offline' : 'folder';
+        }
         if ($minSizeFilter > 0) return 'filtered';
         return 'all';
     });
