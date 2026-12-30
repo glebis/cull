@@ -427,6 +427,9 @@ fn plan_for_catalog(db: &Database, q: &Request, cat: Catalog) -> Result<Plan, St
         if path == Path::new(&file.path) && cat.from.id == cat.to.id {
             return Err("Choose a different destination".into());
         }
+        // Recovery must leave a vacant slot for undo. A legacy media record
+        // with a noncanonical ID can own the old path without joining LINKS.
+        vacant(&db.conn.lock(), &cat.from, file)?;
         vacant(&db.conn.lock(), &cat.to, &next)?;
         if !path.try_exists().map_err(err)? {
             preview.missing.push(file.relative.clone());
@@ -573,6 +576,9 @@ fn commit_plan(
         .map(|l| l.image.as_str())
         .collect::<Vec<_>>()
         .join(",");
+    for original in &p.before.links {
+        vacant(&tx, &p.before.source, original)?;
+    }
     verify_targets(&tx, &p.after, &p.checks)?;
     undo::truncate_redo(&tx)?;
     write(&tx, &p.after)?;
@@ -914,6 +920,17 @@ mod tests {
             .unwrap();
         manager.undo(&db).unwrap().unwrap();
         manager.redo(&db).unwrap().unwrap();
+    }
+
+    #[test]
+    fn legacy_media_owner_must_not_make_recovery_irreversible() {
+        let (_dir, db, q, _) = fixture(1);
+        let planned = plan(&db, &q).unwrap();
+        db.conn.lock().execute("INSERT INTO media_files(id,media_asset_id,path,last_seen_at) SELECT 'other','asset',path,'then' FROM image_files WHERE id='file0'",[]).unwrap();
+        assert!(preview(&db, &q).is_err());
+        assert!(commit_plan(&db, &ActionManager::new(), &q, planned).is_err());
+        assert_eq!(catalog(&db.conn.lock(), &q).unwrap().files.len(), 1);
+        assert_eq!(db.count_undo_records().unwrap(), 0);
     }
 
     #[test]
