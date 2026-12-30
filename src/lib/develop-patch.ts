@@ -61,6 +61,7 @@ function updateWork(current:Retouch|undefined,patch:Manual,asset:Asset,edge:numb
     if (!Object.keys(patch).length) throw Error('Specify a retouch change.');
     const work={...current??emptyWork(),...patch};
     checkWork(work);
+    if (patch.strokes?.length&&!patch.strokes.some(s=>s.add)) throw Error('Paint an area before subtracting.');
     if (patch.ev!==undefined&&!work.strokes.length) throw Error('Light needs exposure strokes.');
     if (work.heals.length) {
         const {width,height}=asset;
@@ -185,6 +186,7 @@ export function editSession(current:CaptureDraft,p:SessionPatch,asset:Asset,m:Lo
             if(layer.texture)edit.enamelDetail=layer.texture;else delete edit.enamelDetail;
         }
         if(layer.cuts){
+            if(layer.cuts.length&&!layer.cuts.some(s=>!s.add))throw Error('Subtract an area before restoring it.');
             if(layer.cuts.length)edit.cuts=layer.cuts;else delete edit.cuts;
         }
     }

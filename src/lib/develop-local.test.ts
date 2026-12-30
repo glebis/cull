@@ -93,6 +93,10 @@ describe('local photography patches',()=>{
         expect(()=>editSession(result,{layer:{evenness:12}},asset,masks)).toThrow();
         expect(()=>editSession(result,{layer:{opacity:20}},asset,{...masks,source:'b'.repeat(64)})).toThrow();
         expect(()=>editSession(result,{layer:{texture:55}},asset,null)).toThrow();
+        expect(()=>editRecipe(fresh(),{retouch:{strokes:[erase]}},asset)).toThrow(/Paint/);
+        expect(()=>editSession(result,{retouch:{strokes:[erase]}},asset,masks)).toThrow(/Paint/);
+        expect(()=>editSession(result,{layer:{cuts:[brush]}},asset,masks)).toThrow(/Subtract/);
+        expect(editSession(result,{layer:{cuts:[erase,brush]}},asset,masks).captureRetouch?.cuts).toEqual([erase,brush]);
         expect(()=>editSession(result,{layer:{texture:120}},asset,masks)).toThrow();
     });
     it('maps the actual print and portrait canvases',()=>{

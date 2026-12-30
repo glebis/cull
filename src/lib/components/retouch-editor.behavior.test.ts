@@ -1,0 +1,95 @@
+// @vitest-environment jsdom
+import { afterAll, afterEach, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
+import { emptyWork, projection, type LocalEdits } from '../retouch';
+import RetouchEditor from './RetouchEditor.svelte';
+
+const proto=HTMLDialogElement.prototype;
+const original=Object.getOwnPropertyDescriptors(proto);
+afterAll(()=>{
+    for (const key of ['showModal','close'] as const) {
+        if(original[key])Object.defineProperty(proto,key,original[key]);
+        else Reflect.deleteProperty(proto,key);
+    }
+});
+afterEach(()=>{
+    cleanup();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+});
+
+function openEditor(imported?:string) {
+    vi.stubGlobal('ResizeObserver',class {observe(){} unobserve(){} disconnect(){}});
+    Object.assign(proto,{
+        showModal(this:HTMLDialogElement){this.open=true;},
+        close(this:HTMLDialogElement){this.open=false;}
+    });
+    const commit=vi.fn<(value:LocalEdits)=>void>();
+    render(RetouchEditor,{
+        label:'portrait.RAF',imported,initial:{work:emptyWork(),cuts:[]},commit,dismiss:vi.fn(),
+        paint:(canvas)=>{
+            canvas.width=400;canvas.height=300;
+            return projection(400,300);
+        }
+    });
+    const stage=screen.getByRole('application');
+    const canvas=screen.getByLabelText('Retouch preview');
+    canvas.getBoundingClientRect=()=>new DOMRect(10,20,400,300);
+    stage.setPointerCapture=vi.fn();
+    stage.hasPointerCapture=()=>false;
+    async function stamp(opts:MouseEventInit={}){
+        for (const type of ['pointerdown','pointerup']) {
+            await fireEvent(stage,Object.assign(
+                new MouseEvent(type,{bubbles:true,clientX:200,clientY:150,button:0,...opts}),
+                {pointerId:1,isPrimary:true}
+            ));
+        }
+    }
+    return {commit,stamp};
+}
+const button=(name:string)=>screen.getByRole('button',{name}) as HTMLButtonElement;
+const light=(n:number)=>fireEvent.input(screen.getByRole('slider',{name:/Light/}),{target:{value:String(n)}});
+
+it('treats an unpainted EV as a tool setting and only applies the intended edit',async()=>{
+    const {stamp,commit}=openEditor();
+    await fireEvent.click(screen.getByRole('checkbox',{name:'Show mask'}));
+    await light(-.1);
+    expect(button('Apply').disabled).toBe(true);
+    await stamp();
+    expect(button('Apply').disabled).toBe(false);
+    await fireEvent.click(button('Clear paint'));
+    expect(button('Apply').disabled).toBe(true);
+    await fireEvent.click(button('Undo retouch'));
+    await fireEvent.click(button('Apply'));
+    expect(commit).toHaveBeenCalledOnce();
+    const {work}=commit.mock.calls[0][0];
+    expect(work.ev).toBe(-.1);
+    expect(work.strokes.map(s=>s.add)).toEqual([true]);
+});
+
+it('ignores a context click and refuses to subtract from an unpainted brush',async()=>{
+    const {stamp}=openEditor();
+    await stamp({ctrlKey:true});
+    await stamp({button:2});
+    expect(button('Undo retouch').disabled).toBe(true);
+    await stamp({altKey:true});
+    expect(button('Apply').disabled).toBe(true);
+    expect(button('Clear paint').disabled).toBe(true);
+    expect(screen.getByText(/Paint an area first/)).toBeTruthy();
+    await fireEvent.click(button('Subtract'));
+    await stamp();
+    expect(button('Undo retouch').disabled).toBe(true);
+});
+
+it('allows restoration of a Session mask only after subtraction',async()=>{
+    const {stamp,commit}=openEditor('Teeth');
+    await fireEvent.click(button('Restore'));
+    await stamp();
+    expect(button('Undo retouch').disabled).toBe(true);
+    expect(screen.getByText(/Subtract an area first/)).toBeTruthy();
+    await stamp({altKey:true});
+    expect(button('Apply').disabled).toBe(false);
+    await stamp({clientX:193});
+    await fireEvent.click(button('Apply'));
+    expect(commit.mock.calls[0][0].cuts.map(s=>s.add)).toEqual([false,true]);
+});

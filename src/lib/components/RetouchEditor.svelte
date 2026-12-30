@@ -45,7 +45,11 @@
     const pen=$derived(view.radius(radius));
     const points=$derived(drag?.kind==='stroke' ? drag.points.map(p=>view.project(p).join(',')).join(' ') : '');
     const layer=$derived(mode==='imported'?current.cuts:current.work.strokes);
-    const dirty=$derived(!same(start,current));
+    // Light can be prepared before painting, but without exposure strokes
+    // there is nothing to apply. This must also hold after clearing a layer.
+    const applied=$derived(current.work.strokes.length ? current :
+        {...current,work:{...current.work,ev:start.work.ev}});
+    const dirty=$derived(!same(start,applied));
     const selectedSpot=$derived(current.work.heals[selected]);
     const hint=$derived(moving?'Drag to pan':before?'Retouch hidden':healing ?
         choosing?'Click an area to sample':sample?'Click a spot to repair':selectedSpot?
@@ -118,7 +122,7 @@
         if (drag || !dirty) return;
         before=overlay=false;
         redraw();
-        if (!failure) commit(current);
+        if (!failure) commit(applied);
     }
     function choose(next:Mode){
         if(drag)return;
@@ -196,7 +200,7 @@
         return Math.hypot(u-x,v-y);
     }
     function down(e:PointerEvent){
-        if (!e.isPrimary || e.button!==0) return;
+        if (!e.isPrimary || e.button!==0 || e.ctrlKey) return;
         if (drag) {
             if(drag.id!==e.pointerId) return;
             abort();
@@ -246,6 +250,14 @@
         if (!end||d.kind==='move')return;
         const moved=distance(d.start,end)*scale>2;
         if (d.kind==='stroke') {
+            // Local brushes start empty. Imported masks start with their
+            // original coverage. Neither has anything to undo at first.
+            if(mode==='local'&&!d.add&&!layer.some(s=>s.add)){
+                error='Paint an area first, then subtract.';return;
+            }
+            if(mode==='imported'&&d.add&&!layer.some(s=>!s.add)){
+                error='Subtract an area first, then restore.';return;
+            }
             const s:Stroke={points:d.points,radius:brush,add:d.add};
             if (mode==='imported')record({...current,cuts:[...current.cuts,s]});
             else record({...current,work:{...current.work,strokes:[...current.work.strokes,s]}});
@@ -404,10 +416,10 @@
                     <h3>Local exposure</h3>
                 {/if}
                 <div class="tabs" role="group" aria-label="Brush action">
-                    <button aria-pressed={!subtract} onclick={()=>{subtract=false;panMode=false;before=false;queue()}}>
+                    <button aria-pressed={!subtract} onclick={()=>{subtract=false;error='';panMode=false;before=false;queue()}}>
                         {mode==='imported'?'Restore':'Add'}
                     </button>
-                    <button aria-pressed={subtract} onclick={()=>{subtract=true;panMode=false;before=false;queue()}}>Subtract</button>
+                    <button aria-pressed={subtract} onclick={()=>{subtract=true;error='';panMode=false;before=false;queue()}}>Subtract</button>
                 </div>
             {/if}
             <label title="Diameter relative to the short side of the original · [ ]">Size
