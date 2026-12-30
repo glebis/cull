@@ -1043,8 +1043,16 @@
         });
         if (import.meta.env.CULL_NATIVE_INTERACTION_SMOKE) {
             initPromise.finally(() => {
-                import('$lib/native-interaction-smoke')
-                    .then(({ runNativeInteractionSmoke }) => runNativeInteractionSmoke())
+                getAppSetting('recovery_disconnect_smoke')
+                    .then(async enabled => {
+                        if (enabled === '1') {
+                            const { observeRecovery } = await import('$lib/native-recovery-smoke');
+                            await observeRecovery();
+                        } else {
+                            const { runNativeInteractionSmoke } = await import('$lib/native-interaction-smoke');
+                            await runNativeInteractionSmoke();
+                        }
+                    })
                     .catch(e => console.error('[native-interaction-smoke] failed to start:', e));
             }).catch(() => {});
         }

@@ -135,6 +135,9 @@ export interface LoupeImagePathCandidate {
 }
 
 const CULL_APP_DIRS = ['/com.glebkalinin.cull/', '/com.glebkalinin.cull.develop/'];
+if (import.meta.env.CULL_NATIVE_INTERACTION_SMOKE) {
+    CULL_APP_DIRS.push('/com.glebkalinin.cull.interaction-smoke/');
+}
 
 function normalizeAssetPath(path: string): string {
     return path.replace(/\\/g, '/');

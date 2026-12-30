@@ -1,4 +1,11 @@
 fn main() {
+    println!("cargo:rustc-check-cfg=cfg(cull_native_smoke)");
+    println!("cargo:rerun-if-env-changed=CULL_NATIVE_INTERACTION_SMOKE");
+    if std::env::var("CULL_NATIVE_INTERACTION_SMOKE").as_deref() == Ok("1")
+        && std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos")
+    {
+        println!("cargo:rustc-cfg=cull_native_smoke");
+    }
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         println!("cargo:rerun-if-changed=src/develop.m");
         println!("cargo:rerun-if-changed=src/master.m");

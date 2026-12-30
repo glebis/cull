@@ -28,6 +28,34 @@ directory from hydrating one worktree with paths pre-bundled in another
 worktree, and prevents a running dev server from sharing optimized modules with
 the native-smoke build.
 
+## Live recovery disconnect on macOS
+
+The packaged gate also runs `tests/native/recovery-disconnect.py` in a fresh
+private home. To repeat just this phase after the packaged smoke build, run
+
+```bash
+python3 tests/native/recovery-disconnect.py src-tauri/target/release/bundle/macos/Cull.app/Contents/MacOS/cull
+```
+
+Use a logged-in macOS GUI session and Python 3.9 or later. No screen recording,
+Accessibility access, third-party Python packages or existing catalog are needed.
+The driver checks the smoke bundle identifier, creates its own profile and stops
+only the process it launches. Keep the temporary path short for macOS Unix sockets.
+
+For both apply and undo, the test pauses the transaction before commit, closes
+the real local MCP client, waits for the server to read EOF and verifies that a
+separate SQLite reader still sees the previous mapping. It then releases the
+worker and checks the same mounted grid and History, decoded thumbnails, event
+count, journal, redo cursor, audit and hashes of the synthetic originals. The
+UI probe performs one initial load and never forces a refresh after a mutation.
+EOF proves transport closure. The separate Rust dispatcher cancellation test
+covers dropping the async waiter even when the transport drains its handlers.
+
+The barriers and socket observer compile only in macOS builds made with
+`CULL_NATIVE_INTERACTION_SMOKE=1`. The recovery phase additionally requires
+`CULL_RECOVERY_DISCONNECT` and an unused isolated profile. On failure check
+the named timeout and the app log tail printed by the driver.
+
 ## Browser smoke classification
 
 **Current browser-suite classification: pre-push manual gate plus machine-classified release CI.**

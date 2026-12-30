@@ -122,3 +122,6 @@ PYVERIFY
 done
 
 echo "[native-smoke] PASS including process restart"
+
+# Use a fresh private catalog, independent of the two restart phases.
+python3 "$repo_root/tests/native/recovery-disconnect.py" "$app_binary"
