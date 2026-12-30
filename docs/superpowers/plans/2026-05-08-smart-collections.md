@@ -8,7 +8,7 @@
 
 **Tech Stack:** Rust (rusqlite, serde, serde_json, regex), SvelteKit 5, Svelte 5 stores, Tauri 2 commands.
 
-**Spec:** `docs/smart-collections-design-brief.md` (v2)
+**Spec:** `docs/archive/smart-collections-design-brief.md` (v2)
 
 ---
 

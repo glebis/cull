@@ -44,7 +44,9 @@ docs/internal/
 .playwright-mcp/
 .beads/
 .superpowers/
-.impeccable/live/sessions/
+/.claude/
+/.vscode/
+/.impeccable/
 .worktrees/
 .tdd-state.json
 

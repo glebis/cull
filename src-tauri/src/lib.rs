@@ -20,6 +20,8 @@ mod picks_quit;
 mod plugins;
 pub mod preview;
 pub mod raw;
+#[cfg(cull_native_smoke)]
+mod recovery_smoke;
 mod services;
 #[cfg(target_os = "macos")]
 mod single_instance;
@@ -464,6 +466,17 @@ pub fn run() {
                 .path()
                 .app_data_dir()
                 .map_err(|e| format!("failed to get app data dir: {}", e))?;
+            #[cfg(cull_native_smoke)]
+            if recovery_smoke::active() {
+                let id = &app.config().identifier;
+                let home = recovery_smoke::profile(id)?;
+                if app_data_dir != home.join("Library/Application Support").join(id) {
+                    return Err("Unexpected smoke profile".into());
+                }
+                app.listen("recovery-smoke-ui", |event| {
+                    eprintln!("RECOVERY_UI {}", event.payload());
+                });
+            }
             std::fs::create_dir_all(&app_data_dir)
                 .map_err(|e| format!("failed to create app data dir: {}", e))?;
 
@@ -494,6 +507,10 @@ pub fn run() {
                 return Err(format!("folder rename recovery failed: {error}").into());
             }
 
+            #[cfg(cull_native_smoke)]
+            if recovery_smoke::active() {
+                recovery_smoke::seed(&db, &app_data_dir)?;
+            }
             let model_dir = app_data_dir.join("models");
             let embedding_engine = Mutex::new(EmbeddingEngine::new(&model_dir));
             let detection_engine = Mutex::new(DetectionEngine::new_yolo(&model_dir));
@@ -504,6 +521,8 @@ pub fn run() {
             } else {
                 "cull"
             };
+            #[cfg(cull_native_smoke)]
+            let service = if recovery_smoke::active() { "cull-recovery-smoke" } else { service };
             let secrets = Box::new(KeychainStore::new(service));
             // Persist job lifecycle rows so interrupted jobs are reported as
             // failed on the next start.

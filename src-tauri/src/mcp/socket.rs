@@ -56,6 +56,8 @@ pub async fn start_socket_server(
             let mcp = CullMcp::new(handle.clone());
             let (read, write) = tokio::io::split(stream);
 
+            #[cfg(cull_native_smoke)]
+            let read = crate::recovery_smoke::ObserveEof(read);
             match mcp.serve((read, write)).await {
                 Ok(server) => {
                     if let Err(e) = server.waiting().await {
