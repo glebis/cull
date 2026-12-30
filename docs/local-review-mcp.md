@@ -2,6 +2,28 @@
 
 Connect to the desktop socket and run `tools/list` first. The desktop tools below operate on the open catalog. Use the returned input schemas for exact arguments. A client with socket access can change the catalog. Show proposed changes and get the user's agreement before sending a confirmation.
 
+## Review a burst before making picks
+
+In Grid, select 1–100 still photos and choose **First pass** in the status bar. With no selection, the review uses the loaded grid if it fits the limit. Include burst peers in the selection. **Analyze missing** measures quality. The review uses existing similarity groups and leaves ungrouped or ambiguous frames for you.
+
+Warnings leave the first pass unchanged until you act. Protect an intentional blur with **Mark keeper**, or compare a warning with the sharpest measured peer. Use **P** and **N** to move, **K** to keep, **D** to set aside, and **⌘Z** to undo the last change. Double-click to inspect a detail, unlink to align, then relink. RAW comparisons use the available preview. Pair views persist locally. **Reset pair** affects only the open comparison.
+
+**Deferred** lets you restore one frame or all deferred frames in scope. These marks live in the catalog separately from stars and accept/reject decisions. **Preset selection** previews Event v1 before appending picks to a manual collection. It leaves keepers and deferred frames for review. The separate shortlist presets also skip deferred frames.
+
+The local MCP equivalent uses explicit image IDs in a fixed order. Replace example IDs with catalog IDs and use the exact preview token returned by the first call.
+
+```json
+{"name":"preview_first_pass","arguments":{"image_ids":["a","b","c"]}}
+```
+
+Check each frame’s warning, protection, sharpest peer and current choice. Only pending warnings can be deferred. For example, if b is flagged and the user wants it set aside, send the following request.
+
+```json
+{"name":"update_first_pass","arguments":{"scope":{"image_ids":["a","b","c"]},"changes":{"b":"deferred"},"preview_token":"TOKEN","confirm":true}}
+```
+
+The response includes the updated preview. Use its token for the next change. Choices are `keeper`, `deferred`, `restored` (from deferred), `pending` (clear), and `undo` (one level per image). To restore all, map every deferred ID in scope to `restored`. Refresh after a conflict. Preview the event selection again after changing marks.
+
 ## Make a shortlist
 
 Ask for a preview with a collection ID from the catalog, or explicitly use the entire library.

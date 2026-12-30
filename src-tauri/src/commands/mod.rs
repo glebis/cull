@@ -21,6 +21,7 @@ pub mod exchange;
 pub mod export;
 pub mod eyes;
 pub mod files;
+pub mod first_pass;
 pub mod generation;
 pub mod import;
 pub mod jobs;

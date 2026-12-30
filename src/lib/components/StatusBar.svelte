@@ -1,4 +1,6 @@
 <script lang="ts">
+    import FirstPass from './FirstPass.svelte';
+    let reviewing = $state(false);
     import { imageCountLabel } from '$lib/library-view-state';
     import { viewMode, totalCount, images, selectedCount, statusHint, activeCollection, collections, activeFolder, folders, activeSmartCollection, activeDetectedClass, activeReferencedFolder, imageLoadState, showDetectionBoxes, nsfwMode, shortcutsOpen, undoHistoryOpen, agentPanelPinned, agentPanelVisible } from '$lib/stores';
     import { previewDisplayBlanked, previewDisplayFrozen, previewDisplayWebStreamStatus } from '$lib/preview-display-store';
@@ -100,6 +102,9 @@
 
 <div class="statusbar" class:quiet={$viewMode==='grid'}>
     <div class="left">
+        {#if $viewMode==='grid' && $images.length}
+            <button type="button" class="shortcut-button" onclick={()=>reviewing=true} title="Review selected photos or up to 100 loaded photos">First pass</button>
+        {/if}
         {#if $viewMode!=='grid'}<span class="mode">{$modeLabel}</span>{/if}
         {#if $collectionName}
             <span class="sep">|</span>
@@ -167,6 +172,7 @@
     </div>
 </div>
 
+{#if reviewing}<FirstPass close={()=>reviewing=false}/>{/if}
 <style>
     .statusbar {
         height: 32px;

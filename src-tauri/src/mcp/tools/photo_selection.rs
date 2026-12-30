@@ -18,7 +18,7 @@ pub(super) fn router() -> ToolRouter<CullMcp> {
 
 #[derive(Deserialize, Serialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct Request {
+pub(crate) struct Request {
     /// Use event-v1. Rank by stars, then exposure, then focus, then ascending ID.
     preset: String,
     /// Unique explicit library IDs. No implicit whole-catalog selection.
@@ -41,7 +41,7 @@ struct Request {
 }
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct Save {
+pub(crate) struct Save {
     request: Request,
     preview_token: String,
     /// Must be true. Append only the selected IDs to the previewed collection.
@@ -59,6 +59,7 @@ struct Evidence {
     exposure: Option<f64>,
     version: Option<String>,
     analyzed: Option<String>,
+    first_pass: Option<String>,
     groups: Vec<(String, String, String)>,
 }
 fn evidence(db: &Connection, id: &str) -> rusqlite::Result<Option<Evidence>> {
@@ -68,7 +69,7 @@ fn evidence(db: &Connection, id: &str) -> rusqlite::Result<Option<Evidence>> {
              SELECT 1 FROM image_files f
              WHERE f.image_id=i.id AND f.missing_at IS NULL AND f.library_member=1
          ), s.star_rating, s.decision, q.focus_score, q.exposure_score,
-         q.analyzer_version, q.analyzed_at
+         q.analyzer_version, q.analyzed_at, (SELECT value FROM app_settings WHERE key='first-pass.v1.'||i.id)
          FROM images i
          LEFT JOIN selections s ON s.image_id=i.id AND s.project_id='__global__'
          LEFT JOIN image_quality_metrics q ON q.image_id=i.id WHERE i.id=?1",
@@ -84,6 +85,7 @@ fn evidence(db: &Connection, id: &str) -> rusqlite::Result<Option<Evidence>> {
                     exposure: r.get(5)?,
                     version: r.get(6)?,
                     analyzed: r.get(7)?,
+                    first_pass: r.get(8)?,
                     groups: vec![],
                 })
             },
@@ -174,6 +176,11 @@ fn run(db: &mut Connection, mut req: Request, token: Option<String>) -> Result<S
         if let Some(v) = row {
             item["metrics"] =
                 json!({"stars":v.stars,"focus":v.focus,"exposure":v.exposure,"analyzer":v.version});
+            match v.first_pass.as_deref() {
+                Some("keeper") => reasons.push("first_pass_keeper"),
+                Some("deferred") => reasons.push("first_pass_deferred"),
+                _ => {}
+            }
             if !v.available {
                 reasons.push("unavailable")
             }
@@ -270,6 +277,30 @@ fn run(db: &mut Connection, mut req: Request, token: Option<String>) -> Result<S
     });
     tx.commit().map_err(sql_error)?;
     Ok(result.to_string())
+}
+#[tauri::command]
+pub(crate) async fn preview_event_selection(
+    state: tauri::State<'_, crate::AppState>,
+    request: Request,
+) -> Result<String, String> {
+    run(&mut state.db.conn.lock(), request, None)
+}
+#[tauri::command]
+pub(crate) async fn save_event_selection(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, crate::AppState>,
+    save: Save,
+) -> Result<String, String> {
+    if !save.confirm {
+        return Err("Explicit confirmation required".into());
+    }
+    let result = run(
+        &mut state.db.conn.lock(),
+        save.request,
+        Some(save.preview_token),
+    )?;
+    let _ = app.emit("collections-changed", ());
+    Ok(result)
 }
 #[tool_router(router = photo_selection_router)]
 impl CullMcp {

@@ -75,7 +75,7 @@ impl Criteria {
         );
         ensure!(self.scope=="library"||db.query_row("SELECT EXISTS(SELECT 1 FROM projects WHERE id=?1 AND coalesce(collection_type,'manual')='manual')",[&self.scope],|r|r.get::<_,bool>(0))?,"Unknown manual collection");
         let mut query=db.prepare("SELECT i.id,coalesce(s.star_rating,0),q.focus_score,q.exposure_score,
- (SELECT json_group_array(group_id) FROM (SELECT group_id FROM image_similarity_group_items WHERE image_id=i.id ORDER BY group_id)),i.sha256_hash,s.decision
+ (SELECT json_group_array(group_id) FROM (SELECT group_id FROM image_similarity_group_items WHERE image_id=i.id ORDER BY group_id)),i.sha256_hash,s.decision,(SELECT value FROM app_settings WHERE key='first-pass.v1.'||i.id)
  FROM images i LEFT JOIN selections s ON s.image_id=i.id AND s.project_id='__global__'
  LEFT JOIN image_quality_metrics q ON q.image_id=i.id AND q.analyzer_version=?2
  WHERE (?1='library' OR EXISTS(SELECT 1 FROM collection_items c WHERE c.collection_id=?1 AND c.image_id=i.id))
@@ -89,6 +89,7 @@ impl Criteria {
         let mut digest = Sha256::new();
         digest.update(serde_json::to_vec(self)?);
         let mut eligible = Vec::new();
+        let mut deferred = 0;
         let (mut total, mut missing, mut rejected, mut below, mut duplicates) = (0, 0, 0, 0, 0);
         while let Some(r) = rows.next()? {
             total += 1;
@@ -104,11 +105,17 @@ impl Criteria {
                 groups: serde_json::from_str(&r.get::<_, String>(4)?)?,
             };
             let decision = r.get::<_, Option<String>>(6)?;
+            let first_pass = r.get::<_, Option<String>>(7)?;
             digest.update(serde_json::to_vec(&(
+                &first_pass,
                 &c,
                 r.get::<_, String>(5)?,
                 &decision,
             ))?);
+            if first_pass.as_deref() == Some("deferred") {
+                deferred += 1;
+                continue;
+            }
             if decision.as_deref() == Some("reject") {
                 rejected += 1;
                 continue;
@@ -178,7 +185,7 @@ impl Criteria {
         digest.update(serde_json::to_vec(&ids)?);
         let token = hex::encode(digest.finalize());
         Ok((
-            json!({"criteria":self,"thresholds":{"min_focus":f,"min_exposure":e,"min_stars":s,"limit":cap},"scanned":total,"already_rejected":rejected,"missing_required_measurements":missing,"below_threshold":below,"grouped_out":duplicates,"picks":picks,"preview_token":token,
+            json!({"criteria":self,"thresholds":{"min_focus":f,"min_exposure":e,"min_stars":s,"limit":cap},"scanned":total,"first_pass_deferred":deferred,"already_rejected":rejected,"missing_required_measurements":missing,"below_threshold":below,"grouped_out":duplicates,"picks":picks,"preview_token":token,
  "order":"Global stars, then enabled focus and exposure descending, then stable ID ascending.",
  "uncertainty":"Stored quality-v1 scores are estimates. Motion and creative exposure can be intentional. Missing required scores are left for review. Groups use existing similarity analysis only. No ratings or files changed."}),
             ids,

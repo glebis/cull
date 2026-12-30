@@ -2459,3 +2459,15 @@ export function previewFolderRecovery(request: RecoveryRequest) {
 export function applyFolderRecovery(request: RecoveryRequest, token: string) {
     return invoke<number>('apply_folder_recovery', { request, token });
 }
+
+import type { Choice, Review, Criteria, Picks } from './first-pass';
+export const readPass=(image_ids:string[])=>invoke<Review>('preview_first_pass',{scope:{image_ids}});
+export const writePass=(review:Review,changes:Record<string,Choice|'undo'>)=>invoke<Review>('update_first_pass',{input:{
+    scope:{image_ids:review.frames.map(f=>f.id)},preview_token:review.preview_token,changes,confirm:true
+}});
+export async function previewPicks(request:Criteria):Promise<Picks>{
+    return JSON.parse(await invoke<string>('preview_event_selection',{request}));
+}
+export async function savePicks({request,preview_token}:Picks):Promise<Picks>{
+    return JSON.parse(await invoke<string>('save_event_selection',{save:{request,preview_token,confirm:true}}));
+}

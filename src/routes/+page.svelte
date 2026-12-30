@@ -440,7 +440,7 @@
     function handleWindowKeydown(event: KeyboardEvent) {
         // Also cover the interval before the positioned menu receives focus.
         if (previewDisplayWindow || hasContextMenu()) return;
-        if (document.querySelector("dialog[data-today][open],dialog[data-develop][open]")) return;
+        if (document.querySelector("dialog[data-today][open],dialog[data-develop][open],dialog[data-first-pass][open]")) return;
         handleKeydown(event);
     }
 

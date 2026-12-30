@@ -2,6 +2,8 @@
 identifier = "app-read"
 description = "Allows read-only commands for browsing library state and metadata."
 commands.allow = [
+  "preview_first_pass",
+  "preview_event_selection",
   "check_library_health",
   "count_smart_collection",
   "develop_source",
