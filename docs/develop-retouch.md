@@ -17,7 +17,7 @@ This adjustment uses the RAF, with no pixels copied from a reference. A fully cl
 
 ## Check a master crop
 
-In **Compare versions**, choose **Inspect area** and turn off the mask overlay. **Actual pixels** requests the center of the imported area through the export renderer, one active-area pixel per display pixel. The center JPEG may have less resolution or different lens correction. Check the **Scaled JPEG** hint. The original and the Cull master share the same crop. This uses the file in place, writes no export and keeps the existing preview visible while rendering. Editing or resizing returns to the quick preview. **Cancel view** dismisses the request while an already-started decode may finish in the background.
+In **Compare versions**, click an eye or a detail on any photo to request the same point through the export renderer, one active-area pixel per display pixel. You can also choose **Inspect area** and then **Actual pixels** for the imported mask area. Hide the mask before checking pixels. The ungraded RAF follows the draft framing for comparison. Toggle **Crop** off to see the untrimmed frame. The center JPEG may have less resolution or different lens correction. Check the **Scaled JPEG** hint. The original and the Cull master share the same crop. This uses the file in place, writes no export and keeps the existing preview visible while rendering. Editing or resizing returns to the quick preview. **Cancel view** dismisses the request while an already-started decode may finish in the background.
 
 ## Paint or subtract
 

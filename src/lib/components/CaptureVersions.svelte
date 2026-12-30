@@ -10,7 +10,7 @@
     import { emptyWork, hasWork, paintedSource, projection, unit, type LocalEdits } from '$lib/retouch';
     import { afterExposure, decodePreview, exposedCanvas, paintedHighlights, type PreviewSource } from '$lib/capture-highlights';
     import { checkedMasks, inspectionWindow, paintRetouch, type LocalMasks } from '$lib/capture-retouch';
-    import { activeCrop, detailArea, detailPair, type Area } from '$lib/capture-detail';
+    import { activeCrop, detailArea, detailPair, inspectAt, type Area } from '$lib/capture-detail';
     import { paintColor } from '$lib/capture-color';
     import { fromCos } from '$lib/capture-draft';
     import {
@@ -82,6 +82,32 @@
     let actual=$state.raw<{area:Area;ratio:number;pixels:ReturnType<typeof detailPair>}>();
     let pendingDetail=$state(false), stopped=$state(false), detailError=$state('');
     let detailRequest=0;
+    let titleNode:HTMLElement;
+    let pendingView=$derived(pendingDetail && !stopped);
+    let canInspect=$derived(ready && !busy && !overlay && !discard && !maskError && !renderError && !publishing && !proposal && !editingLocal);
+    let spot=$state<{x:number;y:number;scale:number}>();
+    function inspect(e:MouseEvent,c:HTMLCanvasElement) {
+        if(!canInspect)return;
+        if(actual||pendingView){clearActual();magnify();return;}
+        const bounds=c.getBoundingClientRect();
+        const view:Area=detail && focus ? [focus.x*width,focus.y*height,focus.scale*width,focus.scale*height]
+            : activeCrop(width,height,c===proof?initial.crop:recipe.crop);
+        const target=inspectAt([bounds.left,bounds.top,bounds.width,bounds.height],
+            [c.width,c.height],view,[width,height],e.detail===0?undefined:[e.clientX,e.clientY]);
+        if(!target)return;
+        if(jpeg) {
+            const px=target.x*width,py=target.y*height;
+            for(const crop of [initial.crop,recipe.crop]){
+                const [x,y,w,h]=activeCrop(width,height,crop);
+                if(px<x || px>x+w || py<y || py>y+h) {
+                    detailError='Choose a point within both crops.';
+                    return;
+                }
+            }
+        }
+        spot=target;
+        void readActual(target);
+    }
     let staticFit='', layoutFrame=0;
 
     function clearActual(){
@@ -96,9 +122,9 @@
         }
     }
 
-    async function readActual() {
+    async function readActual(target=spot??focus) {
         if (actual || (pendingDetail && !stopped)) { clearActual();magnify();return; }
-        if (!detail || !focus || !ready || !start.parentElement || pendingDetail ||
+        if (!target || !ready || !start.parentElement || pendingDetail ||
             busy || discard || overlay || renderingBlocked()) return;
         const id=++detailRequest, generation=session;
         const ratio=window.devicePixelRatio || 1;
@@ -107,7 +133,7 @@
         pendingDetail=true;
         stopped=false;
         try {
-            const area=detailArea(width,height,recipe.crop,initial.crop,focus,
+            const area=detailArea(width,height,recipe.crop,jpeg ? initial.crop : recipe.crop,target,
                 [parent.clientWidth*ratio,parent.clientHeight*ratio]);
             const data=await captureSensor(args,recipe.captureBase==='srgb16-highlight-v2',
                 {recipe:JSON.stringify(recipe),area});
@@ -180,11 +206,14 @@
             return;
         }
         const area=detail && focus ? focus : null;
-        const key=JSON.stringify([slot,ratio,area,!!jpeg]);
+        const f=frame();
+        const key=JSON.stringify([slot,ratio,area,f,!!jpeg]);
         const x=(area?.x??0)*original.width,y=(area?.y??0)*original.height;
         const k=(area?.scale??1)*original.width;
         if (staticFit!==key) {
-            paintAtFit(start,original,area?[x,y,k,k*.75]:[0,0,original.width,original.height],slot,ratio);
+            // Keep the ungraded RAF and draft at the same scale. Toggling
+            // Crop changes the framing for both without editing the source.
+            paintAtFit(start,original,area?[x,y,k,k*.75]:[f.x,f.y,f.w,f.h],slot,ratio);
             if (jpeg) {
                 const base=frame(initial);
                 const {naturalWidth:w,naturalHeight:h}=jpeg;
@@ -193,7 +222,6 @@
             }
             staticFit=key;
         }
-        const f=frame();
         paintAtFit(closeup,result,area?[x-f.x,y-f.y,k,k*.75]:[0,0,result.width,result.height],slot,ratio);
     }
 
@@ -393,6 +421,7 @@
     function clearReference() {
         clearActual();
         jpeg = undefined;
+        spot=undefined;
         samples.clear();
         staticFit='';
         if (proof) proof.width=1;
@@ -506,6 +535,7 @@
         problem = '';
         discard = false;
         modal.showModal();
+        titleNode.focus({preventScroll:true});
         window.addEventListener('keydown', keys, true);
         window.addEventListener('develop-history', nativeHistory);
         try {
@@ -555,7 +585,7 @@
         }
         recipe=next;
         rememberCurve(recipe);
-        if (!keepView) overlay=detail=false;
+        if (!keepView) { overlay=detail=false;spot=undefined; }
         try { checkedMasks(masks??null,width,height,recipe.captureRetouch);maskError=''; }
         catch(err) {maskError=recipe.captureRetouch?String(err):'';}
         edited();
@@ -563,6 +593,7 @@
     }
     function startExport(){
         overlay=detail=false;
+        spot=undefined;
         receipt=undefined; exportError='';
         publishing=true; render();
     }
@@ -604,8 +635,16 @@
     <div class="entry"><span>{name}</span><button onclick={open}>Compare versions</button></div>
 {/if}
 <dialog bind:this={modal} data-develop oncancel={e => { e.preventDefault(); closeView(); }} aria-label="Compare versions">
+    {#snippet point(canvas:()=>HTMLCanvasElement,label:string)}
+        {#if canInspect}
+            <button class="point" class:back={!!actual} disabled={pendingDetail && stopped}
+                aria-label={actual?'Leave actual pixels':pendingView?'Cancel view':'Inspect '+label+' at actual pixels'}
+                title={actual?'Return to preview':pendingView?'Cancel view':'Click a point to inspect it at 1:1'}
+                onclick={e=>inspect(e,canvas())}></button>
+        {/if}
+    {/snippet}
     <header>
-        <strong>{title}</strong>
+        <strong bind:this={titleNode} tabindex="-1" title={title}>{title}</strong>
         <span role="status">{!ready ? problem ? '' : 'Loading previews…' : proposal ? (showBefore ? 'Before match' : 'Match preview') :
             switching ? 'Reprocessing highlights…' : exporting ? 'Rendering full resolution…' : publishing ? 'Export a copy' : saving ? 'Saving…' : dirty ? 'Unsaved changes' : info?.saved ? 'Saved in Cull' : 'Imported starting point'}</span>
         {#if discard}
@@ -629,24 +668,34 @@
     </header>
     <main>
         <section>
-            <strong>Original</strong>
+            <strong>Original RAF</strong>
             <div class="photo">
                 <canvas bind:this={original} hidden></canvas>
                 <canvas bind:this={start} hidden={!ready} aria-label={detail?'RAF detail':'Unedited RAF'}></canvas>
                 {#if !ready}<span>{problem ? 'RAF unavailable' : 'Decoding RAF…'}</span>{/if}
+                {@render point(()=>start,'original')}
             </div>
-            {#if ready && detail && focus}
-                <div class="detail-zoom">
+            <div class="view">
+                {#if ready && detail && focus}
+                    {#if !proposal && !publishing}
+                        <button disabled={busy||discard} onclick={()=>{detail=false;spot=undefined;render();}}>Fit frame</button>
+                    {/if}
                     <span>{actual ? '1:1' : 'Preview · '+(1/focus.scale).toFixed(1)+'×'}</span>
                     {#if !overlay && !proposal && !publishing}
                         <button aria-pressed={!!actual} disabled={busy || discard || !!maskError || !!renderError || (pendingDetail && stopped)}
                             title="Compare the same crop through the full-resolution export renderer"
-                            onclick={readActual}>{actual?'Back to area':pendingDetail&&!stopped?'Cancel view':'Actual pixels'}</button>
+                            onclick={()=>readActual()}>{actual?'Back to area':pendingDetail&&!stopped?'Cancel view':'Actual pixels'}</button>
                     {/if}
-                </div>
-            {:else}
-                {ready ? width+' × '+height+' · LibRaw' : 'RAF'}
-            {/if}
+                {:else if actual || pendingView}
+                    <span>{actual?'1:1':'Preview'}</span>
+                    <button disabled={busy||discard} onclick={()=>{clearActual();magnify();}}>{actual?'Fit frame':'Cancel view'}</button>
+                {:else}
+                    <span title={ready ? 'LibRaw · '+width+' × '+height : ''}>{ready ? outputWidth+' × '+outputHeight+(recipe.crop.some(Boolean)?' · Crop':' · LibRaw') : 'RAF'}</span>
+                    {#if ready && focus && !proposal && !publishing}
+                        <button disabled={busy || discard} onclick={()=>{spot=undefined;detail=true;render();}}>Inspect area</button>
+                    {/if}
+                {/if}
+            </div>
         </section>
         <section>
             <strong>Capture One</strong>
@@ -661,6 +710,7 @@
                     <span>{refError || (info && !info.exports.length ? 'No linked export' : 'Loading…')}</span>
                 {/if}
                 <canvas bind:this={proof} hidden={!jpeg} aria-label={detail?'Reference detail':'Capture One export'}></canvas>
+                {#if jpeg}{@render point(()=>proof,'Capture One')}{/if}
             </div>
             {#if info?.exports.length}
                 <select aria-label="Capture One export" title={selected?.label} value={index}
@@ -677,6 +727,7 @@
             <div class="photo">
                 <canvas bind:this={result} hidden></canvas>
                 <canvas bind:this={closeup} hidden={!ready} aria-label={detail?'Retouch detail':'Editable Cull preview'}></canvas>
+                {@render point(()=>closeup,'Cull Develop')}
                 {#if pendingDetail && !stopped}
                     <span class="render-wait" role="status">Rendering detail…</span>
                 {/if}
@@ -704,7 +755,7 @@
         {#if legacy}<p class="notice">This draft used the previous preview. Check the new sRGB render before saving or exporting.</p>{/if}
         {#if publishing}
             <fieldset class="output" disabled={exporting} oninput={() => exportError=''}>
-                <label>Name <input type="text" bind:value={filenameStem} maxlength="160" />.{format}</label>
+                <label>Name <span class="file"><input type="text" bind:value={filenameStem} maxlength="160" />.{format}</span></label>
                 <label>Format
                     <select bind:value={format}>
                         <option value="tif">TIFF · 16-bit</option>
@@ -712,7 +763,7 @@
                     </select>
                 </label>
                 {#if format === 'jpg'}
-                    <label>Quality <input type="range" min="70" max="100" step="1" bind:value={quality} />{quality}</label>
+                    <label>Quality <span class="file"><input type="range" min="70" max="100" step="1" bind:value={quality} /><span class="number">{quality}</span></span></label>
                 {/if}
                 <label>Folder
                     <select bind:value={destination}>
@@ -728,7 +779,7 @@
                 {#if proposal.captureColor}
                     <label>Color
                         <input type="range" min="0" max="100" value={proposal.captureColor.mix}
-                            oninput={e=>setMix(e.currentTarget.valueAsNumber)}/>{proposal.captureColor.mix}%
+                            oninput={e=>setMix(e.currentTarget.valueAsNumber)}/><span class="number">{proposal.captureColor.mix}%</span>
                     </label>
                 {/if}
                 {#if isFitted(proposal)}
@@ -743,13 +794,13 @@
         {:else}
             <fieldset class="grade" disabled={busy || discard || !!maskError}
                 oninput={rangeInput} onchange={()=>history?.endGesture()} onfocusout={()=>history?.endGesture()}>
-                <label>Exposure <input type="range" min="-4" max="4" step=".01" bind:value={recipe.adjust.basic[2]} />{recipe.adjust.basic[2].toFixed(2)} EV</label>
+                <label>Exposure <input type="range" min="-4" max="4" step=".01" bind:value={recipe.adjust.basic[2]} /><span class="number ev">{recipe.adjust.basic[2].toFixed(2)} EV</span></label>
                 <label>Vignette <input type="range" min="-4" max="4" step=".01" value={recipe.adjust.vignette??0}
-                    oninput={e => recipe.adjust.vignette=e.currentTarget.valueAsNumber}/>{(recipe.adjust.vignette??0).toFixed(2)}</label>
-                <label>Black <input type="range" min="0" max={recipe.adjust.levels[0][2]-1} bind:value={recipe.adjust.levels[0][0]}/>{recipe.adjust.levels[0][0]}</label>
-                <label>White <input type="range" min={recipe.adjust.levels[0][0]+1} max="255" bind:value={recipe.adjust.levels[0][2]}/>{recipe.adjust.levels[0][2]}</label>
+                    oninput={e => recipe.adjust.vignette=e.currentTarget.valueAsNumber}/><span class="number">{(recipe.adjust.vignette??0).toFixed(2)}</span></label>
+                <label>Black <input type="range" min="0" max={recipe.adjust.levels[0][2]-1} bind:value={recipe.adjust.levels[0][0]}/><span class="number">{recipe.adjust.levels[0][0]}</span></label>
+                <label>White <input type="range" min={recipe.adjust.levels[0][0]+1} max="255" bind:value={recipe.adjust.levels[0][2]}/><span class="number">{recipe.adjust.levels[0][2]}</span></label>
                 {#if recipe.captureColor}
-                    <label>Color <input type="range" min="0" max="100" bind:value={recipe.captureColor.mix}/>{recipe.captureColor.mix}%</label>
+                    <label>Color <input type="range" min="0" max="100" bind:value={recipe.captureColor.mix}/><span class="number percent">{recipe.captureColor.mix}%</span></label>
                 {/if}
                 {#if fittedCurve || initial.adjust.points[0]}
                     <label>Curve
@@ -777,37 +828,34 @@
             {#if masks && !maskError}
                 <fieldset class="retouch" disabled={busy || discard}
                     oninput={rangeInput} onchange={()=>history?.endGesture()} onfocusout={()=>history?.endGesture()}>
-                    <label title={masks.teeth ? (recipe.captureRetouch && !recipe.captureRetouch.protectLips ?
+                    <label class="local-name" title={masks.teeth ? (recipe.captureRetouch && !recipe.captureRetouch.protectLips ?
                         'Legacy teeth adjustment. Enable lip protection to spare red and pink areas.' :
-                        'Cull approximation with lip protection. Inspect the mask before export.') : undefined}>
+                        'Cull approximation with lip protection. Inspect the mask before export.') : 'Evenness on the imported skin mask is a Cull approximation.'}>
                         <input type="checkbox" checked={!!recipe.captureRetouch && !recipe.captureRetouch.disabled}
                         onchange={e => toggleRetouch(e.currentTarget.checked)}/>
-                        {masks.teeth ? 'Teeth · Cull' : 'Skin · Cull approximation'}
+                        {masks.teeth && masks.skin ? 'Teeth & skin' : masks.teeth ? 'Teeth' : 'Skin'}
                     </label>
                     {#if recipe.captureRetouch && !recipe.captureRetouch.disabled}
                         {#if masks.teeth}
                             {#if !recipe.captureRetouch.protectLips}
                                 <button onclick={()=>{recipe.captureRetouch!.protectLips=true;edited();}}>Protect lips</button>
                             {/if}
-                            <label>Desaturate <input type="range" min="0" max="100" step=".1" bind:value={recipe.captureRetouch.amounts[0]}/>{recipe.captureRetouch.amounts[0].toFixed(1)}</label>
-                            <label>Brighten <input type="range" min="0" max="100" step=".1" bind:value={recipe.captureRetouch.amounts[1]}/>{recipe.captureRetouch.amounts[1].toFixed(1)}</label>
+                            <label>Desaturate <input type="range" min="0" max="100" step=".1" bind:value={recipe.captureRetouch.amounts[0]}/><span class="number decimal">{recipe.captureRetouch.amounts[0].toFixed(1)}</span></label>
+                            <label>Brighten <input type="range" min="0" max="100" step=".1" bind:value={recipe.captureRetouch.amounts[1]}/><span class="number decimal">{recipe.captureRetouch.amounts[1].toFixed(1)}</span></label>
                             <label title="Recover contrast within bright enamel. Zero keeps the original grade.">
                                 Texture
                                 <input aria-label="Teeth texture" type="range" min="0" max="100" step="1"
                                     value={recipe.captureRetouch.enamelDetail??0}
                                     oninput={e=>setTexture(e.currentTarget.valueAsNumber)}/>
-                                <span class="texture-value">{recipe.captureRetouch.enamelDetail??0}</span>
+                                <span class="number">{recipe.captureRetouch.enamelDetail??0}</span>
                             </label>
                         {/if}
                         {#if masks.skin}
-                            <label>Evenness <input type="range" min="0" max="100" step=".1" bind:value={recipe.captureRetouch.amounts[2]}/>{recipe.captureRetouch.amounts[2].toFixed(1)}</label>
+                            <label>Evenness <input type="range" min="0" max="100" step=".1" bind:value={recipe.captureRetouch.amounts[2]}/><span class="number decimal">{recipe.captureRetouch.amounts[2].toFixed(1)}</span></label>
                         {/if}
-                        <label>Opacity <input type="range" min="0" max="100" step=".1" bind:value={recipe.captureRetouch.amounts[3]}/>{recipe.captureRetouch.amounts[3].toFixed(1)}%</label>
+                        <label>Opacity <input type="range" min="0" max="100" step=".1" bind:value={recipe.captureRetouch.amounts[3]}/><span class="number decimal">{recipe.captureRetouch.amounts[3].toFixed(1)}%</span></label>
                     {/if}
-                    <div class="inspection">
-                        <button aria-pressed={overlay} onclick={()=>{overlay=!overlay;render();}}>{overlay?'Hide mask':'Show mask'}</button>
-                        <button disabled={!focus} aria-pressed={detail} onclick={()=>{detail=!detail;render();}}>{detail?'Fit frame':'Inspect area'}</button>
-                    </div>
+                    <button class="mask" aria-pressed={overlay} onclick={()=>{overlay=!overlay;render();}}>{overlay?'Hide mask':'Show mask'}</button>
                 </fieldset>
             {/if}
             {#if receipt}
@@ -826,6 +874,7 @@
                 <button onclick={() => finishMatch(false)}>Cancel</button>
                 <button class="primary" onclick={() => finishMatch(true)}>Apply match</button>
             {:else}
+                <button class="quiet" disabled={busy || discard} onclick={()=>rollBack(JSON.stringify(initial))}>Reset to import</button>
                 <div class="meta">
                     {#if recipe.captureReferenceId}
                         <span title={matched?.label}>Based on {matched ? filename(matched) : 'unavailable export'}</span>
@@ -836,10 +885,9 @@
                         </details>
                     {/if}
                 </div>
-                <button disabled={busy || discard} onclick={()=>rollBack(JSON.stringify(initial))}>Reset to import</button>
-                <button disabled={!dirty || busy || discard} onclick={()=>rollBack(baseline)}>Revert</button>
-                <button disabled={busy || discard || !!maskError || !!renderError || (!dirty && !!info?.saved && !legacy)} onclick={save}>Save draft</button>
-                <button class="primary" disabled={busy || discard || !!maskError || !!renderError} onclick={startExport}>Export copy…</button>
+                <button class="quiet" disabled={!dirty || busy || discard} onclick={()=>rollBack(baseline)}>Revert</button>
+                <button class:primary={dirty} disabled={busy || discard || !!maskError || !!renderError || (!dirty && !!info?.saved && !legacy)} onclick={save}>Save draft</button>
+                <button class:primary={!dirty} disabled={busy || discard || !!maskError || !!renderError} onclick={startExport}>Export copy…</button>
             {/if}
         </footer>
     {/if}
@@ -854,116 +902,149 @@
 </dialog>
 
 <style>
-    .entry,header,footer,fieldset,label,.summary { display:flex; align-items:center; gap:12px }
-    header { min-height:36px }
-    .history { display:flex; gap:6px }
+    .entry,header,footer,fieldset,label,.summary,.history,.view,.file { display:flex; align-items:center; gap:10px }
+    .entry { padding:6px 16px; justify-content:flex-end; color:var(--text-caption) }
+    .entry,dialog { font:13px/1.35 -apple-system,BlinkMacSystemFont,system-ui,sans-serif }
+    dialog {
+        --sheet:min(96vw,1800px);
+        --inset:20px;
+        --gap:12px;
+        --controls:354px;
+        --control-bg:color-mix(in srgb,var(--text) 8%,var(--surface));
+        /* Three aligned 4:3 wells. Other aspect ratios fit without cropping.
+           Reserve the same space through match, save and export. */
+        --photo-height:clamp(118px,min((var(--sheet) - 2px - 2 * var(--inset) - 2 * var(--gap)) / 4,94vh - var(--controls)),58vh);
+        width:var(--sheet); max-width:none;
+        min-height:min(94vh,calc(var(--photo-height) + var(--controls)));
+        max-height:94vh; overflow:auto;
+        margin:auto; padding:16px var(--inset);
+        border-radius:14px; background:var(--surface); border:1px solid var(--border);
+        color:var(--text); color-scheme:dark; font-variant-numeric:tabular-nums;
+    }
+    dialog[open] { display:flex; flex-direction:column }
+    dialog::backdrop { background:color-mix(in srgb,var(--bg) 84%,transparent) }
+    header { min-height:34px }
+    header strong { white-space:nowrap; max-width:42%; text-overflow:ellipsis; overflow:hidden; font-size:16px }
+    header span,footer span,.meta { flex:1; color:var(--text-caption); overflow-wrap:anywhere }
+    .history { gap:6px; padding-right:6px }
     .history button {
         display:grid; place-items:center; flex:none; width:32px; height:32px; padding:0; border-radius:50%;
     }
-    .history svg { width:17px; height:17px; fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round }
-    .entry { padding:6px 16px; justify-content:flex-end; color:var(--text-caption) }
-    dialog {
-        /* Keep all three photos fixed when loading, comparing and editing. */
-        --photo-height:clamp(120px, min(26vw, 94vh - 300px), 50vh);
-        min-height:min(94vh, calc(var(--photo-height) + 294px));
-        margin:auto; padding:20px; width:95vw; max-width:1800px; max-height:94vh; overflow:auto;
-        background:var(--surface); color:var(--text); border:1px solid var(--border); border-radius:14px;
-        font:13px/1.5 var(--font); color-scheme:dark;
-    }
-    dialog::backdrop { background:color-mix(in srgb,var(--bg) 84%,transparent) }
-    main { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:12px; padding:20px 0 4px }
-    section { text-align:center; color:var(--text-caption); min-width:0 }
+    .history svg { width:17px; height:17px; fill:none; stroke:currentColor; stroke-width:1.7; stroke-linecap:round; stroke-linejoin:round }
+    main { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:var(--gap); padding:16px 0 }
+    section { text-align:center; color:var(--text-caption); min-width:0; font-size:13px }
     .photo {
-        margin:12px 0; background:var(--bg); height:var(--photo-height); display:grid; place-items:center;
-        overflow:hidden; overflow-wrap:anywhere; grid-template:100% / 100%;
+        margin:8px 0; background:var(--bg); height:var(--photo-height); display:grid; place-items:center;
+        overflow:hidden; overflow-wrap:anywhere; grid-template:100% / 100%; position:relative;
     }
-    strong { color:var(--text); font-size:15px; overflow-wrap:anywhere }
     .photo > * { grid-area:1 / 1 }
+    strong { color:var(--text); font-size:14px; font-weight:600; overflow-wrap:anywhere }
     canvas { width:100%; height:100%; object-fit:contain; min-width:0; min-height:0 }
-    .notice,.receipt {color:var(--text-caption); overflow-wrap:anywhere; margin:8px 0}
-    .grade {
-        display:grid; grid-template-columns:repeat(2,minmax(0,1.16fr)) repeat(2,minmax(0,1fr));
-        gap:10px 24px; padding:14px 0;
+    .photo [hidden] { display:none }
+    .photo .point,.photo .point:hover:enabled {
+        position:absolute; inset:0; min-height:0; width:100%; height:100%;
+        padding:0; border:0; border-radius:0; background:transparent; cursor:zoom-in;
     }
-    .grade label { min-width:0; gap:9px; white-space:nowrap }
-    .grade input[type=range] { flex:1; min-width:36px; width:0 }
+    .photo .point.back,.photo .point.back:hover:enabled { cursor:zoom-out }
+    .photo .point:focus-visible { outline-offset:-3px }
+    header strong:focus { outline:none }
+    .view { gap:8px; min-height:30px; justify-content:center; flex-wrap:wrap }
+    .view span,.scaled { white-space:nowrap }
+    .render-wait { position:absolute; bottom:10px; background:#141617ed; color:#f4f4f4; font-size:13px;
+        padding:6px 12px; border-radius:8px; pointer-events:none }
+    .summary,fieldset { border:0; border-top:1px solid var(--border); min-width:0; flex-wrap:wrap; padding:12px 0; gap:12px 20px }
+    .grade { display:grid; grid-template-columns:repeat(2,minmax(0,1.18fr)) repeat(2,minmax(0,1fr)); gap:8px 24px }
     .grade select { flex:1; min-width:0 }
     .grade label:has(input[type=checkbox]) { justify-self:start }
-    .meta details[open] { max-height:120px; overflow:auto }
+    .retouch { padding:10px 0; gap:10px 18px }
+    .retouch label:not(.local-name) { flex:1 1 160px; max-width:320px }
+    .retouch label:first-of-type { font-weight:600 }
+    .retouch .mask { margin-left:auto; width:94px }
+    .notice,.receipt { color:var(--text-caption); overflow-wrap:anywhere; margin:8px 0 }
+    .summary { justify-content:center; padding:20px 0 }
+    .summary label { width:min(320px,100%) }
+    .output { display:grid; grid-template-columns:minmax(0,1.4fr) minmax(0,1fr) minmax(0,1fr); gap:18px; padding:20px 0 }
+    .output:has(input[type=range]) { grid-template-columns:minmax(0,1.4fr) minmax(0,.88fr) minmax(0,1fr) minmax(0,1fr) }
+    .output label { align-items:stretch; flex-direction:column; color:var(--text-caption) }
+    .file { height:32px; gap:6px }
+    .file input[type=text] { min-width:0; width:100%; height:100%; cursor:text }
+    footer { min-height:48px; border-top:1px solid var(--border); margin-top:auto; padding-top:14px; flex-wrap:wrap }
+    .meta { min-width:124px; display:flex; align-items:center; gap:6px 16px; flex-wrap:wrap }
+    .meta details[open] { flex-basis:100%; max-height:120px; overflow:auto }
     .meta details[open] summary { position:sticky; top:0; background:var(--surface); color:var(--text) }
-    .retouch { border-top:1px solid var(--border); gap:10px; padding:10px 0 }
-    .retouch input[type=range] { width:clamp(64px,5.75vw,110px) }
-    .inspection { display:flex; gap:8px; margin-inline-start:auto; flex-wrap:wrap }
-    .inspection button:last-child { min-width:calc(12ch + 22px) }
-    .retouch label { white-space:nowrap }
-    .texture-value { min-width:3ch; text-align:right }
-    .output { padding:18px 0 }
-    .output input[type=text] {width:clamp(130px,18vw,250px); cursor:text}
-    .photo [hidden] {display:none}
-    .photo {position:relative}
-    .scaled {white-space:nowrap; font-size:12px}
-    .detail-zoom {display:flex;gap:10px;justify-content:center;align-items:center;flex-wrap:wrap}
-    .render-wait {position:absolute;bottom:10px;background:#141617ed;color:#f4f4f4;font-size:13px;
-        padding:6px 12px;border-radius:8px;pointer-events:none}
+    summary { cursor:pointer }
+    [role=alert] { color:var(--orange); overflow-wrap:anywhere; margin:8px 0 }
     button,select,input[type=text] {
-        background:var(--surface); color:var(--text); border:1px solid var(--border);
-        border-radius:6px; padding:6px 10px; max-width:100%; white-space:nowrap; cursor:pointer;
-        font:inherit; min-height:32px;
+        appearance:none; background:var(--control-bg,var(--surface)); color:var(--text); border:1px solid transparent;
+        border-radius:6px; padding:5px 10px; max-width:100%; white-space:nowrap; cursor:pointer;
+        font:inherit; min-height:30px; line-height:18px;
     }
-    button:hover:enabled,select:hover:enabled { border-color:var(--blue) }
-    button:disabled,select:disabled { opacity:.55; cursor:default }
-    button:focus-visible,select:focus-visible { outline:2px solid var(--blue); outline-offset:3px }
-    .match,button[aria-pressed=true] { color:var(--blue); border-color:currentColor }
-    .primary { background:var(--blue); color:var(--bg); font-weight:600 }
+    .entry button { border-color:var(--border) }
+    select {
+        text-overflow:ellipsis; padding-right:30px;
+        background-image:linear-gradient(45deg,transparent 49%,currentColor 51%),
+            linear-gradient(135deg,currentColor 49%,transparent 51%);
+        background-position:right 15px center,right 10px center;
+        background-size:5px 5px; background-repeat:no-repeat;
+    }
+    .quiet { color:var(--text-caption); background:transparent }
+    footer .quiet:first-child { margin-left:-10px; text-decoration:underline; text-underline-offset:3px }
+    footer button:not(.quiet) { min-width:92px }
+    footer button:last-child { min-width:112px }
+    .meta span { max-width:34ch; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+    button:hover:enabled,select:hover:enabled { background-color:color-mix(in srgb,var(--text) 15%,var(--surface)); color:var(--text) }
+    button:disabled,select:disabled { opacity:.48; cursor:default }
+    button:focus-visible,select:focus-visible,input:focus-visible,summary:focus-visible { outline:2px solid var(--blue); outline-offset:2px }
+    .match,button[aria-pressed=true] { color:var(--blue) }
+    button[aria-pressed=true] { box-shadow:inset 0 0 0 1px currentColor; font-weight:600 }
+    .primary:enabled,.primary:hover:enabled { background:var(--blue); color:var(--bg); font-weight:600 }
     .danger { color:var(--red) }
-    .summary,fieldset { min-height:56px; border:0; flex-wrap:wrap; padding:16px 0; gap:18px }
-    label { gap:6px; font-variant-numeric:tabular-nums }
+    label { gap:8px; white-space:nowrap; min-width:0 }
+    .number { min-width:3.2ch; text-align:right; color:var(--text); font-variant-numeric:tabular-nums }
+    .number.ev { min-width:7.4ch }
+    .number.decimal { min-width:4.8ch }
+    .retouch label:last-of-type .number { min-width:6.5ch }
+    .grade .number.percent { min-width:4.9ch }
     input { accent-color:var(--blue) }
     input[type=range] {
-        width:clamp(72px,8vw,130px); appearance:none; background:none; cursor:pointer;
+        flex:1; width:0; min-width:44px; appearance:none; background:none; cursor:pointer;
         height:24px; border-radius:4px;
     }
-    input[type=range]::-webkit-slider-runnable-track {
-        height:4px; background:var(--text-secondary); border-radius:2px;
-    }
+    input[type=range]::-webkit-slider-runnable-track { height:4px; background:var(--text-secondary); border-radius:2px }
     input[type=range]::-webkit-slider-thumb {
-        appearance:none; display:block; margin-top:-5px;
-        border-radius:50%; width:14px; height:14px; background:var(--text);
-        box-shadow:0 0 0 1px var(--bg);
+        appearance:none; display:block; margin-top:-5px; border-radius:50%; width:14px; height:14px;
+        background:var(--text); box-shadow:0 0 0 1px var(--bg);
     }
     input[type=range]:disabled { opacity:.55; cursor:default }
-    input[type=range]:focus-visible { outline:2px solid var(--blue); outline-offset:2px }
-    @media (max-width:1120px) {
-        .grade { gap:8px 12px }
-        .grade label { gap:6px }
+    @media (max-width:1100px) {
+        dialog { --inset:16px; --gap:10px }
+        .grade { gap:8px 16px }
+        .retouch { gap:8px 14px }
+        .retouch label:not(.local-name) { flex-basis:146px }
+        .view,label { gap:6px }
+        .view button { padding-inline:7px }
+        .meta span { flex:1; min-width:136px }
     }
-    @media (max-width:800px) {
-        .grade { grid-template-columns:repeat(2,minmax(0,1fr)) }
-    }
-    @media (max-width:530px) {
-        .grade { grid-template-columns:1fr }
-    }
-    header span,footer span,.meta { flex:1; color:var(--text-caption); overflow-wrap:anywhere }
-    footer { min-height:56px; border-top:1px solid var(--border); padding-top:16px; flex-wrap:wrap }
-    .meta { min-width:120px }
-    summary { cursor:pointer }
-    [role=alert] { color:var(--orange); overflow-wrap:anywhere; margin-top:12px }
-    @media (max-width:1000px) {
-        dialog { --photo-height:clamp(120px, min(26vw, 94vh - 342px), 50vh);
-            min-height:min(94vh, calc(var(--photo-height) + 336px)) }
-        fieldset { gap:10px 14px }
+    @media (max-height:720px) {
+        dialog { --controls:310px; padding-block:12px }
+        main { padding:10px 0 }
+        .grade,.retouch { padding-block:8px }
+        footer { padding-top:10px; min-height:43px }
     }
     @media (max-width:900px) {
-        dialog { padding:14px; font-size:12px }
-        header,footer { gap:8px }
-        main { gap:8px }
+        dialog { --inset:12px; --gap:8px }
+        header,footer,.grade { gap:8px }
+        .view { font-size:12px; gap:4px }
+        .view button { padding-inline:5px }
+        .retouch { gap:8px 10px }
+        .retouch label:not(.local-name) { flex-basis:136px }
+        .meta { min-width:100px }
     }
-    @media (max-height:730px) {
-        dialog { --photo-height:clamp(115px,min(22vw,94vh - 405px),50vh); padding:14px 16px }
-        main { padding:8px 0 2px }
-        .photo { margin:7px 0 }
-        .grade,.retouch,.summary,.output { min-height:40px; padding:8px 0; gap:7px 12px }
-        .retouch { gap:7px 9px }
-        footer { min-height:44px; padding-top:10px; gap:10px }
+    @media (max-width:800px) {
+        .grade,.output,.output:has(input[type=range]) { grid-template-columns:repeat(2,minmax(0,1fr)) }
+        header { flex-wrap:wrap; min-height:auto }
+    }
+    @media (max-width:540px) {
+        .grade,.output,.output:has(input[type=range]) { grid-template-columns:1fr }
     }
 </style>
