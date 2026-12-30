@@ -1208,34 +1208,31 @@ impl ServerHandler for CullMcp {
 
             if recovery::handles(&tool_name) {
                 let handle = self.app_handle.clone();
-                let auth = self.auth.clone();
-                let session = self.recovery.clone();
-                let result = tauri::async_runtime::spawn_blocking(move || {
-                    let state = handle.state::<AppState>();
-                    session.call(&auth, &state.db, &state.action_manager, request)
-                })
-                .await
-                .map_err(|_| ErrorData::internal_error("Recovery task failed", None))?;
-                if result.is_ok()
-                    && matches!(
-                        tool_name.as_str(),
-                        "apply_folder_recovery" | "undo_folder_recovery"
-                    )
-                {
-                    if self
-                        .app_handle
-                        .emit_to("main", "recovery:committed", ())
-                        .is_err()
-                    {
-                        crate::safe_eprintln!("Recovery committed but the desktop refresh event could not be delivered");
-                    }
-                }
-                self.log_tool_call(
-                    &tool_name,
-                    None,
-                    if result.is_ok() { "ok" } else { "denied" },
-                );
-                return result;
+                let server = self.clone();
+                return recovery::dispatch(
+                    request,
+                    move |request| {
+                        let state = server.app_handle.state::<AppState>();
+                        let result = server.recovery.call(
+                            &server.auth,
+                            &state.db,
+                            &state.action_manager,
+                            request,
+                        );
+                        server.log_tool_call(
+                            &tool_name,
+                            None,
+                            if result.is_ok() { "ok" } else { "denied" },
+                        );
+                        result
+                    },
+                    move || {
+                        handle
+                            .emit_to("main", "recovery:committed", ())
+                            .map_err(|_| ())
+                    },
+                )
+                .await;
             }
             let call_context = ToolCallContext::new(self, request, context);
             let result = self.tool_router.call(call_context).await;
