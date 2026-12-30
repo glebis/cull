@@ -10,8 +10,8 @@ pub struct HeadlessContext {
 }
 
 impl HeadlessContext {
-    pub fn from_args(args: &CliArgs) -> Result<Self, String> {
-        let app_data_dir = resolve_app_data_dir(args)?;
+    pub fn from_args(args: &CliArgs, identifier: &str) -> Result<Self, String> {
+        let app_data_dir = resolve_app_data_dir(args, identifier)?;
         std::fs::create_dir_all(&app_data_dir).map_err(|e| {
             format!(
                 "Failed to create app data dir '{}': {}",
@@ -30,11 +30,31 @@ impl HeadlessContext {
     }
 }
 
-fn resolve_app_data_dir(args: &CliArgs) -> Result<PathBuf, String> {
+fn resolve_app_data_dir(args: &CliArgs, identifier: &str) -> Result<PathBuf, String> {
     if let Some(dir) = args.app_data_dir.clone() {
         return Ok(dir);
     }
     dirs::data_dir()
-        .map(|dir| dir.join("com.glebkalinin.cull"))
+        .map(|dir| dir.join(identifier))
         .ok_or_else(|| "No data dir is available on this system".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::Parser;
+
+    #[test]
+    fn catalog_follows_the_bundle_unless_the_client_supplies_a_directory() {
+        let mut args = CliArgs::parse_from(["cull"]);
+        let standard = resolve_app_data_dir(&args, "com.glebkalinin.cull").unwrap();
+        let develop = resolve_app_data_dir(&args, "com.glebkalinin.cull.develop").unwrap();
+        assert_ne!(standard, develop);
+        assert!(develop.ends_with("com.glebkalinin.cull.develop"));
+        args.app_data_dir = Some(PathBuf::from("fixture"));
+        assert_eq!(
+            resolve_app_data_dir(&args, "com.glebkalinin.cull.develop").unwrap(),
+            PathBuf::from("fixture")
+        );
+    }
 }

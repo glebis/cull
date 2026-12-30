@@ -1,0 +1,7 @@
+{
+  "identifier": "com.glebkalinin.cull.combined",
+  "productName": "Cull Combined",
+  "build": {"devUrl": null},
+  "bundle": {"macOS": {"signingIdentity": "Apple Development:"}, "createUpdaterArtifacts": false, "fileAssociations": []},
+  "plugins": {"deep-link": {"desktop": {"schemes": ["cull-combined"]}}}
+}

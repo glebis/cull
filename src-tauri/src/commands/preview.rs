@@ -47,6 +47,7 @@ pub async fn update_preview_state(
     overlay: PreviewOverlayConfig,
     frozen: Option<bool>,
     blanked: Option<bool>,
+    pdf_page_index: Option<u32>,
 ) -> Result<PreviewState, String> {
     let preview_state = state.preview_state.update(
         image_id,
@@ -56,6 +57,7 @@ pub async fn update_preview_state(
         overlay,
         frozen,
         blanked,
+        pdf_page_index,
     );
     app.emit(PREVIEW_STATE_CHANGED_EVENT, preview_state.clone())
         .map_err(|e| format!("Failed to emit preview state update: {}", e))?;
@@ -63,11 +65,20 @@ pub async fn update_preview_state(
 }
 
 #[tauri::command]
-pub async fn open_preview_display(app: AppHandle) -> Result<String, String> {
+pub async fn open_preview_display(
+    app: AppHandle,
+    for_capture: Option<bool>,
+) -> Result<String, String> {
+    let capture = for_capture.unwrap_or(false);
+    if capture && app.get_webview_window(PREVIEW_DISPLAY_LABEL).is_some() {
+        return Ok(PREVIEW_DISPLAY_LABEL.to_string());
+    }
     let window = ensure_preview_display_window(&app)?;
-    let _ = window.show();
-    let _ = window.set_focus();
     apply_saved_preview_display_placement(&app)?;
+    let _ = window.show();
+    if !capture {
+        let _ = window.set_focus();
+    }
     apply_saved_preview_display_always_on_top(&app)?;
     let _ = crate::menu::refresh_window_menu(&app);
     Ok(PREVIEW_DISPLAY_LABEL.to_string())
@@ -92,10 +103,42 @@ fn ensure_preview_display_window(app: &AppHandle) -> Result<WebviewWindow, Strin
         .min_inner_size(spec.min_width, spec.min_height)
         .title_bar_style(tauri::TitleBarStyle::Overlay)
         .hidden_title(true)
+        .visible(false)
+        .focused(false)
         .always_on_top(always_on_top)
         .build()
         .map_err(|e| format!("Failed to create Preview Display window: {}", e))?;
 
+    // A monitor disconnect can move the presentation onto the operator's screen.
+    // Hide it if the saved target no longer resolves. Only an explicit move reopens it.
+    let handle = app.clone();
+    window.on_window_event(move |event| {
+        if !matches!(
+            event,
+            tauri::WindowEvent::Moved(_) | tauri::WindowEvent::ScaleFactorChanged { .. }
+        ) {
+            return;
+        }
+        let Some(id) = handle
+            .state::<AppState>()
+            .db
+            .get_setting(PREVIEW_DISPLAY_MONITOR_SETTING)
+            .ok()
+            .flatten()
+        else {
+            return;
+        };
+        let candidates = preview_display_monitors(&handle)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|monitor| (monitor.id, monitor.name))
+            .collect::<Vec<_>>();
+        if crate::preview::window::resolve_preview_monitor(&id, &candidates).is_none() {
+            if let Some(window) = handle.get_webview_window(PREVIEW_DISPLAY_LABEL) {
+                let _ = window.hide();
+            }
+        }
+    });
     let icon_variant = app
         .state::<AppState>()
         .db
@@ -146,9 +189,10 @@ pub async fn list_preview_display_monitors(
 pub async fn place_preview_display(
     app: AppHandle,
     monitor_id: Option<String>,
-    fullscreen: bool,
+    fullscreen: Option<bool>,
 ) -> Result<String, String> {
     let window = ensure_preview_display_window(&app)?;
+    let fullscreen = fullscreen.unwrap_or(window.is_fullscreen().map_err(|e| e.to_string())?);
     let state = app.state::<AppState>();
     let effective_monitor_id = match monitor_id {
         Some(id) => Some(id),
@@ -160,6 +204,7 @@ pub async fn place_preview_display(
     drop(state);
 
     place_preview_display_window(&app, &window, effective_monitor_id.as_deref(), fullscreen)?;
+    window.show().map_err(|e| e.to_string())?;
     let state = app.state::<AppState>();
     if let Some(id) = effective_monitor_id {
         state
@@ -238,20 +283,33 @@ fn place_preview_display_window(
     let monitors = app
         .available_monitors()
         .map_err(|e| format!("Failed to list displays: {}", e))?;
-    let target = monitor_id
-        .and_then(|id| {
-            monitors
-                .iter()
-                .enumerate()
-                .find(|(index, monitor)| monitor_key(*index, monitor) == id)
-                .map(|(_, monitor)| monitor)
-        })
-        .or_else(|| monitors.first())
-        .ok_or_else(|| "No displays available".to_string())?;
-
+    let current = window.current_monitor().map_err(|e| e.to_string())?;
+    let target = if let Some(saved) = monitor_id {
+        let candidates = monitors
+            .iter()
+            .enumerate()
+            .map(|(i, m)| (monitor_key(i, m), m.name().cloned()))
+            .collect::<Vec<_>>();
+        let index = crate::preview::window::resolve_preview_monitor(saved, &candidates)
+            .ok_or("Select a connected Preview Display monitor")?;
+        &monitors[index]
+    } else {
+        current.as_ref().ok_or("Choose a Preview Display monitor")?
+    };
+    let was_fullscreen = window.is_fullscreen().map_err(|e| e.to_string())?;
+    if was_fullscreen
+        && fullscreen
+        && current
+            .as_ref()
+            .is_some_and(|m| monitor_signature(m) == monitor_signature(target))
+    {
+        return Ok(());
+    }
     let position = target.position();
     let size = target.size();
-    let _ = window.set_fullscreen(false);
+    if was_fullscreen {
+        window.set_fullscreen(false).map_err(|e| e.to_string())?;
+    }
     window
         .set_position(Position::Physical(PhysicalPosition {
             x: position.x,

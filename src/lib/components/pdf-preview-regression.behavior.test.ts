@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import '@testing-library/jest-dom/vitest';
-import { cleanup, render, screen, waitFor } from '@testing-library/svelte';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 
 const mediaAsset = {
     id: 'ma_pdf-1',
@@ -118,5 +118,35 @@ describe('PDF preview metadata requests', () => {
         expect(await screen.findByText('Page 1/2')).toBeVisible();
         await waitFor(() => expect(api.listPdfPages).toHaveBeenCalledOnce());
         expect(api.getMediaAssetForImage).toHaveBeenCalledOnce();
+    });
+
+    it('navigates mixed page sizes without showing the cover for a later page', async () => {
+        api.getMediaAssetForImage.mockResolvedValue({ ...mediaAsset, page_count: null });
+        api.listPdfPages.mockResolvedValue([[480, 320], [320, 480], [550, 180]].map(
+            ([width_points, height_points], page_index) => ({
+                ...pdfPages[0], id: String(page_index), page_index, width_points, height_points,
+            })
+        ));
+        images.set([pdfImage]);
+        focusedIndex.set(0);
+        render(Loupe);
+        expect(await screen.findByText('Page 1/3')).toBeVisible();
+        expect(screen.getByTitle('Previous page')).toBeDisabled();
+        await fireEvent.click(screen.getByTitle('Next page'));
+        expect(await screen.findByText('320 × 480 pt')).toBeVisible();
+        expect(screen.queryByAltText('document.pdf')).toBeNull();
+        await fireEvent(window, new CustomEvent('loupe-pdf-page-next'));
+        expect(await screen.findByText('550 × 180 pt')).toBeVisible();
+        expect(screen.getByTitle('Next page')).toBeDisabled();
+        images.set([{
+            ...pdfImage,
+            image: { ...pdfImage.image },
+            selection: { image_id: pdfImage.image.id, project_id: null, star_rating: 4, color_label: null, decision: 'undecided' },
+        }]);
+        await new Promise(resolve => setTimeout(resolve, 10));
+        expect(screen.getByText('Page 3/3')).toBeVisible();
+        await fireEvent(window, new CustomEvent('loupe-pdf-page-prev'));
+        expect(await screen.findByText('Page 2/3')).toBeVisible();
+        expect(api.listPdfPages).toHaveBeenCalledOnce();
     });
 });

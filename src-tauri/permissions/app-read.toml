@@ -2,8 +2,11 @@
 identifier = "app-read"
 description = "Allows read-only commands for browsing library state and metadata."
 commands.allow = [
+  "preview_first_pass",
+  "preview_event_selection",
   "check_library_health",
   "count_smart_collection",
+  "develop_source",
   "evaluate_smart_collection",
   "get_activity_context",
   "get_batch_images",
@@ -18,6 +21,8 @@ commands.allow = [
   "get_image_by_path",
   "get_image_count",
   "get_image_file_bytes",
+  "get_raf_sensor_preview",
+  "inspect_eyes",
   "get_image_histogram",
   "get_images_by_ids",
   "get_iteration_siblings",
@@ -39,6 +44,7 @@ commands.allow = [
   "list_agent_selection_presets",
   "list_image_tags",
   "list_pdf_pages",
+  "render_pdf_page",
   "list_images",
   "list_images_by_folder",
   "list_images_in_referenced_folder",

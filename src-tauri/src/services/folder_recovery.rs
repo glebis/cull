@@ -1,4 +1,5 @@
 //! Locate changes only catalog links. Never walk or require the old folder.
+pub(crate) mod local_mcp;
 use super::undo::{self, ActionManager};
 use crate::db_core::{db::Database, models::UndoRecord};
 use crate::mounted_sources::{MountedSourceProvider, PlatformMountedSourceProvider};
@@ -351,6 +352,10 @@ fn digest(
 
 fn plan(db: &Database, q: &Request) -> Result<Plan, String> {
     let cat = catalog(&db.conn.lock(), q)?;
+    plan_for_catalog(db, q, cat)
+}
+
+fn plan_for_catalog(db: &Database, q: &Request, cat: Catalog) -> Result<Plan, String> {
     let device = cat.to.verify()?;
     let root = cat.to.root.as_ref().ok_or(STALE)?;
     let folder = root.join(&q.destination);
@@ -422,6 +427,9 @@ fn plan(db: &Database, q: &Request) -> Result<Plan, String> {
         if path == Path::new(&file.path) && cat.from.id == cat.to.id {
             return Err("Choose a different destination".into());
         }
+        // Recovery must leave a vacant slot for undo. A legacy media record
+        // with a noncanonical ID can own the old path without joining LINKS.
+        vacant(&db.conn.lock(), &cat.from, file)?;
         vacant(&db.conn.lock(), &cat.to, &next)?;
         if !path.try_exists().map_err(err)? {
             preview.missing.push(file.relative.clone());
@@ -527,7 +535,7 @@ pub fn apply(
     if token != p.preview.token || p.after.links.is_empty() {
         return Err(STALE.into());
     }
-    commit_plan(db, manager, q, p)
+    commit_plan(db, manager, q, p).map(|(count, _)| count)
 }
 
 fn commit_plan(
@@ -535,7 +543,7 @@ fn commit_plan(
     manager: &ActionManager,
     q: &Request,
     mut p: Plan,
-) -> Result<usize, String> {
+) -> Result<(usize, String), String> {
     let _operation = manager.operation.lock().unwrap();
     let mut c = db.conn.lock();
     let tx = c
@@ -568,15 +576,19 @@ fn commit_plan(
         .map(|l| l.image.as_str())
         .collect::<Vec<_>>()
         .join(",");
+    for original in &p.before.links {
+        vacant(&tx, &p.before.source, original)?;
+    }
     verify_targets(&tx, &p.after, &p.checks)?;
     undo::truncate_redo(&tx)?;
     write(&tx, &p.after)?;
+    let record_id = uuid::Uuid::new_v4().to_string();
     tx.execute("INSERT INTO undo_records(id,action_type,label,before_json,after_json,affected_image_ids,created_at)
-        VALUES(?1,'locate_folder',?2,?3,?4,?5,?6)",params![uuid::Uuid::new_v4().to_string(),format!("Locate folder ({count} files)"),serde_json::to_string(&p.before).map_err(err)?,serde_json::to_string(&p.after).map_err(err)?,ids,now]).map_err(err)?;
+        VALUES(?1,'locate_folder',?2,?3,?4,?5,?6)",params![record_id,format!("Locate folder ({count} files)"),serde_json::to_string(&p.before).map_err(err)?,serde_json::to_string(&p.after).map_err(err)?,ids,now]).map_err(err)?;
     tx.commit().map_err(err)?;
     drop(c);
     let _ = db.prune_oldest_undo_records(manager.depth_limit());
-    Ok(count)
+    Ok((count, record_id))
 }
 
 pub(super) fn replay(
@@ -705,7 +717,7 @@ mod tests {
     use super::*;
     use tempfile::TempDir;
 
-    fn fixture(count: usize) -> (TempDir, Database, Request, PathBuf) {
+    pub(super) fn fixture(count: usize) -> (TempDir, Database, Request, PathBuf) {
         let dir = tempfile::tempdir().unwrap();
         let base = dir.path().canonicalize().unwrap();
         let db = Database::open(&base.join("test.db")).unwrap();
@@ -908,6 +920,17 @@ mod tests {
             .unwrap();
         manager.undo(&db).unwrap().unwrap();
         manager.redo(&db).unwrap().unwrap();
+    }
+
+    #[test]
+    fn legacy_media_owner_must_not_make_recovery_irreversible() {
+        let (_dir, db, q, _) = fixture(1);
+        let planned = plan(&db, &q).unwrap();
+        db.conn.lock().execute("INSERT INTO media_files(id,media_asset_id,path,last_seen_at) SELECT 'other','asset',path,'then' FROM image_files WHERE id='file0'",[]).unwrap();
+        assert!(preview(&db, &q).is_err());
+        assert!(commit_plan(&db, &ActionManager::new(), &q, planned).is_err());
+        assert_eq!(catalog(&db.conn.lock(), &q).unwrap().files.len(), 1);
+        assert_eq!(db.count_undo_records().unwrap(), 0);
     }
 
     #[test]

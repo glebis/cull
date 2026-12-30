@@ -119,3 +119,9 @@ All external API calls are made from:
 - `src-tauri/src/db_core/vision.rs` — Ollama vision requests
 
 No other code in the application makes external network requests.
+
+## Today chat matching
+
+Opening Today reads local Codex media folders, configured folders and the session title index. Selecting a project file looks up active threads in the local desktop database, opened read-only. Cull checks local session records for file links in assistant replies, paths in commands and checksum lines in tool results. It ignores user messages for matching. Only extracted path and checksum data is cached in memory. The lookup sends no chat data to a service. A chat button hands its local thread ID to the desktop app.
+
+The lookup is limited to 200 recent non-review threads per ancestor project folder. Records over 512 KiB are skipped. A checksum is checked only when reported for a matching path and the original is available locally and at most 128 MiB. A match does not establish authorship.

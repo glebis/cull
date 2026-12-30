@@ -1,8 +1,97 @@
 // Copyright (c) 2026-present Gleb Kalinin. Architecture and design by author.
 // Implementation assisted by Claude (Anthropic). See AUTHORSHIP.md.
 
-import { invoke } from '@tauri-apps/api/core';
+import { invoke, type Channel } from '@tauri-apps/api/core';
+import type { LocalMasks } from './capture-retouch';
+import type { Reference as CaptureReference } from './capture-match';
+import { latestRender } from './pdf-render';
 import type { LibraryScope, SelectionSourceScope } from './library-scope';
+
+
+// Capture One Session import and per-collection working drafts. Only the native
+// importer reads the Session. The UI passes a saved preview token on confirmation.
+export type CaptureOnePreview = {
+    root: string;
+    originals: number;
+    rated: number;
+    settings: number;
+    trash: number;
+    outputs: number;
+    linked: number;
+    drafts: number;
+    masks: number;
+    warnings: string[];
+    token: string;
+};
+
+export type CaptureImportReceipt = {
+    collection: string;
+    added: number;
+    existing: number;
+    cache_errors: number;
+};
+
+type CaptureFrame = { collection: string; imageId: string };
+export type CaptureVersionInfo = {
+    masks: LocalMasks | null;
+    saved: string | null;
+    exports: CaptureReference[];
+    issues: string[];
+    edits: Record<string, string>;
+};
+
+export type CaptureOutput = {
+    name: string;
+    format: 'tif' | 'jpg';
+    quality: number;
+    destination: 'choose' | 'downloads';
+};
+export type CaptureReceipt = {
+    path: string;
+    width: number;
+    height: number;
+    bytes: number;
+    milliseconds: number;
+};
+
+export function previewCaptureOne(path: string) {
+    return invoke<CaptureOnePreview>('preview_capture_one', { path });
+}
+
+export function importCaptureOne(path: string, token: string, progress: Channel<number>) {
+    return invoke<CaptureImportReceipt>('import_capture_one', { path, token, progress });
+}
+
+// A one-use ticket resolves only in the main desktop window. The notification
+// never carries arbitrary instructions or a path.
+export function claimDevelopRequest<T>(requestId: string) {
+    return invoke<T>('claim_develop_request', { requestId });
+}
+
+export function finishDevelopRequest(requestId: string, result: unknown, error: string | null) {
+    return invoke<void>('finish_develop_request', { requestId, result, error });
+}
+
+export function captureVersions(frame: CaptureFrame) {
+    return invoke<CaptureVersionInfo>('capture_versions', frame);
+}
+
+export function captureReference(frame: CaptureFrame, referenceId: string) {
+    return invoke<ArrayBuffer>('capture_reference', { ...frame, referenceId });
+}
+
+export function captureSensor(frame: CaptureFrame, protectHighlights = false,
+    inspection?: { recipe: string; area: [number,number,number,number] }) {
+    return invoke<ArrayBuffer>('capture_sensor', { ...frame, protectHighlights, inspection });
+}
+
+export function saveCaptureDraft(frame: CaptureFrame, previous: string | null, recipe: string) {
+    return invoke<void>('save_capture_draft', { ...frame, previous, recipe });
+}
+
+export function exportCaptureDraft(frame: CaptureFrame, recipe: string, output: CaptureOutput) {
+    return invoke<CaptureReceipt | null>('export_capture_draft', { ...frame, recipe, output });
+}
 
 export type ApplePhotosAuthorization =
     | 'unsupported'
@@ -370,6 +459,7 @@ export interface PreviewOverlayConfig {
 }
 
 export interface PreviewState {
+    pdf_page_index?: number | null;
     image_id: string | null;
     image_ids: string[];
     display_mode: PreviewDisplayMode;
@@ -416,8 +506,8 @@ export interface WindowInfo {
     title: string;
 }
 
-export async function openPreviewDisplay(): Promise<string> {
-    return invoke<string>('open_preview_display');
+export async function openPreviewDisplay(forCapture = false): Promise<string> {
+    return invoke<string>('open_preview_display', { forCapture });
 }
 
 export async function setPreviewDisplayAlwaysOnTop(alwaysOnTop: boolean): Promise<boolean> {
@@ -428,7 +518,7 @@ export async function listPreviewDisplayMonitors(): Promise<PreviewDisplayMonito
     return invoke<PreviewDisplayMonitor[]>('list_preview_display_monitors');
 }
 
-export async function placePreviewDisplay(monitorId: string | null, fullscreen: boolean): Promise<string> {
+export async function placePreviewDisplay(monitorId: string | null, fullscreen: boolean | null): Promise<string> {
     return invoke<string>('place_preview_display', { monitorId, fullscreen });
 }
 
@@ -460,8 +550,10 @@ export async function updatePreviewState(
     blanked?: boolean,
     layout?: PreviewDisplayLayout,
     imageIds?: string[],
+    pdfPageIndex?: number | null,
 ): Promise<PreviewState> {
     return invoke<PreviewState>('update_preview_state', {
+        pdfPageIndex,
         imageId,
         imageIds: imageIds ?? (imageId ? [imageId] : []),
         displayMode,
@@ -488,12 +580,12 @@ export async function sendToWindow(windowName: string, event: string, payload: u
     return invoke<string>('send_to_window', { windowName, event, payload });
 }
 
-export async function startDictation(locale?: string | null): Promise<void> {
-    return invoke<void>('start_dictation', { locale: locale ?? null });
+export async function startDictation(locale?: string | null,today=false,session?:number): Promise<void> {
+    return invoke<void>('start_dictation', { today, session, locale: locale ?? null });
 }
 
-export async function stopDictation(): Promise<void> {
-    return invoke<void>('stop_dictation');
+export async function stopDictation(session?:number,discard=false): Promise<void> {
+    return invoke<void>('stop_dictation',{session,discard});
 }
 
 export interface CullExchangeExportOptions {
@@ -699,6 +791,11 @@ export async function listMediaFiles(mediaAssetId: string): Promise<MediaFile[]>
     return invoke<MediaFile[]>('list_media_files', { mediaAssetId });
 }
 
+
+export const renderPdfPage = latestRender(async (mediaAssetId: string, pageIndex: number, edge: number): Promise<ArrayBuffer> => {
+    return invoke<ArrayBuffer>('render_pdf_page', { mediaAssetId, pageIndex, edge });
+});
+
 export async function listPdfPages(mediaAssetId: string): Promise<PdfPage[]> {
     return invoke<PdfPage[]>('list_pdf_pages', { mediaAssetId });
 }
@@ -823,6 +920,10 @@ export async function getImagesByIds(imageIds: string[]): Promise<ImageWithFile[
 
 export async function getImageByPath(path: string): Promise<ImageWithFile | null> {
     return invoke<ImageWithFile | null>('get_image_by_path', { path });
+}
+
+export async function getRafSensorPreview(imageId: string): Promise<ArrayBuffer> {
+    return invoke<ArrayBuffer>('get_raf_sensor_preview', { imageId });
 }
 
 export async function getImageFileBytes(imageId: string): Promise<ImageFileBytes> {
@@ -2325,6 +2426,28 @@ export async function listInstalledPluginInfo(): Promise<InstalledPluginInfo[]> 
     return invoke('list_installed_plugin_info');
 }
 
+export type TodayItem = {
+    id: string; path: string; modified: number; size_bytes?: number; video: boolean; cloud?: boolean; generated: boolean; codex_project: boolean;
+    thread: string | null; title: string | null;
+};
+export const todayCopyFiles = (ids:string[]) => invoke<void>('today_copy_files',{ids});
+export type TodayFeed = { projects_unavailable?:boolean; items: TodayItem[]; folders: string[]; skipped: number };
+export type TodayDraft = { key: string; paths: string[] };
+export const todayScan = (quick=false) => invoke<TodayFeed>('today_scan',{quick});
+export const todayFolder = (remove: string | null) => invoke<void>('today_folder', { remove });
+export type RelatedChat = {id:string;title:string;evidence:'folder'|'reference'|'reply'|'verified'};
+export const todayRelated = (id:string) => invoke<RelatedChat[]>('today_related',{id});
+export const todayContext = (id:string, relatedId:string|null=null) => invoke<string|null>('today_context',{id,relatedId});
+export const todayChat = (id: string, relatedId:string|null=null,draft?:string) => invoke<void>('today_chat', {id,relatedId,draft});
+export const todayDuration = (id: string) => invoke<number|null>('today_duration', { id });
+export const todayPreview = (id: string, poster: boolean) => invoke<string>('today_preview', { id, poster });
+export const todayPlayback = (id: string) => invoke<string>('today_preview', { id, poster: false, playbackAudio: true });
+export const todayDownload = (id: string, request: boolean) => invoke<'ready'|'waiting'>('today_download', { id, request });
+export const todayPrepare = (ids: string[]) => invoke<TodayDraft>('today_prepare', { ids });
+export const todayShare = (key: string) => invoke<void>('today_share', { key });
+export function inspectEyes(imageId: string, points: import('./eye-ranking').Point[] | null = null) {
+    return invoke<import('./eye-ranking').Inspection>('inspect_eyes', { imageId, points });
+}
 export type RecoveryRequest = { from: string; folder: string; to: string; destination: string };
 export type RecoveryPreview = { token: string; matched: string[]; conflicts: string[]; missing: string[] };
 export function recoveryFolders(sourceId: string) {
@@ -2335,4 +2458,16 @@ export function previewFolderRecovery(request: RecoveryRequest) {
 }
 export function applyFolderRecovery(request: RecoveryRequest, token: string) {
     return invoke<number>('apply_folder_recovery', { request, token });
+}
+
+import type { Choice, Review, Criteria, Picks } from './first-pass';
+export const readPass=(image_ids:string[])=>invoke<Review>('preview_first_pass',{scope:{image_ids}});
+export const writePass=(review:Review,changes:Record<string,Choice|'undo'>)=>invoke<Review>('update_first_pass',{input:{
+    scope:{image_ids:review.frames.map(f=>f.id)},preview_token:review.preview_token,changes,confirm:true
+}});
+export async function previewPicks(request:Criteria):Promise<Picks>{
+    return JSON.parse(await invoke<string>('preview_event_selection',{request}));
+}
+export async function savePicks({request,preview_token}:Picks):Promise<Picks>{
+    return JSON.parse(await invoke<string>('save_event_selection',{save:{request,preview_token,confirm:true}}));
 }

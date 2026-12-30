@@ -8,6 +8,8 @@
     <string>Cull.help</string>
     <key>CFBundleHelpBookName</key>
     <string>com.glebkalinin.cull.help</string>
+    <key>NSDocumentsFolderUsageDescription</key>
+    <string>Cull reads Documents/Codex to show project media and reconnect saved Picks in Today.</string>
     <key>NSMicrophoneUsageDescription</key>
     <string>Cull uses the microphone for voice search dictation.</string>
     <key>NSSpeechRecognitionUsageDescription</key>

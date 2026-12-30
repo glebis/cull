@@ -39,8 +39,10 @@ fn preview_state_update_round_trips_image_and_overlay_config() {
         overlay,
         Some(true),
         Some(false),
+        Some(2),
     );
 
+    assert_eq!(state.pdf_page_index, Some(2));
     assert_eq!(state.image_id.as_deref(), Some("img-42"));
     assert_eq!(state.image_ids, vec!["img-42", "img-43"]);
     assert_eq!(state.display_mode, PreviewDisplayMode::ClientReview);
@@ -62,6 +64,7 @@ fn preview_state_version_increments_on_each_update() {
         PreviewOverlayConfig::default(),
         None,
         None,
+        None,
     );
     let second = store.update(
         Some("img-2".to_string()),
@@ -71,6 +74,7 @@ fn preview_state_version_increments_on_each_update() {
         PreviewOverlayConfig::default(),
         Some(false),
         Some(true),
+        None,
     );
 
     assert_eq!(first.version, 1);
@@ -92,6 +96,7 @@ fn preview_state_supports_concurrent_read_write_access() {
                     PreviewDisplayMode::ImageOnly,
                     None,
                     PreviewOverlayConfig::default(),
+                    None,
                     None,
                     None,
                 );
@@ -116,4 +121,82 @@ fn preview_state_supports_concurrent_read_write_access() {
     }
 
     assert_eq!(store.get().version, 100);
+}
+
+#[test]
+fn frozen_selection_survives_blank_and_document_changes() {
+    for layout in [
+        PreviewDisplayLayout::Single,
+        PreviewDisplayLayout::Compare,
+        PreviewDisplayLayout::Grid,
+    ] {
+        let store = PreviewStateStore::default();
+        let send = |id: &str, page, frozen, blanked| {
+            store.update(
+                Some(id.into()),
+                Some(vec![id.into(), "peer".into()]),
+                PreviewDisplayMode::ImageOnly,
+                Some(layout),
+                Default::default(),
+                Some(frozen),
+                Some(blanked),
+                Some(page),
+            )
+        };
+        let initial = send("original", 2, false, false);
+        send("original", 2, true, false);
+        assert_eq!(send("original", 6, true, false).pdf_page_index, Some(2));
+        let changed = store.update(
+            Some("private".into()),
+            None,
+            PreviewDisplayMode::MetadataReview,
+            Some(PreviewDisplayLayout::Single),
+            PreviewOverlayConfig {
+                show_filename: true,
+                ..Default::default()
+            },
+            Some(true),
+            Some(false),
+            Some(11),
+        );
+        assert_eq!(changed.layout, layout);
+        assert!(changed.overlay.show_filename);
+        assert_eq!(changed.pdf_page_index, Some(2));
+        assert_eq!(changed.image_ids, initial.image_ids);
+        let blank = send("other", 11, true, true);
+        assert!(
+            blank.image_ids.is_empty()
+                && blank.image_id.is_none()
+                && blank.pdf_page_index.is_none()
+        );
+        let restored = send("other", 11, true, false);
+        assert_eq!(restored.image_ids, initial.image_ids);
+        assert_eq!(restored.pdf_page_index, Some(2));
+        assert_eq!(send("other", 11, false, false).pdf_page_index, Some(11));
+        send("private", 4, false, true);
+        send("private", 4, true, true);
+        assert_eq!(
+            send("private", 4, true, false).image_id.as_deref(),
+            Some("other")
+        );
+    }
+}
+#[test]
+fn freezing_before_any_visible_content_stays_empty() {
+    let store = PreviewStateStore::default();
+    for blank in [true, false] {
+        assert!(store
+            .update(
+                Some("private".into()),
+                None,
+                PreviewDisplayMode::ImageOnly,
+                None,
+                Default::default(),
+                Some(true),
+                Some(blank),
+                Some(2)
+            )
+            .image_id
+            .is_none());
+    }
 }

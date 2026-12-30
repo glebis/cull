@@ -235,6 +235,7 @@ describe('repo-going-public content pass (HYG-004/SEC-005)', () => {
     // MCP tool names in the demo loop must match the registered #[tool] fns.
     for (const tool of [
       'create_token',
+      'inspect_burst_eyes',
       'capture_current_view_snapshot',
       'get_last_view_snapshot',
       'select_images_in_view',

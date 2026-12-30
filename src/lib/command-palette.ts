@@ -17,7 +17,6 @@ import {
     detectedClasses,
     exportFolderOpen,
     groupRankingOpen,
-    focusedIndex,
     images,
     importBatchFilter,
     importBatchImageIds,
@@ -74,7 +73,7 @@ import { runAiLibraryJob, type AiLibraryJobKind } from './ai-library-jobs';
 import { openSettings } from './settings-navigation';
 import { requestTrashImages } from './trash-actions';
 import { copyCurrentImageToClipboard } from './image-copy-action';
-import { currentImageIndex } from './current-image-target';
+import { currentImageTarget } from './current-image-target';
 import {
     previewDisplayAlwaysOnTop,
     previewDisplayBlanked,
@@ -459,7 +458,7 @@ function openCanvas(canvas: Canvas) {
 }
 
 async function setFocusedRating(rating: number) {
-    const image = get(images)[currentImageIndex()];
+    const image = currentImageTarget();
     if (!image) return;
     // The shared action serializes same-image writes and repaints by id, so a
     // navigation that reorders the array while the save is in flight cannot
@@ -468,8 +467,7 @@ async function setFocusedRating(rating: number) {
 }
 
 async function setFocusedDecision(decision: ImageDecision) {
-    const idx = currentImageIndex();
-    const image = get(images)[idx];
+    const image = currentImageTarget();
     if (!image) return;
     await setDecision(image.image.id, decision, get(activeSession)?.id ?? null);
     invalidateImageCache();
@@ -477,7 +475,7 @@ async function setFocusedDecision(decision: ImageDecision) {
 }
 
 function focusedImageTitle(): string {
-    const image = get(images)[get(focusedIndex)];
+    const image = currentImageTarget();
     return image?.path.split('/').pop() ?? 'focused image';
 }
 
@@ -598,7 +596,7 @@ async function createWorkflowFromRecents() {
 }
 
 async function toggleFocusedClientFavorite() {
-    const image = get(images)[get(focusedIndex)];
+    const image = currentImageTarget();
     if (!image) return;
     const existing = await getClientFeedback(image.image.id);
     const nextFavorite = !(existing?.favorite ?? false);
@@ -608,7 +606,7 @@ async function toggleFocusedClientFavorite() {
 }
 
 async function addFocusedClientComment() {
-    const image = get(images)[get(focusedIndex)];
+    const image = currentImageTarget();
     if (!image) return;
     const existing = await getClientFeedback(image.image.id);
     const comment = await requestTextInput({
@@ -673,7 +671,7 @@ function workflowItems(): CommandPaletteItem[] {
 }
 
 function commandItems(): CommandPaletteItem[] {
-    const hasImage = Boolean(get(images)[get(focusedIndex)]);
+    const hasImage = Boolean(currentImageTarget());
     const selectedCount = get(selectedIds).size;
     const unselectedCount = Math.max(0, get(images).length - selectedCount);
     const activeRun = get(selectionRun);
@@ -1132,7 +1130,7 @@ function commandItems(): CommandPaletteItem[] {
             keywords: ['similar', 'semantic', 'embedding', 'clip', 'look alike', 'duplicate'],
             disabled: !hasImage,
             run: async () => {
-                const image = get(images)[get(focusedIndex)];
+                const image = currentImageTarget();
                 if (!image) return;
                 try {
                     const count = await loadSimilarImages(image.image.id, 30);

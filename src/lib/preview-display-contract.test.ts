@@ -31,7 +31,7 @@ describe('Preview Display native window contract', () => {
         expect(lib).toContain('commands::preview::set_preview_display_always_on_top');
         expect(permissions).toContain('"open_preview_display"');
         expect(permissions).toContain('"set_preview_display_always_on_top"');
-        expect(api).toContain("invoke<string>('open_preview_display')");
+        expect(api).toContain("invoke<string>('open_preview_display', { forCapture })");
         expect(api).toContain("invoke<boolean>('set_preview_display_always_on_top'");
     });
 

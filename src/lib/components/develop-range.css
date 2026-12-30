@@ -1,0 +1,41 @@
+/* Keep a full-height native input for pointer, keyboard and accessibility.
+   Painting the groove on the input itself reduces WebKit's drag hit area. */
+input.develop-range {
+    appearance: none;
+    box-sizing: border-box;
+    min-width: 0;
+    width: 100%;
+    height: 24px;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    cursor: pointer;
+}
+input.develop-range::-webkit-slider-runnable-track {
+    height: 4px;
+    background: var(--develop-track, #687375);
+    border-radius: 2px;
+}
+input.develop-range::-webkit-slider-thumb {
+    appearance: none;
+    width: 14px;
+    height: 14px;
+    margin-top: -5px;
+    border-radius: 50%;
+    background: #dfebea;
+    box-shadow: 0 0 0 1px #17191b;
+}
+input.develop-range::-moz-range-track {
+    height: 4px;
+    background: var(--develop-track, #687375);
+    border-radius: 2px;
+}
+input.develop-range::-moz-range-thumb {
+    width: 14px;
+    height: 14px;
+    border: 0;
+    border-radius: 50%;
+    background: #dfebea;
+    box-shadow: 0 0 0 1px #17191b;
+}

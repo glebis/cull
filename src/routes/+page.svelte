@@ -2,11 +2,16 @@
 <!-- Implementation assisted by Claude (Anthropic). See AUTHORSHIP.md. -->
 <script lang="ts">
     import '../app.css';
+    import CaptureOneImport from '$lib/components/CaptureOneImport.svelte';
     import TabBar from '$lib/components/TabBar.svelte';
     import Sidebar from '$lib/components/Sidebar.svelte';
+    import CaptureVersions from "$lib/components/CaptureVersions.svelte";
     import ReferencedSourceToolbar from '$lib/components/ReferencedSourceToolbar.svelte';
     import StatusBar from '$lib/components/StatusBar.svelte';
     import Grid from '$lib/components/Grid.svelte';
+    import Today from '$lib/components/Today.svelte';
+    import RecentItems from '$lib/components/RecentItems.svelte';
+    import type { TodayItem } from '$lib/api';
     import Compare from '$lib/components/Compare.svelte';
     import Loupe from '$lib/components/Loupe.svelte';
     import Canvas from '$lib/components/Canvas.svelte';
@@ -25,6 +30,7 @@
     import LineageView from '$lib/components/LineageView.svelte';
     import Tinder from '$lib/components/Tinder.svelte';
     import McpSettings from '$lib/components/McpSettings.svelte';
+    import { listenForRecovery } from '$lib/recovery-events';
     import UndoHistoryPanel from '$lib/components/UndoHistoryPanel.svelte';
     import AboutDialog from '$lib/components/AboutDialog.svelte';
     import AgentSkillsDialog from '$lib/components/AgentSkillsDialog.svelte';
@@ -41,7 +47,10 @@
     import SelectionFinishDialog from '$lib/components/SelectionFinishDialog.svelte';
     import SelectionResumeDialog from '$lib/components/SelectionResumeDialog.svelte';
     import GenerationResultsStrip from '$lib/components/GenerationResultsStrip.svelte';
+    import { previewUpdates } from '$lib/preview-sync';
+    import { handlePreviewDisplayPreset } from '$lib/preview-display-actions';
     import PreviewDisplay from '$lib/components/PreviewDisplay.svelte';
+    import { hasContextMenu } from '$lib/context-menu-coordinator';
     import { handleKeydown } from '$lib/keys';
     import { images, focusedIndex, focusedImage, viewMode, sidebarVisible, zenMode, minSizeFilter, showToast, settingsOpen, aboutOpen, agentSkillsOpen, applePhotosCatalogOpen, searchOpen, showMissing, showRejected, smartCollections, activeSmartCollection, activeFolder, activeCollection, activeDetectedClass, staticPublishingEnabled, clientToolsEnabled, voiceDictationEnabled, pluginsEnabled, selectedIds, activeCanvas, activeSession, collections, windowLabel, agentPanelPinned, agentPanelVisible, agentVisualLevel, activeAgentProposalId, activeAgentSelectionPresetId, undoHistoryOpen, cycleAgentVisualLevel, selectionRun } from '$lib/stores';
     import { trashImagesDetailed, deleteImagesPermanently, getAppSetting, setAppSetting, checkLibraryHealth, regenerateThumbnailsByIds, listCollections, listSmartCollections, updatePreviewState, captureAgentWindowSnapshot, completeAgentViewSnapshot, failAgentViewSnapshot, createActionProposal, listActionProposals, applyActionProposal, dismissActionProposal, listAgentSelectionPresets, upsertAgentSelectionPreset, runClaudeAgentChatTurn, cancelClaudeAgentChatTurn, undo, type AgentActionProposal, type AgentChatImageContext, type AgentSelectionPreset, type AgentVisualLevel, type ClaudeAgentStreamEvent, type ImageWithFile, type PreviewState } from '$lib/api';
@@ -59,6 +68,7 @@
         parsePreviewDisplayLayout,
         parsePreviewDisplayMode,
         parsePreviewDisplayOverlay,
+        loupePdfPage,
         previewDisplayAlwaysOnTop,
         previewDisplayBlanked,
         previewDisplayFrozen,
@@ -72,7 +82,7 @@
     } from '$lib/preview-display-store';
     import { saveAppState, restoreAppStateBeforeImages, applyRestoredViewState, type PersistedState } from '$lib/persistence';
     import { restoreMostRecentActiveRun, initSelectionModeEvents } from '$lib/selection-mode';
-    import { invalidateImageCache, loadImagesForCurrentScope, refreshImageCount, type ImageLoadOptions } from '$lib/image-loading';
+    import { invalidateImageCache, loadImagesForCurrentScope, refreshAfterSessionImport, refreshImageCount, type ImageLoadOptions } from '$lib/image-loading';
     import { clampFocusIndexToList, nextFocusIndexAfterFocusedRemoval } from '$lib/image-removal';
     import { buildAgentSnapshotManifest, collectVisibleImageTargets, drawAnnotatedSnapshot, type AgentSnapshotScope } from '$lib/agent-view-snapshot';
     import { proposalViewContextKey, type AgentProposalViewContext } from '$lib/agent-proposal-context';
@@ -81,6 +91,7 @@
     import { effectiveAgentVisualLevel } from '$lib/agent-visual-context';
     import { agentFailureCopy } from '$lib/agent-error-copy';
     import { listen } from '@tauri-apps/api/event';
+    import { listenForPresentation } from '$lib/presentation-mcp';
     import { onMount } from 'svelte';
     import { requestTrashImages, resolveTrashRequestIds, TRASH_IMAGES_REQUESTED_EVENT, type TrashImagesRequestDetail } from '$lib/trash-actions';
 
@@ -98,8 +109,8 @@
     let trashInFlight = $state(false);
     let skipTrashConfirmSession = $state(false);
     const previewDisplayWindow = isPreviewDisplayRoute();
-    let previewSyncState = $state<PreviewState | null>(null);
-    let lastPreviewSyncKey = $state('');
+
+
     let agentProposals = $state<AgentActionProposal[]>([]);
     let agentSelectionPresets = $state<AgentSelectionPreset[]>([]);
     let agentChatBusy = $state(false);
@@ -111,6 +122,9 @@
     let reviewProposalId = $state<string | null>(null);
 
     let immersive = $derived($viewMode === 'loupe' || $viewMode === 'compare');
+    let todayReview:ReturnType<typeof Today>|undefined = $state();
+    function openToday(item?:TodayItem){ void todayReview?.show(item); }
+    async function loadRecent(){ return await todayReview?.recentItems() ?? []; }
     let noSidebar = $derived(immersive || !$sidebarVisible);
     let reviewProposal = $derived(agentProposals.find(p => p.id === reviewProposalId) ?? null);
     let agentCandidateCount = $derived(proposalCandidateIds().length);
@@ -400,18 +414,12 @@
     }
 
     async function syncFocusedImageToPreviewDisplay(image: ImageWithFile | null) {
-        const payload = nextPreviewFocusPayload(image, previewSyncState);
-        const imageId = previewSyncImageId(image, previewSyncState, $previewDisplayFrozen, $previewDisplayBlanked);
-        const imageIds = previewSyncImageIds(
-            image,
-            $images,
-            $selectedIds,
-            previewSyncState,
-            $previewDisplayFrozen,
-            $previewDisplayBlanked,
-            $previewDisplayLayout
-        );
+        const payload = nextPreviewFocusPayload(image, null);
+        const imageId = previewSyncImageId(image, null, false, $previewDisplayBlanked);
+        const imageIds = previewSyncImageIds(image, $images, $selectedIds, null, false, $previewDisplayBlanked, $previewDisplayLayout);
+        const pdfPageIndex = $loupePdfPage?.imageId === imageId ? $loupePdfPage.index : null;
         const syncKey = JSON.stringify({
+            pdfPageIndex,
             imageId,
             imageIds,
             displayMode: $previewDisplayMode,
@@ -421,21 +429,18 @@
             blanked: $previewDisplayBlanked,
             alwaysOnTop: $previewDisplayAlwaysOnTop,
         });
-        if (syncKey === lastPreviewSyncKey) return;
-        lastPreviewSyncKey = syncKey;
-        previewSyncState = await updatePreviewState(
-            imageId,
-            $previewDisplayMode ?? payload.displayMode,
-            $previewDisplayOverlay ?? payload.overlay,
-            $previewDisplayFrozen,
-            $previewDisplayBlanked,
-            $previewDisplayLayout ?? payload.layout,
-            imageIds
-        );
+        const args: Parameters<typeof updatePreviewState> = [
+            imageId, $previewDisplayMode ?? payload.displayMode, $previewDisplayOverlay ?? payload.overlay,
+            $previewDisplayFrozen, $previewDisplayBlanked, $previewDisplayLayout ?? payload.layout,
+            imageIds, pdfPageIndex
+        ];
+        await previewUpdates.publish(syncKey, () => updatePreviewState(...args));
     }
 
     function handleWindowKeydown(event: KeyboardEvent) {
-        if (previewDisplayWindow) return;
+        // Also cover the interval before the positioned menu receives focus.
+        if (previewDisplayWindow || hasContextMenu()) return;
+        if (document.querySelector("dialog[data-today][open],dialog[data-develop][open],dialog[data-first-pass][open]")) return;
         handleKeydown(event);
     }
 
@@ -1045,6 +1050,12 @@
         }
         initMenu().catch(e => console.error('Failed to init menu:', e));
 
+        const presentationUnlisten = listenForPresentation();
+        const presetUnlisten = listen<string>('preview-display:preset', ({payload}) => {
+            if (payload === 'image_only' || payload === 'metadata_review' || payload === 'client_review') {
+                void handlePreviewDisplayPreset(payload);
+            }
+        });
         const dragUnlisten = listen<boolean>('drag-hover', (event) => {
             dragOver = event.payload;
         });
@@ -1075,10 +1086,21 @@
         };
         window.addEventListener('capture-agent-view-snapshot', handleAgentSnapshotCommand);
 
+        const collectionUnlisten = listen<void>("collections-changed", () => { void refreshCollectionCountsAfterRemoval("MCP collection update"); });
+        const stopRecovery = listenForRecovery();
         const watcherUnlisten = listen<void>('images:changed', () => {
             loadImages({ resetFocus: false, force: true, invalidateCache: true }).catch(e => console.error('Failed to reload after fs change:', e));
         });
 
+        const captureImportUnlisten = listen<void>('capture-one:catalog-changed', () => {
+            refreshAfterSessionImport().catch(e => console.error('Failed to refresh Session images', e));
+            listCollections($showRejected).then(rows=>collections.set(rows))
+                .catch(e=>console.error('Failed to refresh Session collections', e));
+        });
+        const developUnlisten = listen<string>('develop:local-request', async ({payload}) => {
+            const { handleDevelopRequest } = await import('$lib/develop-local');
+            await handleDevelopRequest(payload);
+        });
         const agentSnapshotRequestUnlisten = listen<{
             request_id: string;
             snapshot_id: string;
@@ -1143,9 +1165,15 @@
         return () => {
             unsub();
             unsubMissing();
+            presentationUnlisten.then(fn => fn());
+            presetUnlisten.then(fn => fn());
             dragUnlisten.then(fn => fn());
             selectionEventsUnlisten.then(fn => fn());
+            collectionUnlisten.then(fn => fn());
+            stopRecovery();
             watcherUnlisten.then(fn => fn());
+            captureImportUnlisten.then(fn => fn());
+            developUnlisten.then(fn => fn());
             agentSnapshotRequestUnlisten.then(fn => fn());
             agentSnapshotSelectionUnlisten.then(fn => fn());
             agentStreamUnlisten.then(fn => fn());
@@ -1171,12 +1199,13 @@
     <PreviewDisplay />
 {:else}
     <UpdateBanner />
+    <Today bind:this={todayReview} />
     <div class="app-shell" class:no-sidebar={noSidebar} class:selection-active={!!$selectionRun} class:zen={$zenMode} class:agent-pinned={$agentPanelPinned && !$zenMode}>
         {#if !$zenMode}
             <TabBar />
         {/if}
         {#if !noSidebar && !$zenMode}
-            <Sidebar />
+            <Sidebar onToday={()=>openToday()} />
         {/if}
         <ImportBanner />
         {#if $selectionRun}
@@ -1188,6 +1217,12 @@
                     <CommandBar />
                 </div>
                 <ReferencedSourceToolbar />
+                {#if $activeCollection?.startsWith("capture-one-") && $focusedImage}
+                    <CaptureVersions collection={$activeCollection} imageId={$focusedImage.image.id} name={$focusedImage.path.split("/").pop() ?? ""} />
+                {/if}
+                {#if !$zenMode && !$selectionRun && !$activeSmartCollection && !$activeFolder && !$activeCollection && !$activeDetectedClass && !$minSizeFilter}
+                    <RecentItems {loadRecent} {openToday} />
+                {/if}
                 <Grid />
             </div>
         {:else if $viewMode === 'compare'}
@@ -1439,8 +1474,15 @@
         flex: 1;
         min-height: 0;
     }
+    .main-with-commandbar:has(:global(.recent)) .command-bar-area:has(:global(.search-hint)){
+        position:absolute;right:16px;top:10px;width:clamp(210px,26%,320px);padding:0;z-index:2
+    }
+    .main-with-commandbar{position:relative}
+    .main-with-commandbar :global(.recent .top){min-height:56px;border-bottom:1px solid var(--border)}
     .command-bar-area {
-        padding: 8px 12px 0;
+        padding: 10px 16px;
         flex-shrink: 0;
     }
 </style>
+
+<CaptureOneImport />

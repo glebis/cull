@@ -46,6 +46,9 @@ impl AuthContext {
 }
 
 pub fn require_capability(auth: &AuthContext, tool_name: &str) -> Result<(), String> {
+    if tool_name == "inspect_burst_eyes" && !matches!(auth, AuthContext::Local) {
+        return Err("Permission denied: inspect_burst_eyes is local-only".into());
+    }
     let capability = tokens::tool_capability(tool_name);
     if auth.has_capability(capability) {
         Ok(())
@@ -110,6 +113,7 @@ mod tests {
         "search_by_object",
         "get_detections",
         "get_vision_metadata",
+        "inspect_burst_eyes",
         "get_image_quality",
         "get_quality_count",
         "show_image",
@@ -319,6 +323,19 @@ mod tests {
     }
 
     // --- Local context bypasses everything ---
+
+    #[test]
+    fn burst_eyes_rejects_even_admin_tokens_and_granted_plugins() {
+        let mut token = make_token("viewer");
+        token.scope_json = Some(r#"{"folders":["other"]}"#.into());
+        for auth in [
+            AuthContext::Authenticated(token),
+            admin_auth(),
+            AuthContext::for_plugin("test", vec!["library:read".into()]),
+        ] {
+            assert!(require_capability(&auth, "inspect_burst_eyes").is_err());
+        }
+    }
 
     #[test]
     fn test_local_passes_all_tools() {

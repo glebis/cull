@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { imageCountLabel } from '$lib/library-view-state';
     import { parseNlQuery, countSmartCollection, createSmartCollection, listSmartCollections, startDictation, stopDictation } from '$lib/api';
     import { listen } from '@tauri-apps/api/event';
     import { smartCollections, activeSmartCollection, activeFolder, activeCollection, activeDetectedClass, searchOpen, viewMode, navigateTo, navigateBack, voiceDictationEnabled, showRejected, pendingGridSearch, selectionRun, selectionScopeTotal } from '$lib/stores';
@@ -18,7 +19,7 @@
     let isDirtyFromManualEdit = $state(false);
     let isApplying = $state(false);
     let isListening = $state(false);
-    let applyRequestId = $state(0);
+    let applyRequestId = 0;
     let searchPresetRequestId = 0;
     let dictationLocale = $state('en-US');
 
@@ -138,13 +139,14 @@
         const grid = document.querySelector('.grid-container');
         if (grid) {
             const onScroll = () => {
-                isCollapsed = grid.scrollTop > 50 && (showRules || applied);
+                isCollapsed = grid.scrollTop > 50 && !barEl?.contains(document.activeElement) && (showRules || applied);
             };
             grid.addEventListener('scroll', onScroll, { passive: true });
             unlisteners.push(() => grid.removeEventListener('scroll', onScroll));
         }
 
         const unlistenResult = await listen<{ text: string; is_final: boolean }>('dictation-result', (event) => {
+            invalidateQuery();
             query = event.payload.text;
             if (silenceTimer) clearTimeout(silenceTimer);
             if (event.payload.is_final) {
@@ -180,6 +182,7 @@
     });
 
     onDestroy(() => {
+        invalidateQuery();
         unlisteners.forEach(fn => fn());
         if (silenceTimer) clearTimeout(silenceTimer);
         if (savedTimeout) clearTimeout(savedTimeout);
@@ -213,7 +216,23 @@
         return `${node.field} ${node.op} ${node.value}`;
     }
 
+    function cancelPendingSearch() {
+        ++applyRequestId;
+        if (applyDebounceTimer) clearTimeout(applyDebounceTimer);
+        isApplying = false;
+    }
+
+    // Edits invalidate parsed rules synchronously, before Return can dismiss
+    // an applied search or a delayed parse can reactivate its old scope.
+    function invalidateQuery() {
+        cancelPendingSearch();
+        parsedFilter = null;
+        applied = showRules = saving = isDirtyFromManualEdit = false;
+        activeAppliedPresetKind = null;
+    }
+
     async function handleParse() {
+        invalidateQuery();
         if (!query.trim()) {
             parsedFilter = null;
             showRules = false;
@@ -239,7 +258,15 @@
             }
             return;
         }
-        const filterJson = await parseNlQuery(query);
+        const request = applyRequestId;
+        isApplying = true;
+        let filterJson: string;
+        try {
+            filterJson = await parseNlQuery(query);
+            if (request !== applyRequestId) return;
+        } finally {
+            if (request === applyRequestId) isApplying = false;
+        }
         parsedFilter = JSON.parse(filterJson);
         showRules = true;
         applied = false;
@@ -250,13 +277,14 @@
     }
 
     async function handleApply() {
+        if (applyDebounceTimer) clearTimeout(applyDebounceTimer);
         if (!parsedFilter) return;
         const reqId = ++applyRequestId;
         isApplying = true;
         const filterJson = JSON.stringify(parsedFilter);
         try {
             await applyFilter(filterJson, reqId);
-            if ($viewMode !== 'grid') {
+            if (reqId === applyRequestId && $viewMode !== 'grid') {
                 navigateTo('grid');
             }
         } finally {
@@ -264,29 +292,22 @@
         }
     }
 
-    async function debouncedApply() {
-        if (applyDebounceTimer) clearTimeout(applyDebounceTimer);
-        applyDebounceTimer = setTimeout(async () => {
-            const reqId = ++applyRequestId;
-            isApplying = true;
-            try {
-                const filterJson = JSON.stringify(parsedFilter);
-                await applyFilter(filterJson, reqId);
-            } finally {
-                if (reqId === applyRequestId) isApplying = false;
-            }
-        }, 300);
-    }
-
     function handleFilterChange(next: FilterNode) {
         parsedFilter = next;
         isDirtyFromManualEdit = true;
         activeAppliedPresetKind = null;
-        debouncedApply();
+        cancelPendingSearch();
+        applied = false;
+        applyDebounceTimer = setTimeout(handleApply, 300);
     }
 
     function handleKeydown(e: KeyboardEvent) {
+        if (e.key !== 'Enter' && e.key !== 'Escape') return;
+        e.stopPropagation();
+        if (e.isComposing) return;
+        e.preventDefault();
         if (e.key === 'Enter') {
+            if (isApplying || e.repeat) return;
             if (saving) {
                 handleSaveConfirm();
             } else if (applied) {
@@ -302,6 +323,7 @@
     }
 
     function handleDismiss() {
+        cancelPendingSearch();
         stopVoice();
         query = '';
         parsedFilter = null;
@@ -325,6 +347,7 @@
     }
 
     function handleClose() {
+        cancelPendingSearch();
         stopVoice();
         query = '';
         parsedFilter = null;
@@ -342,6 +365,7 @@
     }
 
     function handleClear() {
+        cancelPendingSearch();
         query = '';
         parsedFilter = null;
         showRules = false;
@@ -389,7 +413,7 @@
                 await loadImagesForCurrentScope({ resetFocus: false });
             }
 
-            savedMessage = `Saved as "${collectionName.trim()}" — ${matchCount} images`;
+            savedMessage = `Saved as "${collectionName.trim()}" — ${imageCountLabel(matchCount)}`;
             saving = false;
             showRules = false;
             query = '';
@@ -407,6 +431,7 @@
     }
 
     async function handlePresetSelect(preset: SearchPreset) {
+        invalidateQuery();
         query = preset.query;
         parsedFilter = JSON.parse(preset.filterJson);
         showRules = true;
@@ -489,6 +514,7 @@
             <input
                 bind:this={inputEl}
                 bind:value={query}
+                oninput={invalidateQuery}
                 onkeydown={handleKeydown}
                 placeholder="Search images..."
                 class="command-input"
@@ -531,7 +557,7 @@
                                 <button
                                     class="search-preset-btn"
                                     onclick={() => handlePresetSelect(preset)}
-                                    title={`${preset.imageCount} images`}
+                                    title={imageCountLabel(preset.imageCount)}
                                 >
                                     <span class="preset-name">{preset.name}</span>
                                     <span class="preset-count">{preset.imageCount}</span>
@@ -549,7 +575,7 @@
                                 <button
                                     class="search-preset-btn auto"
                                     onclick={() => handlePresetSelect(preset)}
-                                    title={`${preset.imageCount} images`}
+                                    title={imageCountLabel(preset.imageCount)}
                                 >
                                     <span class="preset-name">{preset.name}</span>
                                     <span class="preset-count">{preset.imageCount}</span>
@@ -569,7 +595,7 @@
                     <span class="parsed-label">Parsed as:</span>
                     <div class="rules-actions">
                         {#if applied}
-                            <span class="match-count">{matchCount} images</span>
+                            <span class="match-count">{imageCountLabel(matchCount)}</span>
                         {/if}
                         <button class="apply-btn" onclick={handleApply} disabled={isApplying}>
                             {isApplying ? '...' : applied ? 'Refresh' : 'Apply'}
@@ -600,8 +626,7 @@
     </div>
 {:else}
     <div class="search-hint" onclick={openSearch} role="button" tabindex="0" onkeydown={e => e.key === 'Enter' && openSearch()}>
-        <span class="hint-slash">/</span>
-        <span class="hint-text">to search</span>
+        <span class="hint-text">Search images</span><span class="hint-slash">/</span>
     </div>
 {/if}
 
@@ -947,11 +972,16 @@
     }
 
     .rules-header {
+        gap: 8px;
         display: flex;
+        flex-wrap: wrap;
+        min-width: 0;
         justify-content: space-between;
         align-items: center;
         margin-bottom: 12px;
     }
+
+    .parsed-label, .match-count { white-space: nowrap; }
 
     .parsed-label {
         color: var(--text-secondary);
@@ -963,6 +993,8 @@
 
     .rules-actions {
         display: flex;
+        flex-wrap: wrap;
+        min-width: 0;
         align-items: center;
         gap: 12px;
     }
@@ -1023,6 +1055,8 @@
 
     .name-bar {
         display: flex;
+        flex-wrap: wrap;
+        min-width: 0;
         align-items: center;
         gap: 10px;
         padding: 10px 14px;
@@ -1042,7 +1076,8 @@
     }
 
     .name-input {
-        flex: 1;
+        min-width: 0;
+        flex: 1 1 12em;
         background: none;
         border: none;
         color: var(--text);
@@ -1113,4 +1148,7 @@
         from { opacity: 0; transform: translateY(-4px); }
         to { opacity: 1; transform: translateY(0); }
     }
+
+    .search-hint{padding:0 12px;justify-content:space-between;border:1px solid var(--border);border-radius:6px;background:var(--surface)}
+    .search-hint .hint-text,.search-hint .hint-slash{opacity:1;color:var(--text-caption)}
 </style>

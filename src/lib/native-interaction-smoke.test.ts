@@ -61,6 +61,15 @@ function installInteractiveFixture() {
 describe('packaged native interaction smoke', () => {
     it('drives click, Recent Imports, filter, context menu, and double-click through observable UI outcomes', async () => {
         installInteractiveFixture();
+        const tree = document.querySelector('.folder-tree')!;
+        const toggle = document.createElement('button');
+        toggle.className = 'folders-toggle';
+        toggle.setAttribute('aria-expanded', 'false');
+        tree.replaceWith(toggle);
+        toggle.onclick = () => {
+            toggle.setAttribute('aria-expanded', 'true');
+            toggle.after(tree);
+        };
         const smokeModule = await loadSmokeModule();
         const finishCodes: number[] = [];
         const screenshots: string[] = [];

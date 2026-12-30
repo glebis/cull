@@ -306,6 +306,22 @@ describe('native menu bridge', () => {
         }));
     });
 
+    it('opens the Capture One preview without starting a regular folder import', async () => {
+        let handler: ((event: { payload: string }) => void) | undefined;
+        mocks.listen.mockImplementation(async (_eventName, callback) => {
+            handler = callback;
+            return vi.fn();
+        });
+        const start = vi.fn();
+        window.addEventListener('open-capture-one', start, { once: true });
+        const { initMenu } = await import('./menu');
+        await initMenu({ listenTimeoutMs: 50, retryDelayMs: 10 });
+        await flushMicrotasks();
+        handler?.({ payload: 'import_capture_one' });
+        expect(start).toHaveBeenCalledTimes(1);
+        expect(mocks.importFolder).not.toHaveBeenCalled();
+    });
+
     it('imports the selected folder from the native Import Folder menu action', async () => {
         let menuHandler: ((event: { payload: string }) => void) | undefined;
         mocks.listen.mockImplementation(async (_eventName, handler) => {
@@ -493,4 +509,24 @@ describe('native menu bridge', () => {
         expect(get(stores.loupePanX)).toBe(0);
         expect(get(stores.loupePanY)).toBe(0);
     });
+});
+
+it('routes native undo and redo to Develop without touching the catalog', async () => {
+    vi.resetModules();
+    let action: ((event:{payload:string})=>void)|undefined;
+    mocks.listen.mockImplementationOnce(async (_,handler)=>{action=handler;return ()=>{}});
+    mocks.getPreviewDisplayWebStreamStatus.mockResolvedValue({active:false});
+    const {initMenu}=await import('./menu');
+    const api=await import('./api');
+    const dialog=document.createElement('dialog');
+    dialog.dataset.develop='';dialog.open=true;document.body.append(dialog);
+    const received:string[]=[];
+    const handle=(e:Event)=>received.push((e as CustomEvent).detail);
+    window.addEventListener('develop-history',handle);
+    try {
+        await initMenu();
+        action?.({payload:'undo'});action?.({payload:'redo'});
+        expect(received).toEqual(['undo','redo']);
+        expect(api.undo).not.toHaveBeenCalled();expect(api.redo).not.toHaveBeenCalled();
+    } finally {dialog.remove();window.removeEventListener('develop-history',handle)}
 });

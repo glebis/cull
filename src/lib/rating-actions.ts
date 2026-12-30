@@ -1,4 +1,4 @@
-import { images, showToast } from './stores';
+import { focusedImageOverride, images, showToast } from './stores';
 import { setRating } from './api';
 import { invalidateImageCache } from './image-loading';
 import { updateSelectionCacheItem } from './selection-view';
@@ -40,6 +40,7 @@ export async function saveRating(imageId: string, rating: number, sessionId: str
         await enqueueRatingWrite(imageId, async () => {
             await setRating(imageId, rating, sessionId);
             invalidateImageCache();
+            focusedImageOverride.update(item => item?.image.id === imageId ? withRating(item, rating) : item);
             images.update(all => {
                 const target = all.findIndex(item => item.image.id === imageId);
                 // The image left the current view (folder replaced or removed).

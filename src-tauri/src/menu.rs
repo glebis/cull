@@ -66,6 +66,13 @@ pub fn create_menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
         true,
         Some::<&str>("CmdOrCtrl+Shift+O"),
     )?)?;
+    file_menu.append(&MenuItem::with_id(
+        app,
+        "import_capture_one",
+        "Import Capture One Session...",
+        true,
+        None::<&str>,
+    )?)?;
     #[cfg(target_os = "macos")]
     file_menu.append(&MenuItem::with_id(
         app,
@@ -1116,6 +1123,7 @@ pub fn handle_menu_event(app: &AppHandle, event: &tauri::menu::MenuEvent) {
         | "check_update"
         | "open_file"
         | "import_folder"
+        | "import_capture_one"
         | "import_apple_photos"
         | "open_folder"
         | "settings"

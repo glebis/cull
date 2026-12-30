@@ -1,10 +1,10 @@
 <script lang="ts">
     import { convertFileSrc } from '@tauri-apps/api/core';
     import type { ImageWithFile } from '$lib/api';
-    import { getMediaAssetForImage, regenerateSingleThumbnail } from '$lib/api';
+    import { isRawFormat, getMediaAssetForImage, regenerateSingleThumbnail } from '$lib/api';
     import { recordImageLoadFailure } from '$lib/diagnostics';
     import { buildThumbnailAriaLabel, safeAssetPreviewPath } from '$lib/view-utils';
-    import { selectionRun, shortlistIds } from '$lib/stores';
+    import { selectionRun, shortlistIds, images, focusedIndex } from '$lib/stores';
     import ContextMenu from './ContextMenu.svelte';
 
     interface Props {
@@ -27,11 +27,7 @@
     let variantPreviewPath = $derived(safeAssetPreviewPath(item, { displayPx: size, dpr }));
     // If the size-specific variant fails to load, fall back to the base thumbnail.
     let useBaseFallback = $state(false);
-    // Reset the fallback whenever this cell is reused for a different image.
-    $effect(() => {
-        item.image.id;
-        useBaseFallback = false;
-    });
+
     let activePreviewPath = $derived(useBaseFallback ? basePreviewPath : variantPreviewPath);
     let src = $derived(activePreviewPath ? convertFileSrc(activePreviewPath) : '');
 
@@ -107,6 +103,14 @@
 
     let ctxMenu = $state({ visible: false, x: 0, y: 0 });
 
+    let attempted=$state(false);
+    const raw=$derived(!isPdf&&isRawFormat(item.image.format));
+    $effect(()=>{
+        const id=item.image.id;
+        if(raw&&!item.missing_at&&!basePreviewPath&&!attempted&&!regenerating&&id){
+            void handleImgError();
+        }
+    });
     async function handleImgError() {
         if (regenerating) return;
         // Step 1: a size-specific variant may not exist (e.g. images thumbnailed before
@@ -115,7 +119,10 @@
             useBaseFallback = true;
             return;
         }
-        recordImageLoadFailure({
+        if(attempted||item.missing_at){imgError=true;return}
+        attempted=true;
+        const id=item.image.id;
+        if(src)recordImageLoadFailure({
             view: 'thumbnail',
             image: item,
             assetKind: 'thumbnail',
@@ -127,6 +134,9 @@
         regenerating = true;
         try {
             const newPath = await regenerateSingleThumbnail(item.image.id);
+            if(id!==item.image.id)return;
+            if(!safeAssetPreviewPath({path:'',thumbnail_path:newPath}))throw Error('Invalid thumbnail path');
+            useBaseFallback=true;
             item.thumbnail_path = newPath;
         } catch {
             recordImageLoadFailure({
@@ -147,6 +157,11 @@
     function handleContextMenu(e: MouseEvent) {
         e.preventDefault();
         e.stopPropagation();
+        const index = $images.findIndex(row => row.image.id === item.image.id);
+        if (index < 0) return;
+        // Align keyboard focus with the opener without replaying a selection click.
+        focusedIndex.set(index);
+        (e.currentTarget as HTMLElement).focus({ preventScroll: true });
         ctxMenu = { visible: true, x: e.clientX, y: e.clientY };
     }
 </script>
@@ -159,7 +174,7 @@
     tabindex={focused ? 0 : -1}
     aria-label={a11yLabel}
     aria-selected={selected}
-    {onclick}
+    onclick={(e) => e.ctrlKey && e.button === 0 ? handleContextMenu(e) : onclick(e)}
     {ondblclick}
     oncontextmenu={handleContextMenu}
     onkeydown={(e) => {
@@ -172,13 +187,13 @@
     }}
 >
     {#if imgError}
-        <div class="fallback-text">{filename}</div>
+        <div class="fallback-text">{filename}{#if raw}<br/>{item.missing_at?'Missing':'No local preview'}{/if}</div>
     {:else if regenerating}
         <div class="regenerating"></div>
     {:else if src}
         <img {src} alt={filename} {loading} decoding="async" draggable="false" onerror={handleImgError} />
     {:else}
-        <div class="fallback-text">{filename}</div>
+        <div class="fallback-text">{filename}{#if raw}<br/>{item.missing_at?'Missing':'No local preview'}{/if}</div>
     {/if}
 
     {#if formatBadge}
@@ -230,12 +245,14 @@
 </div>
 
 {#if ctxMenu.visible}
-    <ContextMenu
-        image={item}
-        x={ctxMenu.x}
-        y={ctxMenu.y}
-        onclose={() => ctxMenu.visible = false}
-    />
+    {#key ctxMenu}
+        <ContextMenu
+            image={item}
+            x={ctxMenu.x}
+            y={ctxMenu.y}
+            onclose={() => ctxMenu.visible = false}
+        />
+    {/key}
 {/if}
 
 <style>

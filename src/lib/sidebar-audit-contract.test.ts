@@ -66,10 +66,8 @@ describe('sidebar audit fixes contract', () => {
     // so ranking it above Smart contradicted the rule it was written under.
     // Navigation targets (Library/Collections/Smart) now come first.
     it('orders navigation targets before utilities (M1)', () => {
-        const order = ['LIBRARY', 'COLLECTIONS', 'Smart', 'FILTERS', 'Clipboard Monitor'];
-        const positions = order.map(label => sidebar.indexOf(`>${label}<`) !== -1
-            ? sidebar.indexOf(`>${label}<`)
-            : sidebar.indexOf(label));
+        const order = ['>Library</div>', '            Collections', '>Smart</span>', '<summary>Filters', 'class="clipboard-popover cull-surface-enter"'];
+        const positions = order.map(label => sidebar.indexOf(label));
         for (const pos of positions) expect(pos).toBeGreaterThan(-1);
         expect([...positions].sort((a, b) => a - b)).toEqual(positions);
     });
@@ -106,7 +104,7 @@ describe('sidebar audit fixes contract', () => {
     // imageview-1i2k.1 — post-import findability (JTBD o6, opp 11). The toast
     // expires in 8s; the rail must not.
     it('keeps the just-imported folder visible after the toast expires (recency rail)', () => {
-        expect(sidebar).toContain('RECENT');
+        expect(sidebar).toContain('>Recent</div>');
         expect(sidebar).toContain('recent-scope');
         expect(sidebar).toContain('just-imported');
         expect(sidebar).toContain('fresh: true');
@@ -193,7 +191,7 @@ describe('sidebar audit fixes contract', () => {
         const selectionBar = readFileSync(join(process.cwd(), 'src/lib/components/SelectionModeBar.svelte'), 'utf8');
         expect(selectionBar).not.toContain('collect-indicator');
         // Green is positive state only: running dot + import success
-        const runningDot = sidebar.match(/\.running-dot\s*\{[^}]*\}/)?.[0] ?? '';
+        const runningDot = sidebar.match(/\.clipboard-chip\.running \.chip-dot\s*\{[^}]*\}/)?.[0] ?? '';
         expect(runningDot).toContain('background: var(--green)');
         const importResult = sidebar.match(/\.import-result\s*\{[^}]*\}/)?.[0] ?? '';
         expect(importResult).toContain('color: var(--green)');
@@ -208,30 +206,20 @@ describe('sidebar audit fixes contract', () => {
         expect(appCss).toContain('one meaning per color');
     });
 
-    // imageview-1i2k.6 — clipboard monitor promotion (guardrail: don't lose
-    // it, make it easier). A persistent footer chip shows live status and
-    // opens quick controls; the bottom section stays for detail.
-    it('promotes the clipboard monitor to a persistent footer chip', () => {
+    it('keeps one clipboard entry with live count and on-demand settings', () => {
         expect(sidebar).toContain('class="clipboard-chip"');
-        expect(sidebar).toContain('clipboardPopoverOpen');
-        expect(sidebar).toContain('class="clipboard-popover"');
-        // The chip reflects live status and opens quick controls
+        expect(sidebar).toContain('class="clipboard-popover cull-surface-enter"');
         expect(sidebar).toContain('class:running={clipboardStatus?.running}');
-        expect(sidebar).toContain('revealClipboardSection');
-        // The detail section stays
-        expect(sidebar).toContain('Clipboard Monitor');
+        expect(sidebar).toContain('Clipboard · ${clipboardStatus.captured_count} captured');
+        expect(sidebar).toContain('<summary>Capture settings</summary>');
+        expect(sidebar).not.toContain('revealClipboardSection');
     });
 
-    // imageview-1i2k.9 — empty states teach the next action instead of
-    // showing a bare label or vanishing.
-    it('empty states teach the next action', () => {
-        expect(sidebar).toContain('No collections yet — the + above creates one.');
-        // The Smart section no longer vanishes when every collection is
-        // empty; it renders an actionable empty state.
-        expect(sidebar).toContain('{#if $smartCollections.length > 0}');
-        expect(sidebar).toContain('Save Collection in the search bar');
-        // The .3 hide-empty option gets its own honest empty state
-        expect(sidebar).toContain('hidden while "Hide empty" is on');
+    it('keeps collection creation visible and hides empty smart navigation', () => {
+        expect(sidebar).toContain('aria-label="New collection"');
+        expect(sidebar).toContain('{#if visibleSmartCollections.length > 0}');
+        expect(sidebar).not.toContain('No collections yet');
+        expect(sidebar).not.toContain('No smart collections match yet');
     });
 
     // Clipboard monitor redesign — group by intent (status card, primary
