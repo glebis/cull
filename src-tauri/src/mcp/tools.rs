@@ -26,6 +26,8 @@ fn local_workflow(name: &str) -> bool {
     matches!(
         name,
         "inspect_burst_eyes"
+            | "preview_first_pass"
+            | "update_first_pass"
             | "preview_event_selection"
             | "save_event_selection"
             | "preview_photo_selection"
@@ -367,6 +369,7 @@ impl CullMcp {
             + workflow::router()
             + shortlist::router()
             + photo_selection::router()
+            + first_pass::router()
     }
 
     pub fn with_auth(app_handle: tauri::AppHandle, auth: AuthContext) -> Self {
@@ -1123,9 +1126,10 @@ mod collections;
 mod curation;
 mod develop;
 mod export;
+mod first_pass;
 mod library;
 mod ml;
-mod photo_selection;
+pub(crate) mod photo_selection;
 mod presentation;
 mod sessions;
 mod shortlist;
@@ -1174,7 +1178,13 @@ impl ServerHandler for CullMcp {
             let params_json = request
                 .arguments
                 .as_ref()
-                .filter(|_| !develop::private_arguments(&tool_name))
+                .filter(|_| {
+                    !develop::private_arguments(&tool_name)
+                        && !matches!(
+                            tool_name.as_str(),
+                            "update_first_pass" | "save_event_selection" | "apply_photo_selection"
+                        )
+                })
                 .and_then(|args| serde_json::to_string(args).ok());
 
             if (local_workflow(&tool_name) || recovery::handles(&tool_name))

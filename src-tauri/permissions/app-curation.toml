@@ -2,6 +2,8 @@
 identifier = "app-curation"
 description = "Allows curation commands for ratings, collections, shortlist runs, lineage, sessions, canvases, and undo."
 commands.allow = [
+  "update_first_pass",
+  "save_event_selection",
   "preview_selection_source",
   "create_selection_run",
   "list_selection_runs",
