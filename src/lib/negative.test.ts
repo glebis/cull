@@ -17,3 +17,18 @@ it('rebalance from the median of a clean orange border, refuse clipped patches',
  src.data[0]=1;expect(()=>sampleBorder(src,2,2)).toThrow();
  expect(()=>convertFilm(src,'colour',null)).toThrow();
 });
+
+it('does not treat an unrendered or invalid linear buffer as opaque film',()=>{
+ const packet=new ArrayBuffer(16+2*16);
+ const size=new DataView(packet);
+ size.setUint32(4,2,true);size.setUint32(8,1,true);
+ const px=new Float32Array(packet,16);
+ expect(()=>linearPacket(packet)).toThrow(/linear RAW/);
+ px.set([.8,.5,.2,1,1.02,-.03,.6,1]);
+ // A real over/under-range sample can be shown with an explicit warning.
+ expect(convertFilm(linearPacket(packet),'mono',null).warnings).toBe(1);
+ px[5]=NaN;
+ expect(()=>linearPacket(packet)).toThrow(/linear RAW/);
+ px[5]=.4;px[7]=0;
+ expect(()=>linearPacket(packet)).toThrow(/linear RAW/);
+});

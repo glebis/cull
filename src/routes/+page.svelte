@@ -82,7 +82,7 @@
     } from '$lib/preview-display-store';
     import { saveAppState, restoreAppStateBeforeImages, applyRestoredViewState, type PersistedState } from '$lib/persistence';
     import { restoreMostRecentActiveRun, initSelectionModeEvents } from '$lib/selection-mode';
-    import { invalidateImageCache, loadImagesForCurrentScope, refreshImageCount, type ImageLoadOptions } from '$lib/image-loading';
+    import { invalidateImageCache, loadImagesForCurrentScope, refreshAfterSessionImport, refreshImageCount, type ImageLoadOptions } from '$lib/image-loading';
     import { clampFocusIndexToList, nextFocusIndexAfterFocusedRemoval } from '$lib/image-removal';
     import { buildAgentSnapshotManifest, collectVisibleImageTargets, drawAnnotatedSnapshot, type AgentSnapshotScope } from '$lib/agent-view-snapshot';
     import { proposalViewContextKey, type AgentProposalViewContext } from '$lib/agent-proposal-context';
@@ -1093,6 +1093,7 @@
         });
 
         const captureImportUnlisten = listen<void>('capture-one:catalog-changed', () => {
+            refreshAfterSessionImport().catch(e => console.error('Failed to refresh Session images', e));
             listCollections($showRejected).then(rows=>collections.set(rows))
                 .catch(e=>console.error('Failed to refresh Session collections', e));
         });
