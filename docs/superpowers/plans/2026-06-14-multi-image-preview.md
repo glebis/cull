@@ -12,10 +12,10 @@
 
 ## Visual References
 
-- `docs/prototypes/multi-image-preview/minimal-masonry-preview.png`
-- `docs/prototypes/multi-image-preview/minimal-hero-strip-preview.png`
-- `docs/prototypes/multi-image-preview/minimal-magazine-preview.png`
-- `docs/prototypes/multi-image-preview/minimal-multi-screen-control-room.png`
+- `docs/archive/prototypes/multi-image-preview/minimal-masonry-preview.png`
+- `docs/archive/prototypes/multi-image-preview/minimal-hero-strip-preview.png`
+- `docs/archive/prototypes/multi-image-preview/minimal-magazine-preview.png`
+- `docs/archive/prototypes/multi-image-preview/minimal-multi-screen-control-room.png`
 
 Use the minimal masonry and minimal hero strip images as the v1 implementation references. Treat the minimal multi-screen control-room image as v2 architecture guidance only.
 
