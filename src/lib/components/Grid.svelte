@@ -1,8 +1,9 @@
 <script lang="ts">
+    import { referencedSources } from '$lib/referenced-sources';
     import { onDestroy } from 'svelte';
     import { convertFileSrc } from '@tauri-apps/api/core';
     import { open } from '@tauri-apps/plugin-dialog';
-    import { images, selectedIds, selectionAnchorIndex, focusedIndex, thumbnailSize, viewMode, gridGap, gridScrollTop, navigateTo, imageLoadState, showToast, totalCount, folders, gridPreset, GRID_PRESETS, activeSmartCollection, activeCollection, activeDetectedClass, activeFolder, minSizeFilter, clipboardMonitorStatus, showRejected, shortlistIds } from '$lib/stores';
+    import { images, selectedIds, selectionAnchorIndex, focusedIndex, thumbnailSize, viewMode, gridGap, gridScrollTop, navigateTo, imageLoadState, showToast, totalCount, folders, gridPreset, GRID_PRESETS, activeSmartCollection, activeCollection, activeDetectedClass, activeFolder, activeReferencedFolder, minSizeFilter, clipboardMonitorStatus, showRejected, shortlistIds } from '$lib/stores';
     import { loadMoreImagesForCurrentView } from '$lib/selection-view';
     import { importFolder as apiImportFolder, getImageCount, listFolders } from '$lib/api';
     import type { ImageWithFile } from '$lib/api';
@@ -47,8 +48,9 @@
         containerHeight: number;
     } | null = null;
 
-    let size = $state(160);
-    thumbnailSize.subscribe(v => size = v);
+    // A one-frame library can use a larger preview without changing saved density.
+    const single=$derived($images.length===1 && !$imageLoadState.hasMore && $thumbnailSize>GRID_OVERVIEW_MAX_SIZE);
+    const size=$derived(single ? Math.min($thumbnailSize*2,Math.max($thumbnailSize,containerWidth-40),Math.max($thumbnailSize,containerHeight-48)) : $thumbnailSize);
 
     let gap = $state(4);
     gridGap.subscribe(v => gap = v);
@@ -186,8 +188,8 @@
         const rect = containerEl.getBoundingClientRect();
         const pointerX = clientX - rect.left;
         const pointerY = clientY - rect.top;
-        const next = gridGestureZoom({ size, gap, preset: $gridPreset }, factor, GRID_PRESETS);
-        if (next.size === size && next.gap === gap && next.preset === $gridPreset) return;
+        const next = gridGestureZoom({ size: $thumbnailSize, gap, preset: $gridPreset }, factor, GRID_PRESETS);
+        if (next.size === $thumbnailSize && next.gap === gap && next.preset === $gridPreset) return;
 
         pendingGridAnchor = { x: pointerX, y: pointerY };
         thumbnailSize.set(next.size);
@@ -404,10 +406,15 @@
     // Same precedence as currentScope() in image-loading.ts, so the empty
     // state describes what the user is actually looking at.
     let scopeKind = $derived.by<LibraryScopeKind>(() => {
+        if ($activeSmartCollection?.id === '__adhoc__') return 'search';
         if ($activeSmartCollection?.filter_json) return 'smart';
         if ($activeCollection) return 'collection';
         if ($activeDetectedClass) return 'detected-class';
         if ($activeFolder) return 'folder';
+        if ($activeReferencedFolder) {
+            const source = $referencedSources.find(s => s.id === $activeReferencedFolder?.source_id);
+            return source?.offline_at ? 'offline' : 'folder';
+        }
         if ($minSizeFilter > 0) return 'filtered';
         return 'all';
     });
@@ -469,7 +476,8 @@
         if (idx === prevFocusedIndex) return;
         prevFocusedIndex = idx;
         const el = containerEl?.querySelector('[tabindex="0"]') as HTMLElement | null;
-        el?.focus();
+        // A result refresh may reset the index while the user is still typing.
+        if (!document.activeElement?.closest('.command-bar-wrapper, [role="menu"]')) el?.focus();
         if (idx >= $images.length - cols * 4) {
             maybeLoadMore();
         }
@@ -495,6 +503,11 @@
             <div class="error-detail">{$imageLoadState.error}</div>
             <button class="retry-btn" onclick={retryLoad}>Retry</button>
         </div>
+    {:else if importingFromEmptyState && !$images.length}
+        <section class="empty library-empty" role="status">
+            <h2>Importing photos…</h2>
+            <p>The grid will open when the import finishes.</p>
+        </section>
     {:else if libraryViewState === 'loading'}
         <div class="empty" aria-live="polite">
             <div class="empty-text">Loading library&hellip;</div>
@@ -523,21 +536,14 @@
             <div class="empty-hint">{scopeCopy.hint}</div>
         </div>
     {:else if libraryViewState === 'empty'}
-        <div class="empty">
-            <div class="empty-icon">&#9776;</div>
-            <div class="empty-text">Your library is empty</div>
-            <button
-                class="empty-import-btn"
-                onclick={importFolderFromEmptyState}
-                disabled={importingFromEmptyState}
-            >
-                {importingFromEmptyState ? 'Importing…' : '+ Import Folder'}
-            </button>
-            <div class="empty-hint">or drag &amp; drop a folder of images anywhere in this window</div>
-            <div class="empty-hint">Agents can import for you too — connect via the Cull MCP server</div>
-        </div>
+        <section class="empty library-empty" aria-labelledby="library-empty-heading">
+            <h2 id="library-empty-heading">No media imported</h2>
+            <button class="empty-import-btn" onclick={importFolderFromEmptyState}
+                aria-describedby="library-empty-hint">Import Folder</button>
+            <p id="library-empty-hint">Or drop a folder here.</p>
+        </section>
     {:else}
-        <div class="grid-scroll" style="height: {totalHeight}px; position: relative;">
+        <div class="grid-scroll" class:single style="height: {totalHeight}px; position: relative;">
             {#if size <= GRID_OVERVIEW_MAX_SIZE}
                 <GridOverviewCanvas items={$images} width={containerWidth} height={containerHeight} {scrollTop} {size} {gap} {cols} focusedIndex={$focusedIndex} selectedIds={$selectedIds} onclick={handleOverviewClick} ondblclick={handleOverviewDblClick} />
             {:else}
@@ -556,6 +562,7 @@
                         data-agent-view-role="grid-cell"
                     >
                         <Thumbnail item={vi.item} {size} focused={$focusedIndex === vi.index} selected={$selectedIds.has(vi.item.image.id)} shortlisted={$shortlistIds.has(vi.item.image.id)} onclick={(event) => handleClick(vi.index, event)} ondblclick={() => handleDblClick(vi.index)} loading="eager" />
+                        {#if single}<div class="single-name">{vi.item.path.split('/').pop()}</div>{/if}
                     </div>
                 {/each}
             {/if}
@@ -591,6 +598,10 @@
         height: 100%;
         gap: 8px;
     }
+    .library-empty {min-height:180px;padding:var(--spacing);gap:10px;text-align:center}
+    .library-empty h2 {margin:0 0 6px;color:var(--text);font-size:18px;font-weight:600}
+    .library-empty p {margin:0;color:var(--text-caption);font-size:12px}
+    .library-empty .empty-import-btn:focus-visible {outline:2px solid var(--blue);outline-offset:3px}
     .load-error {
         display: flex;
         flex-direction: column;
@@ -695,4 +706,7 @@
         font-size: 11px;
         pointer-events: none;
     }
+
+    .single .grid-cell{margin:0 12px}
+    .single-name{margin:7px 2px;color:var(--text);font:13px -apple-system,BlinkMacSystemFont,Arial,sans-serif;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 </style>

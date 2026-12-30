@@ -13,6 +13,8 @@ pub mod lineage;
 pub mod models;
 pub mod nl_parser;
 pub mod path_policy;
+#[cfg(target_os = "macos")]
+pub mod pdf;
 pub mod perceptual_hash;
 pub mod quality;
 pub mod queries;

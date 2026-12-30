@@ -7,7 +7,7 @@ use rusqlite::{ffi, params, Connection, Error as SqlError, Result};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-const CURRENT_SCHEMA_VERSION: i64 = 30;
+const CURRENT_SCHEMA_VERSION: i64 = 31;
 
 const MIGRATIONS: &[(i64, &str)] = &[
     (1, "initial_schema"),
@@ -40,6 +40,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (28, "referenced_sources_reconcile"),
     (29, "image_file_library_membership"),
     (30, "selection_runs"),
+    (31, "undo_position"),
 ];
 
 #[derive(Clone)]
@@ -425,6 +426,16 @@ impl Database {
             conn.execute_batch(selection_runs_schema())?;
             rebuild_agent_action_proposal_kinds(&conn)?;
             Ok(())
+        })?;
+
+        self.run_migration_step(31, "undo_position", || {
+            self.conn.lock().execute_batch(
+                "CREATE TABLE IF NOT EXISTS undo_position (
+                     singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+                     next_redo INTEGER REFERENCES undo_records(seq) ON DELETE SET NULL
+                 );
+                 INSERT OR IGNORE INTO undo_position(singleton) VALUES(1);",
+            )
         })?;
 
         self.verify_schema_invariants()?;

@@ -24,7 +24,7 @@ const DEFAULT_MAX_SCALE = 20;
 const FIT_EPSILON = 0.02;
 const ZOOM_STEP_EPSILON = 0.001;
 
-export const LOUPE_NATURAL_ZOOM_PRESETS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 4];
+export const LOUPE_NATURAL_ZOOM_PRESETS = [0.1, 0.15, 0.2, 0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 4];
 
 export function computeLoupeActualSizeScale(viewport: LoupeViewport, image: LoupeImageSize): number {
     const scale = fitScale(viewport, image);
@@ -63,18 +63,15 @@ export function computeLoupeViewportScaleForNaturalScale(
     return clamp(naturalScale / scale, DEFAULT_MIN_SCALE, DEFAULT_MAX_SCALE);
 }
 
-export function nextLoupeNaturalZoomPreset(currentScale: number, direction: 1 | -1): number {
-    if (!Number.isFinite(currentScale) || currentScale <= 0) {
-        return direction > 0 ? 1 : LOUPE_NATURAL_ZOOM_PRESETS[0];
-    }
-
-    if (direction > 0) {
-        return LOUPE_NATURAL_ZOOM_PRESETS.find(scale => scale > currentScale + ZOOM_STEP_EPSILON)
-            ?? LOUPE_NATURAL_ZOOM_PRESETS[LOUPE_NATURAL_ZOOM_PRESETS.length - 1];
-    }
-
-    return [...LOUPE_NATURAL_ZOOM_PRESETS].reverse().find(scale => scale < currentScale - ZOOM_STEP_EPSILON)
-        ?? LOUPE_NATURAL_ZOOM_PRESETS[0];
+// Fit is a real stop, including when a large image fits at less than 10%.
+// Avoid two consecutive stops that display the same rounded percentage.
+export function nextLoupeNaturalZoomPreset(currentScale:number,direction:1|-1,fit?:number):number {
+    const stops = fit && Number.isFinite(fit) && fit>0
+        ? [...LOUPE_NATURAL_ZOOM_PRESETS.filter(x=>Math.round(x*100)!==Math.round(fit*100)),fit].sort((a,b)=>a-b)
+        : [...LOUPE_NATURAL_ZOOM_PRESETS];
+    if(!Number.isFinite(currentScale)||currentScale<=0)return direction>0?1:stops[0];
+    if(direction>0)return stops.find(x=>x>currentScale+ZOOM_STEP_EPSILON)??currentScale;
+    return stops.reverse().find(x=>x<currentScale-ZOOM_STEP_EPSILON)??currentScale;
 }
 
 export function computeLoupeFocalZoom(

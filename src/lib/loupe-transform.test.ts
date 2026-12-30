@@ -74,3 +74,22 @@ describe('loupe transform helpers', () => {
         expect(fit).toEqual({ scale: 1, panX: 0, panY: 0 });
     });
 });
+
+describe('fit-aware zoom steps',()=>{
+    it('walks down through 25% to exact fit without reversing on another minus',()=>{
+        const fit=computeLoupeNaturalScale({width:1024,height:700},{width:11648,height:8736},1);
+        let zoom=0.25;
+        for(const stop of [0.2,0.15,0.1,fit,fit]){
+            zoom=nextLoupeNaturalZoomPreset(zoom,-1,fit);
+            expect(zoom).toBe(stop);
+        }
+        expect(nextLoupeNaturalZoomPreset(fit,1,fit)).toBe(0.1);
+        expect(nextLoupeNaturalZoomPreset(.04,-1,fit)).toBe(.04);
+    });
+    it('includes intermediate fit and avoids duplicated rounded stops',()=>{
+        expect(nextLoupeNaturalZoomPreset(.25,-1,.218)).toBe(.218);
+        expect(nextLoupeNaturalZoomPreset(.20,1,.218)).toBe(.218);
+        expect(nextLoupeNaturalZoomPreset(.20,-1,.1498)).toBe(.1498);
+        expect(nextLoupeNaturalZoomPreset(.1498,-1,.1498)).toBe(.10);
+    });
+});

@@ -1,6 +1,13 @@
 import type { AgentActionProposal } from "./api";
 type MockListener<T = any> = (event: { event: string; payload: T }) => void;
+// Capture One session import connects a progress channel when the dialog opens.
+export class Channel<T> {
+  onmessage: (message: T) => void = () => {};
+}
+
 export type UnlistenFn = () => void;
+
+export function getCurrentWindow() { return { label: "main" }; }
 
 const mockListeners = new Map<string, Map<number, MockListener>>();
 let nextListenerId = 1;
@@ -97,6 +104,8 @@ function mockThumbnailPath(i: number): string {
 }
 
 function makeMockImage(i: number) {
+  const develop = typeof window !== 'undefined' && new URLSearchParams(location.search).has('developFixture') && i < 2;
+  const fullJpeg = develop && i === 1 && new URLSearchParams(location.search).has('fullJpeg');
   const selection: MockSelectionState | null = i > 0 && i % 3 === 0 ? {
     image_id: `img-${i}`,
     project_id: null,
@@ -108,14 +117,14 @@ function makeMockImage(i: number) {
     image: {
       id: `img-${i}`,
       sha256_hash: `hash${i}`,
-      width: 1920,
-      height: 1080,
-      format: 'png',
+      width: fullJpeg ? 11648 : 1920,
+      height: fullJpeg ? 8736 : 1080,
+      format: develop ? (i === 0 ? 'raf' : 'jpg') : 'png',
       file_size: 2048000,
       created_at: '2026-01-01',
       imported_at: '2026-05-01',
     },
-    path: mockImagePath(i),
+    path: develop ? (i === 0 ? '/mock/fixture.RAF' : '/mock/fixture.jpg') : mockImagePath(i),
     thumbnail_path: mockThumbnailPath(i),
     selection,
     source_label: null as string | null,
@@ -128,7 +137,9 @@ function makeMockImage(i: number) {
 // snapshot covers the whole resolved scope instead of the visible page.
 function selectionFixtureImageCount(): number {
   if (typeof window === 'undefined') return 20;
-  const requested = Number(new URLSearchParams(window.location.search).get('selectionImages'));
+  const params = new URLSearchParams(window.location.search);
+  if (params.has('emptyLibrary')) return 0;
+  const requested = Number(params.get('selectionImages'));
   if (!Number.isFinite(requested) || requested < 1) return 20;
   return Math.min(Math.floor(requested), 500);
 }
@@ -188,6 +199,7 @@ let previewWebStreamStatus = {
 };
 
 let previewState = {
+  pdf_page_index: null as number | null,
   image_id: null as string | null,
   image_ids: [] as string[],
   display_mode: 'image_only',
@@ -851,7 +863,77 @@ const MOCK_HANDLERS: Record<string, (...args: any[]) => any> = {
     const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360"><rect width="640" height="360" fill="#0c0c12"/><text x="320" y="180" text-anchor="middle" fill="#e0e0e0">${args.imageId}</text></svg>`;
     return { bytes: Array.from(new TextEncoder().encode(svg)), mime_type: 'image/svg+xml' };
   },
-  stop_dictation: () => undefined,
+  today_scan: () => { const count=window as Window & {__CULL_TODAY_SCANS__?:number}; count.__CULL_TODAY_SCANS__=(count.__CULL_TODAY_SCANS__??0)+1; return ({folders:[],skipped:0,items:(new URLSearchParams(location.search).get('todayCloudView')==='viewport'?[...Array.from({length:24},(_,n)=>'local-'+n),'near',...Array.from({length:20},(_,n)=>'middle-'+n),'far']:new URLSearchParams(location.search).has('todayCloudView')?['a','b','f','clip']:new URLSearchParams(location.search).has('todayDateRange')?['a','b','f','clip']:new URLSearchParams(location.search).has('todayFinder')?['a','b','clip','red','blue','f']:new URLSearchParams(location.search).has('todayPlaylist')?['a','red','blue']:new URLSearchParams(location.search).has('todayEvidence')?['a','b','clip']:['a','b']).map(id=>({
+    id,size_bytes:2048,cloud:new URLSearchParams(location.search).has('todayCloudView')?id!=='a'&&!/^(local|middle)-/.test(id)&&!(window as any).__CULL_VIEW_READY__?.includes(id):id==='clip'&&new URLSearchParams(location.search).has('cachedCloud'),path:'/mock/'+id+(['clip','red','blue'].includes(id)?'.mp4':'.png'),modified:new URLSearchParams(location.search).has('todayDateRange') ? (()=>{const d=new Date();d.setHours(id==='a'?23:0,id==='a'?59:0,0,0);d.setDate(d.getDate()+(['f','b','a','clip'].indexOf(id)-2));return d.getTime()})() : Date.now(),video:['clip','red','blue'].includes(id),generated:id==='a',codex_project:id!=='a',thread:id==='a'?id:null,title:'Test '+id
+  }))}) },
+  today_related: (_:any,args:{id:string}) => new URLSearchParams(location.search).has('todayPlaylist') && args.id==='red'
+    ? [{id:'red-chat',title:'Red clip',evidence:'reply'}]
+    : new URLSearchParams(location.search).has('todayEvidence')
+    ? [{id:'verified',title:'Fixture delivery',evidence:'verified'}, {id:'linked',title:'Fixture reply',evidence:'reply'}]
+    : new URLSearchParams(location.search).has('todayChatList')
+    ? [
+        {id:'long-project',title:'Review the last three days of work and choose the strongest footage for a short studio reel',evidence:'folder'},
+        {id:'project',title:'Project review',evidence:'folder'},
+      ]
+    : [{id:'project',title:'Project thread',evidence:'folder'}],
+  today_copy_files: (_:any,args:{ids:string[]})=>{(window as any).__CULL_FINDER_FILES__=args.ids},
+  today_context: () => 'Make a new cover with blue lettering',
+  today_chat: (_:any,args:unknown)=>{(window as any).__CULL_CHAT_OPEN__=args},
+  today_duration: (_: any, args: {id:string}) => {
+    if(args.id==='red' && new URLSearchParams(location.search).has('todayCloud') && !(window as any).__CULL_CLOUD_READY__) return null;
+    return args.id==='clip' ? 56 : 1.2;
+  },
+  today_preview: (_: any, args: {id:string;playbackAudio?:boolean;poster:boolean}) => {
+    if(new URLSearchParams(location.search).has('todayCloudView') && args.id!=='a' && !/^(local|middle)-/.test(args.id) && !(window as any).__CULL_VIEW_READY__?.includes(args.id))
+      throw new Error('File is in the cloud.');
+    if(args.id==='red' && new URLSearchParams(location.search).has('todayCloud')){
+      if(!(window as any).__CULL_CLOUD_READY__) throw new Error('File is in the cloud.');
+      if(!args.poster) return '/__playlist/red.mp4';
+    }
+    if((args.playbackAudio || (!args.poster && ['red','blue'].includes(args.id))) && new URLSearchParams(location.search).has('todayPlaylist')) return '/__playlist/'+args.id+'.mp4';
+    if(new URLSearchParams(location.search).has('todayCloud') && args.id==='b' && !(window as any).__CULL_CLOUD_READY__) throw new Error('File is in the cloud.');
+    return '/mock/thumb.jpg';
+  },
+  today_download: (_: any, args: {id:string;request:boolean}) => {
+    const w=window as any;
+    if(new URLSearchParams(location.search).has('todayCloudView')){
+      w.__CULL_VIEW_READY__??=['a']; w.__CULL_VIEW_REQUESTS__??=[];
+      if(w.__CULL_VIEW_READY__.includes(args.id))return 'ready';
+      if(args.request){w.__CULL_VIEW_REQUESTS__.push(args.id);return 'waiting'}
+      if(!w.__CULL_VIEW_REQUESTS__.includes(args.id))return 'waiting';
+      w.__CULL_VIEW_READY__.push(args.id);
+      return 'ready';
+    }
+    if(!new URLSearchParams(location.search).has('todayCloud') || !['b','red'].includes(args.id) || w.__CULL_CLOUD_READY__) return 'ready';
+    if(args.request){
+      w.__CULL_CLOUD_REQUESTS__=(w.__CULL_CLOUD_REQUESTS__??0)+1;
+      if(new URLSearchParams(location.search).has('changedFile')) throw new Error('File changed. Refresh Today and select it again.');
+      if(new URLSearchParams(location.search).has('lowDisk')) throw new Error('Not enough free space to download and preview this file.');
+      return 'waiting';
+    }
+    w.__CULL_CLOUD_READY__=true;
+    return 'ready';
+  },
+  today_prepare: async (_:any,args:{ids:string[]}) => {
+    if(new URLSearchParams(location.search).has('shareFailure')){
+      await new Promise(resolve=>setTimeout(resolve,300));
+      throw new Error('File is in the cloud.');
+    }
+    return {key:'test',paths:args.ids.map((_,i)=>'/mock/'+String(i+1).padStart(3,'0')+'.jpg')};
+  },
+  today_share: () => undefined,
+  start_dictation: (_:any,args:{locale:string,today:boolean,session:number})=>{
+    if(args.today)(globalThis as any).__CULL_TODAY_LOCALE__=args.locale;
+    if(args.today && new URLSearchParams(location.search).has('todayVoiceDate'))
+      setTimeout(()=>emitMockEvent("today-dictation-result",{session:args.session,text:"Yesterday",is_final:false}),20);
+  },
+  stop_dictation: (_:any,args?:{session:number,discard:boolean}) => {
+    if((globalThis as any).__CULL_TODAY_LOCALE__){
+      delete (globalThis as any).__CULL_TODAY_LOCALE__;
+      // Exercise late callbacks from a cancelled recognizer after a language change.
+      setTimeout(()=>emitMockEvent("today-dictation-result",{session:args?.session,text:args?.discard?"Keep 2":new URLSearchParams(location.search).has("todayVoiceDate")?"Yesterday.":"Keep 1",is_final:true}),10);
+    }
+  },
 
   // Selection Mode (browser-only stand-in for the native selection commands;
   // see the Selection Mode section above for fixture semantics).
@@ -1102,6 +1184,7 @@ const MOCK_HANDLERS: Record<string, (...args: any[]) => any> = {
     const imageIds = args.imageIds ?? (args.imageId ? [args.imageId] : []);
     previewState = {
       image_id: args.imageId ?? imageIds[0] ?? null,
+      pdf_page_index: args.pdfPageIndex ?? null,
       image_ids: imageIds,
       display_mode: args.displayMode ?? previewState.display_mode,
       layout: args.layout ?? previewState.layout,
@@ -1734,11 +1817,18 @@ const MOCK_HANDLERS: Record<string, (...args: any[]) => any> = {
   rotate_mcp_token: () => 'cull_test_secret_rotated',
   get_data_flow_status: () => [],
   get_api_audit_log: () => [],
+  get_mcp_audit_log: () => new URLSearchParams(location.search).has('privacyError') ? undefined : [],
   export_audit_log: () => '/mock/audit.json',
   backfill_raw_previews: () => 0,
 };
 
 export async function invoke<T>(cmd: string, args?: any): Promise<T> {
+  if (typeof window !== 'undefined' && new URLSearchParams(location.search).has('developFixture')
+      && ['get_raf_sensor_preview','develop_source','develop_export','develop_master'].includes(cmd)) {
+    const response = await fetch('/__develop/' + cmd, { method: 'POST', body: JSON.stringify(args) });
+    if (!response.ok) throw new Error(await response.text());
+    return (cmd === 'develop_export' || cmd === 'develop_master' ? await response.text() : await response.arrayBuffer()) as T;
+  }
   const handler = MOCK_HANDLERS[cmd];
   if (handler) {
     await new Promise(r => setTimeout(r, 50 + Math.random() * 100));
@@ -1750,6 +1840,7 @@ export async function invoke<T>(cmd: string, args?: any): Promise<T> {
 }
 
 export function convertFileSrc(filePath: string): string {
+  if(filePath.startsWith("/__playlist/")) return filePath;
   return mockImageDataUri(filePath);
 }
 

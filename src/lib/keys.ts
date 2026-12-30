@@ -1,3 +1,4 @@
+import { clampFocusIndex, loupeStep, LOUPE_TOGGLE_KEY } from './keys-utils';
 import { get } from 'svelte/store';
 import {
     images, selectedIds, focusedIndex, thumbnailSize, statusHint, viewMode,
@@ -174,17 +175,7 @@ function handleResize(delta: number) {
 // ---- Compare helpers ----
 
 function getCompareActiveIndexForSide(side: 0 | 1): number {
-    const imgs = get(images);
-    const sel = get(selectedIds);
-    const idx = get(focusedIndex);
-
-    if (sel.size >= 2) {
-        const selArr = Array.from(sel);
-        const targetId = selArr[side] ?? selArr[0];
-        const found = imgs.findIndex(i => i.image.id === targetId);
-        return found >= 0 ? found : idx;
-    }
-    return idx + side;
+    return currentImageIndex(side);
 }
 
 function getCompareActiveIndex(): number {
@@ -235,12 +226,7 @@ function resetLoupeZoom() {
 function moveLoupeFocus(delta: number) {
     const total = get(images).length;
     if (total === 0) return;
-    focusedIndex.update(i => {
-        let next = i + delta;
-        if (next < 0) next = 0;
-        if (next >= total) next = total - 1;
-        return next;
-    });
+    focusedIndex.update(i => clampFocusIndex(i, delta, total));
 }
 
 // ---- Main handler ----
@@ -765,13 +751,11 @@ function handleLoupeKeys(e: KeyboardEvent) {
         return;
     }
 
-    if (e.key === 'PageUp' || e.key === 'PageDown') {
-        const img = get(focusedImage);
-        if (!img || img.image.format.toLowerCase() !== 'pdf') {
-            return;
-        }
+    const previousPage = e.key === 'ArrowUp' || e.key === 'PageUp';
+    const nextPage = e.key === 'ArrowDown' || e.key === 'PageDown';
+    if ((previousPage || nextPage) && get(focusedImage)?.image.format.toLowerCase() === 'pdf') {
         e.preventDefault();
-        window.dispatchEvent(new CustomEvent(e.key === 'PageUp' ? 'loupe-pdf-page-prev' : 'loupe-pdf-page-next'));
+        window.dispatchEvent(new CustomEvent(previousPage ? 'loupe-pdf-page-prev' : 'loupe-pdf-page-next'));
         return;
     }
 
@@ -781,28 +765,14 @@ function handleLoupeKeys(e: KeyboardEvent) {
         return;
     }
 
+    const step = loupeStep(e.key);
+    if (step) {
+        e.preventDefault();
+        moveLoupeFocus(step);
+        return;
+    }
     switch (e.key) {
-        case 'h':
-        case 'ArrowLeft':
-            e.preventDefault();
-            moveLoupeFocus(-1);
-            break;
-        case 'l':
-        case 'ArrowRight':
-            e.preventDefault();
-            moveLoupeFocus(1);
-            break;
-        case 'k':
-        case 'ArrowUp':
-            e.preventDefault();
-            moveLoupeFocus(-1);
-            break;
-        case 'j':
-        case 'ArrowDown':
-            e.preventDefault();
-            moveLoupeFocus(1);
-            break;
-        case ' ':
+        case LOUPE_TOGGLE_KEY:
             e.preventDefault();
             if (isSelectionModeActive()) {
                 toggleShortlistFocused();

@@ -1,5 +1,7 @@
 pub mod fuji;
 pub mod libraw;
+#[cfg(target_os = "macos")]
+pub(crate) mod preview_cache;
 
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -43,3 +45,4 @@ pub fn decode_raw_preview(path: &Path) -> Result<RawPreview, String> {
 
     libraw::LibRawDecoder.extract_preview(path)
 }
+pub(crate) mod sensor;

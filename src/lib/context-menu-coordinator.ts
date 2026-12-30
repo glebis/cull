@@ -8,3 +8,7 @@ export function claimContextMenu(close: () => void): () => void {
         if (activeClose === close) activeClose = null;
     };
 }
+
+export function hasContextMenu(): boolean {
+    return activeClose !== null;
+}

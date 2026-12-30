@@ -1,5 +1,5 @@
 <script lang="ts">
-    import { onMount, tick } from 'svelte';
+    import { onMount, tick, untrack } from 'svelte';
     import { open as openDialog } from '@tauri-apps/plugin-dialog';
     import { setDecision, listCollections, addToCollection, removeFromCollection, createCollection, moveImage, renameImage, listFolders, shareImages, openImagesWithApplication, listOpenWithApplications, resolveImageOriginalPath } from '$lib/api';
     import { loadSimilarImages } from '$lib/similarity';
@@ -70,7 +70,8 @@
     let filteredCollectionList = $derived(filterCollections(collectionList, collectionSearch));
     let filteredFolderList = $derived(filterMoveFolders(folderList, folderSearch));
 
-    let targetIds = $derived(
+    // Keep the opening selection stable even if a library refresh changes it.
+    const targetIds = untrack(() =>
         $selectedIds.size > 0 && $selectedIds.has(image.image.id)
             ? [...$selectedIds]
             : [image.image.id]
@@ -255,23 +256,24 @@
             if (menuEl && !menuEl.contains(e.target as Node)) onclose();
         }
         function handleWindowKeydown(e: KeyboardEvent) {
-            if (e.key !== 'Escape' || !menuEl) return;
-
-            const targetInsideMenu = e.target instanceof Node && menuEl.contains(e.target);
-            const focusInsideMenu = document.activeElement instanceof Node && menuEl.contains(document.activeElement);
-            if (!targetInsideMenu && !focusInsideMenu) handleMenuKeydown(e);
+            // WKWebView can return focus to the opener after right mouse-up.
+            // Leave events inside the menu (including search fields) to their own handlers.
+            if (!menuEl || (e.target instanceof Node && menuEl.contains(e.target))) return;
+            if (e.target instanceof HTMLElement && e.target.closest('input,textarea,[contenteditable=true]') && e.key !== 'Escape') return;
+            handleMenuKeydown(e);
         }
         function handleResize() {
             void placeMenu(x, y);
             void placeOpenSubmenu();
         }
         window.addEventListener('keydown', handleWindowKeydown, true);
-        setTimeout(() => {
+        const outsideTimer = setTimeout(() => {
             window.addEventListener('click', handleClickOutside);
             window.addEventListener('contextmenu', handleClickOutside);
             window.addEventListener('resize', handleResize);
         });
         return () => {
+            clearTimeout(outsideTimer);
             releaseMenuClaim();
             window.removeEventListener('click', handleClickOutside);
             window.removeEventListener('contextmenu', handleClickOutside);
@@ -287,6 +289,8 @@
     }
 
     function handleMenuKeydown(e: KeyboardEvent) {
+        // A submenu arrow must never reach Loupe navigation or Grid selection.
+        e.stopPropagation();
         const targetSubmenu = e.target instanceof HTMLElement
             ? e.target.closest<HTMLElement>('.submenu')
             : null;

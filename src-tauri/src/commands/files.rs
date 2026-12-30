@@ -1436,16 +1436,26 @@ fn list_applications_for_path(_path: &Path) -> Result<Vec<OpenWithApplication>, 
     Err("Open With application discovery is currently available on macOS only".to_string())
 }
 
+#[cfg(any(target_os = "macos", test))]
+#[path = "share_preview.rs"]
+mod share_preview;
+
 #[cfg(target_os = "macos")]
-fn share_paths(app: AppHandle, window_label: String, paths: Vec<PathBuf>) -> Result<(), String> {
+pub(super) fn share_paths(
+    app: AppHandle,
+    window_label: String,
+    paths: Vec<PathBuf>,
+) -> Result<(), String> {
+    // Read file sizes before dispatching the picker to the main thread.
+    let title = share_preview::title(&paths);
     if objc2::MainThreadMarker::new().is_some() {
-        return show_share_picker_on_main(&app, &window_label, &paths);
+        return show_share_picker_on_main(&app, &window_label, &paths, title.as_deref());
     }
 
     let handle = app.clone();
     let (tx, rx) = std::sync::mpsc::channel();
     app.run_on_main_thread(move || {
-        let result = show_share_picker_on_main(&handle, &window_label, &paths);
+        let result = show_share_picker_on_main(&handle, &window_label, &paths, title.as_deref());
         let _ = tx.send(result);
     })
     .map_err(|e| format!("Failed to schedule share sheet: {}", e))?;
@@ -1459,10 +1469,11 @@ fn show_share_picker_on_main(
     app: &AppHandle,
     window_label: &str,
     paths: &[PathBuf],
+    title: Option<&str>,
 ) -> Result<(), String> {
     use objc2::AllocAnyThread;
     use objc2_app_kit::{NSSharingServicePicker, NSView};
-    use objc2_foundation::{NSArray, NSRectEdge, NSURL};
+    use objc2_foundation::NSRectEdge;
     use tauri::Manager;
 
     let _mtm = objc2::MainThreadMarker::new()
@@ -1476,28 +1487,21 @@ fn show_share_picker_on_main(
     let view = unsafe { (ns_view as *mut NSView).as_ref() }
         .ok_or_else(|| "Native view is unavailable".to_string())?;
 
-    let urls = paths
-        .iter()
-        .map(|path| {
-            NSURL::from_file_path(path)
-                .ok_or_else(|| format!("Could not create file URL for {}", path.display()))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    let url_refs = urls.iter().map(|url| url.as_ref()).collect::<Vec<&NSURL>>();
-    let items = NSArray::from_slice(&url_refs);
-    let picker = unsafe {
-        NSSharingServicePicker::initWithItems(
-            NSSharingServicePicker::alloc(),
-            items.cast_unchecked(),
-        )
-    };
+    let items = share_preview::items(paths, title)?;
+    // SAFETY: the array contains file URLs and at most one AppKit preview of a file URL.
+    let picker =
+        unsafe { NSSharingServicePicker::initWithItems(NSSharingServicePicker::alloc(), &items) };
 
     picker.showRelativeToRect_ofView_preferredEdge(view.bounds(), view, NSRectEdge::NSMinYEdge);
     Ok(())
 }
 
 #[cfg(not(target_os = "macos"))]
-fn share_paths(_app: AppHandle, _window_label: String, _paths: Vec<PathBuf>) -> Result<(), String> {
+pub(super) fn share_paths(
+    _app: AppHandle,
+    _window_label: String,
+    _paths: Vec<PathBuf>,
+) -> Result<(), String> {
     Err("System sharing is currently available on macOS only".to_string())
 }
 

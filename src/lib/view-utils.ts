@@ -134,7 +134,7 @@ export interface LoupeImagePathCandidate {
     thumbnail_path?: string | null;
 }
 
-const CULL_APP_DIR_SEGMENT = '/com.glebkalinin.cull/';
+const CULL_APP_DIRS = ['/com.glebkalinin.cull/', '/com.glebkalinin.cull.develop/'];
 
 function normalizeAssetPath(path: string): string {
     return path.replace(/\\/g, '/');
@@ -143,10 +143,8 @@ function normalizeAssetPath(path: string): string {
 export function isAssetProtocolSafePath(path: string | null | undefined): path is string {
     if (!path) return false;
     const normalized = normalizeAssetPath(path);
-    return (
-        normalized.includes(`${CULL_APP_DIR_SEGMENT}thumbnails/`) ||
-        normalized.includes(`${CULL_APP_DIR_SEGMENT}generated/`)
-    );
+    if (normalized.split('/').some(part=>part==='..'||part==='.')) return false;
+    return CULL_APP_DIRS.some(dir=>normalized.includes(dir+'thumbnails/')||normalized.includes(dir+'generated/'));
 }
 
 /**

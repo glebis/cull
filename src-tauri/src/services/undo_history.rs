@@ -55,6 +55,7 @@ fn filename(path: &str) -> String {
 
 fn action_title(action_type: &str) -> String {
     match action_type {
+        "locate_folder" => "Locate folder".to_string(),
         "set_rating" => "Set rating".to_string(),
         "set_decision" => "Set decision".to_string(),
         "trash_image" => "Move to Trash".to_string(),
@@ -175,10 +176,16 @@ pub fn enrich_undo_history(
     app_data_dir: &Path,
     limit: u32,
 ) -> Result<Vec<UndoHistoryEntry>, String> {
+    // The History panel selects contiguous actions starting at the newest
+    // applied record. Undone records belong to Redo, even after restart.
+    let cursor = super::undo::position(&db.conn.lock())?;
     let records = db
-        .list_undo_records(limit)
+        .undo_records_before(limit, cursor)
         .map_err(|error| error.to_string())?;
-    let all_ids: Vec<String> = records.iter().flat_map(affected_ids).collect();
+    let all_ids: Vec<String> = records
+        .iter()
+        .flat_map(|r| affected_ids(r).into_iter().take(8))
+        .collect();
     let id_refs: Vec<&str> = all_ids.iter().map(String::as_str).collect();
     let mut image_rows = db
         .get_images_by_ids(&id_refs)
@@ -193,8 +200,11 @@ pub fn enrich_undo_history(
         .into_iter()
         .map(|record| {
             let ids = affected_ids(&record);
-            let previews: Vec<HistoryImagePreview> =
-                ids.iter().map(|id| preview_for(id, &images)).collect();
+            let previews: Vec<HistoryImagePreview> = ids
+                .iter()
+                .take(8)
+                .map(|id| preview_for(id, &images))
+                .collect();
             let target = target_for(&record, &previews);
             UndoHistoryEntry {
                 action_title: action_title(&record.action_type),

@@ -25,6 +25,7 @@ Made by artists for artists, Cull is open, local, and agent-friendly: closer to 
 - Drop in a folder to browse it in place, or use the explicit import commands when you want it added as a library root.
 - Move quickly through Grid, Loupe, Compare, Canvas, Lineage, Embedding Explorer, Export, and Speed Review views.
 - Rate, accept, reject, compare, collect, and filter without lifting your hands from the keyboard.
+- [Rank eye sharpness](docs/eye-review.md) in a selected portrait burst and review possible blinks offline.
 - Search by look and feel rather than filename.
 - Surface the sharp ones, the warm ones, or the images that match a reference.
 - Export picks for social, publishing, clients, contact sheets, PDFs, static reference sets, or the next agent-assisted step.
