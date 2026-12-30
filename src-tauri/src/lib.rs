@@ -191,7 +191,7 @@ pub(crate) fn reveal_main_window<R: tauri::Runtime>(app: &AppHandle<R>) {
     let _ = try_reveal_main_window(app);
 }
 
-fn run_stdio_bridge() {
+fn run_stdio_bridge(identifier: &str) {
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -200,7 +200,7 @@ fn run_stdio_bridge() {
     rt.block_on(async {
         let app_data_dir = dirs::data_dir()
             .expect("No data dir")
-            .join("com.glebkalinin.cull");
+            .join(identifier);
 
         let sock_path = mcp::socket::socket_path(&app_data_dir);
 
@@ -403,16 +403,19 @@ pub fn run() {
     let start_hidden = args.tray;
     let launch_path = args.launch_path.clone();
 
-    if let Some(code) = cli::run_headless_if_requested(&args) {
+    // Resolve the same catalog as this executable's desktop window. A
+    // Develop client must never silently connect to a running standard Cull.
+    let mut context: tauri::Context<tauri::Wry> = tauri::generate_context!();
+    let identifier = &context.config().identifier;
+    if let Some(code) = cli::run_headless_if_requested(&args, identifier) {
         std::process::exit(code);
     }
 
     if args.mcp_stdio {
-        run_stdio_bridge();
+        run_stdio_bridge(identifier);
         return;
     }
 
-    let mut context: tauri::Context<tauri::Wry> = tauri::generate_context!();
     #[cfg(target_os = "macos")]
     let primary = match single_instance::Primary::claim(&context.config().identifier) {
         Ok(Some(primary)) => primary,
