@@ -132,23 +132,52 @@
     let sampling=$state(false);
     let scan=$state.raw<Linear|null>(null);
     let picking=$state(false),guard=$state('');
-    function renderScan(source:Linear){
-        const rawView=picking||(recipe.film==='colour'&&!recipe.mask);
-        const {pixels,warnings}=convertFilm(source,rawView?'off':recipe.film,recipe.mask);
+    function renderScan(source:Linear,mode=recipe.film){
+        const rawView=mode==='colour'&&(picking||!recipe.mask);
+        const {pixels,warnings}=convertFilm(source,rawView?'off':mode,recipe.mask);
         const c=document.createElement('canvas');c.width=source.width;c.height=source.height;
         c.getContext('2d',{willReadFrequently:true})!.putImageData(new ImageData(pixels,source.width,source.height),0,0);
         guard=warnings+' pixels outside open (0,1) in linear RGB · not sensor clipping';
         return c;
     }
-    function filmMode(mode:Film){
-        sampling=false;
-        const old=recipe.film;
+    let filmError=$state(''),pendingFilm=$state<Film|null>(null);
+    async function readLinear(){
+        const bytes=await invoke<ArrayBuffer>('develop_source',{imageId:id,route:'linear',lens});
+        const flags=new Uint8Array(bytes),source=linearPacket(bytes);
+        return {source,control:!!flags[0],enabled:!!flags[1]};
+    }
+    function installLinear({source,control,enabled}:Awaited<ReturnType<typeof readLinear>>,mode:Film){
+        // Construct the new preview before replacing either the working grade
+        // or its renderer. A failed probe must not enter history or storage.
+        const image=renderScan(source,mode);
+        scan=source;highlights=undefined;supported=control;
+        effective='apple';base=image;warning='';
+        actual='Linear Apple RAW · lens '+(control?(enabled?'on':'off'):'unavailable');
+    }
+    async function filmMode(mode:Film){
+        if(busy||mode===recipe.film)return;
+        sampling=false;message='';filmError='';
+        if(mode!=='off'&&!scan){
+            const ticket=++token;
+            busy=true;pendingFilm=mode;
+            try{
+                const packet=await readLinear();
+                if(token!==ticket)return;
+                installLinear(packet,mode);
+            }catch(e){
+                if(token===ticket)filmError='Negative requires linear RAW · '+String(e);
+                return;
+            }finally{
+                if(token===ticket){busy=false;pendingFilm=null;}
+            }
+        }else if(mode!=='off'&&scan){
+            base=renderScan(scan,mode);
+        }
         recipe.film=mode;tool=null;line=null;before=false;
         if(mode==='off')recipe.mask=null;
         picking=mode==='colour'&&!recipe.mask;
         save();
-        if(mode==='off'||old==='off'||!scan)void load('apple',false);
-        else base=renderScan(scan);
+        if(mode==='off')void load(route,false);
     }
     function pick(e:PointerEvent){
         if(!scan||!picking||!ready)return;
@@ -249,7 +278,7 @@
             recipe=structuredClone(r);before=false;tool=null;line=null;sampling=false;
             picking=r.film==='colour'&&!r.mask;
             persist();
-            if(reload)void load('apple',false);
+            if(reload)void load(route,false);
             else if(changeRaw)void load(route,false);
         }
         message='';updateButtons();
@@ -437,7 +466,7 @@
                 lens=pref.lens!==false;
             }
         }catch{saved='Unreadable saved state · reset to replace';}
-        if(raf&&recipe.film!=='off'){route='apple';picking=recipe.film==='colour'&&!recipe.mask;}
+        if(raf)picking=recipe.film==='colour'&&!recipe.mask;
         edits=new EditHistory($state.snapshot(recipe),same);
         window.addEventListener('keydown',shortcut,true);
         window.addEventListener('develop-history',nativeHistory);
@@ -455,7 +484,7 @@
         try{localStorage.setItem(key,JSON.stringify(recipe));saved='Saved locally';}
         catch{saved='Local storage full · edits unsaved';}
     }
-    function reset(){showPicker(false);sampling=false;const reload=recipe.film!=='off';picking=false;tool=null;line=null;canSave=true;const protect=recipe.libRawHighlights;recipe=fresh();if(protect!==undefined)recipe.libRawHighlights=protect;before=false;message='';save();if(reload)void load('apple',false);}
+    function reset(){showPicker(false);filmError='';sampling=false;const reload=recipe.film!=='off';picking=false;tool=null;line=null;canSave=true;const protect=recipe.libRawHighlights;recipe=fresh();if(protect!==undefined)recipe.libRawHighlights=protect;before=false;message='';save();if(reload)void load(route,false);}
     function protectHighlights(enabled:boolean) {
         if(busy||effective!=='compat'||recipe.film!=='off')return;
         recipe.libRawHighlights=enabled;
@@ -497,19 +526,17 @@
         }finally{URL.revokeObjectURL(url);}
     }
     async function load(next:Route,remember=true){
-        const ticket=++token; tool=null;line=null;
+        const ticket=++token; tool=null;line=null;filmError='';pendingFilm=null;
         route=next;scan=null;highlights=undefined;guard='';ready=false;busy=true;base=null;actual='';warning='';message='';supported=false;
         if(remember&&raf&&next!=='camera'){
             try{localStorage.setItem(preference,JSON.stringify({route:next,lens}));}catch{saved='Renderer preference unsaved';}
         }
         if(raf&&recipe.film!=='off'){
             try{
-                const packet=await invoke<ArrayBuffer>('develop_source',{imageId:id,route:'linear',lens});
+                const packet=await readLinear();
                 if(token!==ticket)return;
-                const flags=new Uint8Array(packet);supported=!!flags[0];
-                effective="apple";scan=linearPacket(packet);base=renderScan(scan);
-                actual='Linear Apple RAW · lens '+(supported?(flags[1]?'on':'off'):'unavailable');
-            }catch(e){warning='No linear RAW · '+String(e);}
+                installLinear(packet,recipe.film);
+            }catch(e){if(token===ticket)warning='No linear RAW · '+String(e);}
             finally{if(token===ticket)busy=false;}
             return;
         }
@@ -688,7 +715,7 @@
                 </label>
                     <button onclick={()=>{aspectLock=0;changeCrop([0,0,0,0],true)}}>Reset frame</button>
                 {:else}
-                    <button disabled={!ready} onclick={()=>startCrop()} title="Crop (C) or draw a horizon (H)" aria-keyshortcuts="c">
+                    <button disabled={!ready||busy} onclick={()=>startCrop()} title="Crop (C) or draw a horizon (H)" aria-keyshortcuts="c">
                         <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 1v14h14M1 5h14v14"/></svg>Crop &amp; straighten</button>
                     <button disabled={!ready||busy||exporting} onclick={()=>{sampling=false;before=false;finishGesture();editingLocal=true}}
                         title="Paint an exposure mask or heal a spot">
@@ -696,7 +723,7 @@
                     </button>
                     {#each [-1,1] as dir}
                         {@const label=dir===-1?'Rotate left':'Rotate right'}
-                        <button class="turn" aria-label={label} title={label+' 90°'} disabled={!ready} onclick={()=>rotate(dir)}>
+                        <button class="turn" aria-label={label} title={label+' 90°'} disabled={!ready||busy} onclick={()=>rotate(dir)}>
                             <svg viewBox="0 0 24 24" aria-hidden="true">
                                 <g transform={dir===1?'translate(24 0) scale(-1 1)':undefined}>
                                     <rect x="3" y="10" width="13" height="11" rx="1.5"/>
@@ -718,7 +745,7 @@
                 {#if delivery&&target&&!invalid}
                     <canvas class="delivery" bind:this={preview} aria-label="Output framing"></canvas>
                 {/if}
-                {#if !ready}
+                {#if !ready||busy}
                     <div class="render-notice" style:margin-top={hasImage?Math.max(0,viewH-80)+'px':'0'} role="status">
                         {#if busy}Rendering…
                         {:else}{hasImage?'Render failed · Previous preview':'Source unavailable'}
@@ -791,7 +818,7 @@
                     {/if}
                 {/snippet}
                 {#snippet rawPanel()}
-                <select aria-label="RAW renderer" value={route} onchange={e=>load(e.currentTarget.value as Route)} disabled={busy||recipe.film!=='off'}>
+                <select aria-label="RAW renderer" value={recipe.film==='off'?route:'apple'} onchange={e=>load(e.currentTarget.value as Route)} disabled={busy||recipe.film!=='off'}>
                     <option value="apple">Apple Core Image</option><option value="compat">Compatibility · LibRaw</option>
                     <option value="camera">Fuji · camera JPEG</option>
                 </select>
@@ -799,14 +826,15 @@
                     <label class="lens"><input type="checkbox" checked={!!recipe.libRawHighlights}
                         disabled={busy} onchange={e=>protectHighlights(e.currentTarget.checked)}/>Protect highlights</label>
                 {/if}
-                {#if route==='apple' && supported}
-                    <label class="lens"><input type="checkbox" checked={lens} onchange={e=>{lens=e.currentTarget.checked;void load('apple');}}/>Lens correction</label>
+                {#if (route==='apple'||recipe.film!=='off') && supported}
+                    <label class="lens"><input type="checkbox" checked={lens} disabled={busy} onchange={e=>{lens=e.currentTarget.checked;void load(route,recipe.film==='off');}}/>Lens correction</label>
                 {/if}
                 {/snippet}
                 {#snippet filmPanel()}
-                <select aria-label="Film mode" value={recipe.film} disabled={busy} onchange={e=>filmMode(e.currentTarget.value as Film)}>
+                <select aria-label="Film mode" value={pendingFilm??recipe.film} disabled={busy} onchange={e=>void filmMode(e.currentTarget.value as Film)}>
                     <option value="off">Off</option><option value="mono">B&amp;W negative</option><option value="colour">Colour negative</option>
                 </select>
+                {#if filmError}<p class="warning" role="alert">{filmError}</p>{/if}
                 {#if recipe.film!=='off'}
                     <p>Apple linear · 1024 px · approximate inversion. {guard}</p>
                     {#if recipe.film==='colour'&&scan}

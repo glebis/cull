@@ -179,3 +179,62 @@ it('ignores an unfinished LUT read after cancellation and reopening',async()=>{
     await Promise.resolve();
     expect(grade().label).toBe('Second.cube');
 });
+
+it.each(['mono','colour'])('keeps the last good RAW, recipe and Undo stack if %s requires an unavailable linear decode',async mode=>{
+    const {publish}=await readyDevelop();
+    await press('Rotate right');
+    const saved=grade();
+    const select=screen.getByLabelText('Film mode') as HTMLSelectElement;
+    const tools=select.closest('[data-tool]');
+    await fireEvent.change(select,{target:{value:mode}});
+    await waitFor(()=>expect(tools?.querySelector('[role=alert]')?.textContent).toContain('linear RAW'));
+    expect(grade()).toEqual(saved);
+    expect(select.value).toBe('off');
+    expect(publish.hasAttribute('disabled')).toBe(false);
+    expect(screen.queryByText(/Render failed/)).toBeNull();
+    expect(screen.getByText(/LibRaw · highlights protected/)).toBeTruthy();
+    await press('Undo');
+    expect(grade().turns).toBe(0);
+    await press('Redo');
+    expect(grade()).toEqual(saved);
+});
+
+it('only commits a negative after the linear packet is valid and restores the chosen positive renderer',async()=>{
+    localStorage.setItem('develop.renderer.v1',JSON.stringify({route:'compat',lens:true}));
+    const {publish}=await readyDevelop();
+    await press('Rotate left');
+    const saved=grade();
+    vi.stubGlobal('ImageData',class {
+        constructor(public data:Uint8ClampedArray,public width:number,public height:number){}
+    });
+    const packet=new ArrayBuffer(16+8*6*16);
+    const view=new DataView(packet);
+    view.setUint32(4,8,true);
+    view.setUint32(8,6,true);
+    new Float32Array(packet,16).fill(.45);
+    const select=screen.getByLabelText('Film mode') as HTMLSelectElement;
+    const renderer=screen.getByLabelText('RAW renderer') as HTMLSelectElement;
+    vi.mocked(invoke).mockResolvedValueOnce(new ArrayBuffer(16));
+    await fireEvent.change(select,{target:{value:'mono'}});
+    await waitFor(()=>expect(select.disabled).toBe(false));
+    expect(grade()).toEqual(saved);
+    expect(renderer.value).toBe('compat');
+    let finish!:(packet:ArrayBuffer)=>void;
+    vi.mocked(invoke).mockReturnValueOnce(new Promise(resolve=>{finish=resolve}));
+    await fireEvent.change(select,{target:{value:'mono'}});
+    expect(publish.hasAttribute('disabled')).toBe(true);
+    expect(grade()).toEqual(saved);
+    finish(packet);
+    await waitFor(()=>expect(grade().film).toBe('mono'));
+    expect(renderer.value).toBe('apple');
+    expect(screen.getByText(/Linear Apple RAW/)).toBeTruthy();
+    expect(publish.hasAttribute('disabled')).toBe(false);
+    await fireEvent.change(select,{target:{value:'colour'}});
+    expect(grade().film).toBe('colour');
+    expect(publish.hasAttribute('disabled')).toBe(true);
+    await fireEvent.change(select,{target:{value:'off'}});
+    await waitFor(()=>expect(publish.hasAttribute('disabled')).toBe(false));
+    expect(grade()).toEqual(saved);
+    expect(renderer.value).toBe('compat');
+    expect(JSON.parse(localStorage.getItem('develop.renderer.v1')!).route).toBe('compat');
+});
