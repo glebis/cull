@@ -65,6 +65,10 @@ Use the repository's pinned toolchain ([versions](docs/toolchain.md)) and tracke
 scripts. Read the relevant [test scenarios](TEST_SCENARIOS.md) and
 [production interaction policy](docs/e2e-testing-policy.md).
 
+Use `npm run preflight -- <hook|quick|full|release>` for Cull readiness.
+Do not use `bd preflight --check`: embedded bd preflight cannot be configured
+for Cull and runs unrelated Go/Nix checks.
+
 ```bash
 npm run preflight:hook       # shell syntax and no production mock imports
 npm run preflight:quick      # frontend check and tests
