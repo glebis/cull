@@ -15,10 +15,12 @@ vi.mock('$lib/api', () => ({
         { image: { id: 'image-1' }, path: '/mock/one.png', selection: null },
         { image: { id: 'image-2' }, path: '/mock/two.png', selection: null },
     ]),
+    setDecision: vi.fn().mockResolvedValue(undefined),
     renameLineageGroup: vi.fn(),
     dissolveLineageGroup: vi.fn(),
 }));
 
+import { setDecision } from '$lib/api';
 import LineageView from './LineageView.svelte';
 import { activeCollection, activeFolder, images, lineageLayout } from '$lib/stores';
 
@@ -45,4 +47,15 @@ describe('LineageView context action behavior', () => {
 
         await waitFor(() => expect(groupButton).toHaveFocus());
     });
+});
+
+it('keeps the right-clicked image as the decision target when the menu closes', async () => {
+    const { container } = render(LineageView);
+    await screen.findByRole('button', { name: 'Variants' });
+    const sibling = container.querySelectorAll('.strip-thumb')[1];
+    await fireEvent.contextMenu(sibling);
+    await fireEvent.click(await screen.findByRole('menuitem', { name: /^Accept/ }));
+    await waitFor(() => expect(setDecision).toHaveBeenCalledWith('image-2', 'accept', null));
+    expect(setDecision).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('menu')).toBeNull();
 });
