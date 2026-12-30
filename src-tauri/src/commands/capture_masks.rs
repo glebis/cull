@@ -498,8 +498,20 @@ impl Layer for Adjustment {
                     } else {
                         continue;
                     };
-                    let texture = if t
-                        && self.enamel_detail > 0.
+                    if !t {
+                        // A common rounded step keeps skin colour differences exact.
+                        // Reserve a code at either end without moving an existing
+                        // zero or white away from the boundary on a zero lift.
+                        let low = i32::from(p[0].min(p[1]).min(p[2]));
+                        let high = i32::from(p[0].max(p[1]).max(p[2]));
+                        let step = ((lift + 0.5).floor() as i32)
+                            .clamp((1 - low).min(0), (65534 - high).max(0));
+                        for c in p {
+                            *c = (i32::from(*c) + step) as u16;
+                        }
+                        continue;
+                    }
+                    let texture = if self.enamel_detail > 0.
                         && a > 0.
                         && !self
                             .masks
@@ -735,6 +747,46 @@ mod tests {
         layer.paint_fixture(Frame::camera(64, 64, false), &mut cropped, &[]);
         assert_eq!(cropped, old);
     }
+    #[test]
+    fn skin_evenness_has_one_chroma_preserving_step_with_headroom() {
+        let mut layer = texture_layer();
+        layer.masks.skin = layer.masks.teeth.take();
+        layer.amounts = [0., 0., 100., 100.];
+        let mut pixels = [30000u16, 26000, 23000].repeat(128);
+        for x in 64..128 {
+            pixels[3 * x..3 * x + 3].copy_from_slice(&[37000, 34000, 27000]);
+        }
+        // Positive lift at the dark end, negative at the bright end.
+        // Include one blue channel just two codes above the floor.
+        for (x, rgb) in [
+            (0, [65534, 26100, 13000]),
+            (1, [65535, 26100, 13000]),
+            (2, [65533, 26100, 13000]),
+            (125, [8186, 1515, 2]),
+            (126, [8186, 1515, 1]),
+            (127, [8186, 1515, 0]),
+        ] {
+            pixels[3 * x..3 * x + 3].copy_from_slice(&rgb);
+        }
+        let base = pixels.clone();
+        layer.paint_fixture(Frame::camera(128, 1, false), &mut pixels, &[]);
+        assert!(pixels[9] > base[9] && pixels[372] < base[372]);
+        assert_eq!(
+            &pixels[0..9],
+            &[65534, 26100, 13000, 65535, 26100, 13000, 65534, 26101, 13001]
+        );
+        assert_eq!(
+            &pixels[375..],
+            &[8185, 1514, 1, 8186, 1515, 1, 8186, 1515, 0]
+        );
+        for (old, new) in base.chunks_exact(3).zip(pixels.chunks_exact(3)) {
+            let step = i32::from(new[0]) - i32::from(old[0]);
+            for c in 1..3 {
+                assert_eq!(i32::from(new[c]) - i32::from(old[c]), step);
+            }
+        }
+    }
+
     #[test]
     fn skin_ignores_manual_spots_even_across_partial_cell_boundaries() {
         let (w, h) = (257, 149);

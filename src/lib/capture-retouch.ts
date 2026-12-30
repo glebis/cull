@@ -156,7 +156,14 @@ export function paintRetouch(p:Uint8ClampedArray,w:number,h:number,draft:Capture
             const fade=mask===m.teeth?a*opacity*desat*response:0;
             const lift=mask===m.teeth?a*opacity*bright*2*lum*(1-lum/255)/(1+2*bright*lum/255):
                 field?a*opacity*skin*255*field(u,v):0;
-            const texture=mask===m.teeth && enamelDetail>0 && !(m.skin && at(m.skin,sx,sy)>0)
+            if(mask!==m.teeth){
+                // As in capture_masks.rs, quantize once and guard all three channels together.
+                const low=Math.min(p[k],p[k+1],p[k+2]), high=Math.max(p[k],p[k+1],p[k+2]);
+                const step=Math.max(Math.min(0,1-low),Math.min(Math.max(0,254-high),Math.round(lift)));
+                for(let i=k;i<k+3;i++)p[i]+=step;
+                continue;
+            }
+            const texture=enamelDetail>0 && !(m.skin && at(m.skin,sx,sy)>0)
                 ? enamelDetail*opacity*a*enamelWeight(p,k,lum,coverage) : 0;
             for(let i=k;i<k+3;i++)p[i]+=fade*(lum-p[i])+lift;
             if(texture>0)enamelContrast(p,k,texture);

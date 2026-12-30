@@ -169,6 +169,23 @@ describe('local retouch',()=>{
         expect(saved.captureRetouch!.cuts).toEqual([cut]);
         expect(()=>restoreCapture(JSON.stringify({...d,captureRetouch:{...d.captureRetouch,disabled:1}}))).toThrow();
     });
+    it('keeps skin channel differences, alpha and headroom at either end of the range',()=>{
+        const source='d'.repeat(64), amounts=[0,0,100,100];
+        const masks={teeth:null,skin:{rect:[0,0,11648,8736],alpha:Array(182*137).fill(255)},source,amounts};
+        const d={...fresh(),captureRetouch:{source,amounts}};
+        const light=new Uint8ClampedArray([80,80,80,255,110,110,110,255]);
+        for(const i of [0,1,2,10,44]){
+            const src=new Uint8ClampedArray([255-i,102,50,189,32,61,i,110]);
+            paintRetouch(src,2,1,d,masks,false,light);
+            const up=src[0]-(255-i), down=src[6]-i;
+            expect(up).toBeGreaterThanOrEqual(0);
+            expect(down).toBeLessThanOrEqual(0);
+            expect(src[0]).toBeLessThanOrEqual(i===0?255:254);
+            expect(src[6]).toBeGreaterThanOrEqual(i===0?0:1);
+            if(i===2){expect(up).toBe(1);expect(down).toBe(-1);}
+            expect([...src]).toEqual([255-i+up,102+up,50+up,189,32+down,61+down,i+down,110]);
+        }
+    });
     it('uses the unpainted grade to prevent a spot moving the skin light field',()=>{
         const source='d'.repeat(64), amounts=[0,0,100,100];
         const masks={teeth:null,skin:{rect:[0,0,11648,8736],alpha:Array(182*137).fill(255)},source,amounts};
