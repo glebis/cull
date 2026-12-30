@@ -54,3 +54,20 @@ it('cancels placement on Escape and still supports keyboard moves', async () => 
     await fireEvent.keyDown(summary, {key:'ArrowUp', altKey:true});
     expect(move).toHaveBeenCalledExactlyOnceWith('Exposure', -1);
 });
+
+it('restores focus after a keyboard move and tolerates closing the panel before the next frame', async () => {
+    const {summary} = await arrange(true);
+    await fireEvent.keyDown(summary, {key:'Escape'});
+    const callbacks: FrameRequestCallback[] = [];
+    const frame = vi.spyOn(window, 'requestAnimationFrame').mockImplementation(cb => callbacks.push(cb));
+    try {
+        await fireEvent.keyDown(summary, {key:'ArrowDown', altKey:true});
+        callbacks.shift()!(0);
+        expect(document.activeElement).toBe(summary);
+        await fireEvent.keyDown(summary, {key:'ArrowUp', altKey:true});
+        cleanup();
+        expect(() => callbacks.shift()!(16)).not.toThrow();
+    } finally {
+        frame.mockRestore();
+    }
+});

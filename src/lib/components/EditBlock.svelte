@@ -53,7 +53,7 @@
    if(!e.altKey||!['ArrowUp','ArrowDown'].includes(e.key))return;
    e.preventDefault();e.stopPropagation();
    move(name,e.key==='ArrowUp'?-1:1);
-   requestAnimationFrame(()=>handle.focus());
+   requestAnimationFrame(()=>handle?.focus());
  }
 </script>
 <div bind:this={root} data-tool={name} class:dragging>
