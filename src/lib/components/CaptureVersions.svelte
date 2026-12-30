@@ -1,5 +1,6 @@
 <script lang="ts">
     import { onDestroy, tick } from 'svelte';
+    import { CapturePreviewBase } from '$lib/capture-preview-base';
     import { CaptureHistory } from '$lib/capture-history';
     import { paintAtFit } from '$lib/capture-fit';
     import {
@@ -43,6 +44,7 @@
     let exposed: { ev:number; image:HTMLCanvasElement; work?:string } | undefined;
     let baseSkin: { key:string; data:Uint8ClampedArray } | undefined;
     let baseLight: typeof baseSkin;
+    const previewBase=new CapturePreviewBase();
     let legacy=$state(false);
     let initial = $state<CaptureDraft>(fresh()), recipe = $state<CaptureDraft>(fresh()), baseline = $state('');
     let proposal = $state.raw<CaptureDraft>(), showBefore = $state(false), matchError = $state('');
@@ -251,7 +253,12 @@
 
     function paintPreview(canvas:HTMLCanvasElement,draft:CaptureDraft,showMask:boolean) {
         const {x,y,w,h}=frame(draft);
-        const pixels=gradedCrop(canvas,draft);
+        // Allocate each new canvas through the same readback path. Creating
+        // the Retouch canvas by putImageData alone changes how WebKit samples
+        // its zoomed view after the first Before toggle.
+        const pixels=source && masks && canvas.width===w && canvas.height===h
+            ? previewBase.paint(source,draft,()=>gradedCrop(canvas,draft))
+            : gradedCrop(canvas,draft);
         const work=draft.retouch;
         if (draft.captureBrushGuard && work?.ev && work.strokes.length && draft.captureColor?.mix) {
             const key=JSON.stringify([draft.crop,draft.adjust,draft.captureColor,work.heals]);
@@ -284,7 +291,9 @@
         cancelAnimationFrame(raf);
         raf = requestAnimationFrame(() => {
             try {
-                paintPreview(result,visible,overlay&&!proposal&&!publishing);
+                // Read each reactive recipe value once. A matched color grade otherwise
+                // pays for millions of proxy reads on every slider movement.
+                paintPreview(result,$state.snapshot(visible),overlay&&!proposal&&!publishing);
                 renderError='';
                 magnify();
             } catch(e) { renderError=String(e); }
@@ -484,6 +493,7 @@
         sources.clear();
         switching=editingLocal=false;
         renderError='';
+        previewBase.clear();
         source=exposed=baseSkin=baseLight=undefined;
         if(original) original.width=result.width=1;
         if(start) start.width=proof.width=closeup.width=1;
@@ -512,6 +522,7 @@
         sources.set(protect, image);
         source = image;
         staticFit='';
+        previewBase.clear();
         exposed = baseSkin = baseLight = undefined;
         width = image.activeWidth;
         height = image.activeHeight;
