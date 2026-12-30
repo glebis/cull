@@ -198,9 +198,7 @@ fn run_stdio_bridge(identifier: &str) {
         .expect("Failed to create tokio runtime");
 
     rt.block_on(async {
-        let app_data_dir = dirs::data_dir()
-            .expect("No data dir")
-            .join(identifier);
+        let app_data_dir = dirs::data_dir().expect("No data dir").join(identifier);
 
         let sock_path = mcp::socket::socket_path(&app_data_dir);
 
