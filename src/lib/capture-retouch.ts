@@ -42,7 +42,7 @@ function at(mask:Grid, x:number, y:number) {
 export function checkedMasks(m:LocalMasks|null, w:number, h:number, edit?:CaptureDraft['captureRetouch']) {
     if (!m && !edit) return;
     if (!m || w!==width || h!==height || (edit && (m.source!==edit.source ||
-            (!m.teeth && !!(edit.amounts[0]||edit.amounts[1]||edit.protectLips)) || (!m.skin && !!edit.amounts[2]))) ||
+            (!m.teeth && !!(edit.amounts[0]||edit.amounts[1]||edit.protectLips||edit.enamelDetail)) || (!m.skin && !!edit.amounts[2]))) ||
         !/^[a-f0-9]{64}$/.test(m.source) || (!m.skin && !m.teeth) ||
         m.amounts.length!==4 || m.amounts.some(x=>!Number.isFinite(x)||x<0||x>100))
         throw Error('Review local adjustments. The saved mask or active area has changed.');
@@ -92,12 +92,35 @@ function smooth(lo:number,hi:number,v:number) {
     return x*x*(3-2*x);
 }
 
+// The 1600 px preview already averages 7–8 native pixels on each axis.
+// The master samples that footprint for the added contrast only (guided_offset).
+// Match the native mask in capture_masks.rs. Test the original hue before
+// desaturation, then expand the remaining near-white luma differences. A
+// common integer offset preserves RGB differences, including at the shoulder.
+function enamelWeight(p:Uint8ClampedArray,k:number,lum:number,coverage:number) {
+    const red=(p[k]-p[k+1])/255;
+    const span=(Math.max(p[k],p[k+1],p[k+2])-Math.min(p[k],p[k+1],p[k+2]))/255;
+    return smooth(0,.35,coverage)*smooth(.69,.85,lum/255)*
+        (1-smooth(.05,.12,red))*(1-smooth(.10,.19,span));
+}
+
+function enamelContrast(p:Uint8ClampedArray,k:number,amount:number) {
+    const y=(.2126*p[k]+.7152*p[k+1]+.0722*p[k+2])/255;
+    const delta=.55*(y-.972);
+    const shift=255*delta/Math.sqrt(1+(delta/.04)**2);
+    const low=Math.min(p[k],p[k+1],p[k+2]), high=Math.max(p[k],p[k+1],p[k+2]);
+    const change=amount*Math.max(-Math.floor(low/2),Math.min(shift,Math.floor((255-high)/2)));
+    const step=Math.sign(change)*Math.round(Math.abs(change));
+    for(let i=k;i<k+3;i++)p[i]+=step;
+}
+
 export function paintRetouch(p:Uint8ClampedArray,w:number,h:number,draft:CaptureDraft,m?:LocalMasks,overlay=false,lighting?:Uint8ClampedArray) {
     const edit=draft.captureRetouch;
     if ((!edit || edit.disabled) && !overlay) return;
     if (lighting && lighting.length!==p.length) throw Error('Mismatched skin reference.');
     if (!m || (edit && m.source!==edit.source)) throw Error('Retouch mask unavailable.');
     const [desat,bright,skin,opacity]=(edit?.amounts??m.amounts).map(x=>x/100);
+    const enamelDetail=(edit?.enamelDetail??0)/100;
     const [l,t,r,b]=draft.crop;
     const x0=Math.round(width*l/100), y0=Math.round(height*t/100);
     const dw=Math.round(width*(1-(l+r)/100)), dh=Math.round(height*(1-(b+t)/100));
@@ -112,10 +135,12 @@ export function paintRetouch(p:Uint8ClampedArray,w:number,h:number,draft:Capture
         const x2=Math.min(w,Math.ceil((left+rw-x0)*w/dw)), y2=Math.min(h,Math.ceil((top+rh-y0)*h/dh));
         for(let y=y1;y<y2;y++)for(let x=x1;x<x2;x++){
             const u=(x+.5)/w,v=(y+.5)/h;
-            let a=at(mask,x0+Math.floor(u*dw),y0+Math.floor(v*dh));
+            const sx=x0+Math.floor(u*dw),sy=y0+Math.floor(v*dh);
+            let a=at(mask,sx,sy);
             if(cuts) a*=cuts[y*w+x]/255;
             if(!a)continue;
             const k=(y*w+x)*4;
+            const coverage=a;
             let response=.55;
             if(mask===m.teeth && (!edit || edit.protectLips)){
                 const yellow=(p[k+1]-p[k+2])/255;
@@ -131,7 +156,10 @@ export function paintRetouch(p:Uint8ClampedArray,w:number,h:number,draft:Capture
             const fade=mask===m.teeth?a*opacity*desat*response:0;
             const lift=mask===m.teeth?a*opacity*bright*2*lum*(1-lum/255)/(1+2*bright*lum/255):
                 field?a*opacity*skin*255*field(u,v):0;
+            const texture=mask===m.teeth && enamelDetail>0 && !(m.skin && at(m.skin,sx,sy)>0)
+                ? enamelDetail*opacity*a*enamelWeight(p,k,lum,coverage) : 0;
             for(let i=k;i<k+3;i++)p[i]+=fade*(lum-p[i])+lift;
+            if(texture>0)enamelContrast(p,k,texture);
         }
     }
 }

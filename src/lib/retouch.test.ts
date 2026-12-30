@@ -2,7 +2,7 @@ import {describe,expect,it} from 'vitest';
 import {checkWork,checkSpot,coverage,emptyWork,paintWork,projection,unit,type Pin,type Spot,type Stroke} from './retouch';
 import {fresh, restore} from './develop';
 import {restoreCapture} from './capture-match';
-import {paintRetouch} from './capture-retouch';
+import {checkedMasks,paintRetouch} from './capture-retouch';
 const view=projection(256,256);
 const pin=(x:number,y:number):Pin=>view.unproject(x+.5,y+.5);
 const spot:Spot={from:pin(70,80),to:pin(160,84),radius:500,mix:100};
@@ -50,6 +50,53 @@ describe('local retouch',()=>{
             expect(p[2]).not.toBe(140);
         }
         expect(restoreCapture(JSON.stringify(work)).captureRetouch?.cuts).toEqual(cuts);
+    });
+    it('preserves chroma and isolates enamel from lips, overlapping skin and the brush cut',()=>{
+        const source='e'.repeat(64),amounts=[0,0,0,100];
+        const alpha=Array(182*137).fill(255);
+        const teeth={rect:[0,0,11648,8736],alpha};
+        const masks={source,amounts,teeth,skin:{rect:[9100,0,1300,8736],alpha}};
+        const cuts:Stroke[]=[{add:false,radius:500,points:[[36864,32768]]}];
+        const layer={amounts,source,protectLips:true,cuts,enamelDetail:90};
+        const draft={...fresh(),captureRetouch:layer};
+        const base=new Uint8ClampedArray([234,232,228,255, 251,250,249,255, 255,203,209,255,
+            250,217,192,255, 235,235,235,255, 154,150,149,255, 235,235,235,255, 255,255,255,255]);
+        const render=(edit:typeof layer & {disabled?:boolean},show=false)=>{
+            const out=base.slice();
+            paintRetouch(out,8,1,{...draft,captureRetouch:edit},masks,show);
+            return out;
+        };
+        const out=render(layer);
+        expect(out[0]).toBeLessThan(base[0]);
+        expect(out[4]).toBeGreaterThan(base[4]);
+        for(const i of [0,4]) {
+            for(const j of [1,2]) expect(out[i]-out[i+j]).toBe(base[i]-base[i+j]);
+            expect(out[i+3]).toBe(255);
+        }
+        expect(out.slice(8)).toEqual(base.slice(8));
+        expect(render({...layer,enamelDetail:0})).toEqual(base);
+        expect(render({...layer,disabled:true})).toEqual(base);
+        expect(render({...layer,amounts:[0,0,0,0]})).toEqual(base);
+        expect(render(layer,true)).toEqual(render({...layer,enamelDetail:0},true));
+        expect(restoreCapture(JSON.stringify(draft)).captureRetouch).toEqual(layer);
+        expect(()=>checkedMasks({...masks,teeth:null},11648,8736,{...layer,protectLips:false})).toThrow();
+        for(const enamelDetail of [null,'90',-1,101,true]){
+            expect(()=>restoreCapture(JSON.stringify({...draft,captureRetouch:{...layer,enamelDetail}}))).toThrow(/local/);
+        }
+    });
+    it('keeps a neutral ramp ordered, leaving pure and near whites intact',()=>{
+        const source='d'.repeat(64),amounts=[0,0,0,100];
+        const teeth={rect:[0,0,11648,8736],alpha:Array(182*137).fill(255)};
+        const p=Uint8ClampedArray.from({length:256*4},(_,i)=>i%4===3?255:Math.floor(i/4));
+        paintRetouch(p,256,1,{...fresh(),captureRetouch:{source,amounts,enamelDetail:100}},
+            {source,amounts,teeth,skin:null});
+        for(let i=0;i<256;i++){
+            const v=p[4*i];
+            if(i>0)expect(v).toBeGreaterThanOrEqual(p[4*i-4]);
+            expect([v,v,v,255]).toEqual([...p.slice(i*4,i*4+4)]);
+            if(i<175 || i>=254)expect(v).toBe(i);
+            if(i<255)expect(v).toBeLessThan(255);
+        }
     });
     it('transfers donor detail onto the receiving gradient, not a flat patch',()=>{
         const src=new Uint16Array(256*256*3);

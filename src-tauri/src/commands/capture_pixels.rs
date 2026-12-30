@@ -295,6 +295,9 @@ pub struct LocalRecipe {
     pub amounts: [f32; 4],
     #[serde(default, rename = "protectLips")]
     pub protect_lips: bool,
+    // Cull-only control. Pre-texture recipes render exactly as saved.
+    #[serde(default, rename = "enamelDetail")]
+    pub enamel_detail: f32,
     #[serde(default)]
     pub disabled: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -391,6 +394,7 @@ impl Recipe {
             ensure!(
                 lt.source.len() == 64
                     && lt.source.bytes().all(|b| b.is_ascii_hexdigit())
+                    && (0.0..=100.0).contains(&lt.enamel_detail)
                     && lt.amounts.iter().all(|v| (0.0..=100.0).contains(v)),
                 "Invalid retouch"
             );
@@ -524,7 +528,13 @@ impl FieldBias {
 }
 // Apply only validated local data. An unavailable mask must fail the export.
 pub(super) trait Layer: Sync {
-    fn paint(&self, crop: Frame, dst: &mut [u16], bias: &[FieldBias]);
+    fn paint(
+        &self,
+        crop: Frame,
+        dst: &mut [u16],
+        bias: &[FieldBias],
+        light: &dyn Fn(usize, usize) -> f32,
+    );
 }
 type LocalLayer = dyn Layer;
 
@@ -656,6 +666,14 @@ fn render(
             .collect::<Vec<_>>()
     });
     if let Some(layer) = local {
+        // Fetch only requested luma samples from the immutable, globally
+        // graded source. Avoid keeping a second 102 MP raster in memory.
+        let light = |x: usize, y: usize| {
+            let at = ((f.top + y) * stride + f.left + x) * 3;
+            let yy = 4096. * (2. * y as f32 / dy - 1.).powi(2);
+            let [r, g, b] = grade(&src[at..at + 3], x, yy);
+            (0.2126 * r as f32 + 0.7152 * g as f32 + 0.0722 * b as f32) / 65535.
+        };
         layer.paint(
             Frame {
                 left: f.left - active.left,
@@ -664,6 +682,7 @@ fn render(
             },
             &mut dst,
             &bias,
+            &light,
         );
     }
     let image = ImageBuffer::from_raw(f.width as u32, f.height as u32, dst)
@@ -717,6 +736,36 @@ mod tests {
         json!({"captureBase":"srgb16-v1","crop":[0,0,0,0],"curves":curves,"adjust":{"levels":levels,"points":[null,null,null,null,null],
             "basic":[5500,0,0,0,0,0,0,0,0,0]},"look":"off","film":"off","mask":null,"turns":0,"angle":0,"amount":100,"label":"","lut":""})
     }
+    #[test]
+    fn texture_is_optional_bounded_and_requires_a_teeth_mask() {
+        let mut j = draft();
+        j["captureRetouch"] = json!({"source":"a".repeat(64),"amounts":[0,0,0,100]});
+        let old = Recipe::read(&j.to_string()).unwrap();
+        assert_eq!(old.capture_retouch.unwrap().enamel_detail, 0.);
+        for bad in [json!(-1), json!(101), json!("90"), json!(null), json!(true)] {
+            j["captureRetouch"]["enamelDetail"] = bad;
+            assert!(Recipe::read(&j.to_string()).is_err());
+        }
+        let mut alpha = vec![0; 182 * 137];
+        alpha[..4].fill(255);
+        let v = super::super::capture_versions::Versions {
+            masks: Some(
+                serde_json::from_value(json!({"source":"a".repeat(64),
+                "skin":{"rect":[0,0,256,64],"alpha":alpha},"teeth":null,
+                "amounts":[0,0,0,100]}))
+                .unwrap(),
+            ),
+            ..Default::default()
+        };
+        for level in [0, 90, 100] {
+            j["captureRetouch"]["enamelDetail"] = json!(level);
+            let r = Recipe::read(&j.to_string()).unwrap();
+            let prep =
+                super::super::capture_masks::prepare(&v, &r, Frame::camera(11648, 8736, true));
+            assert_eq!(prep.is_ok(), level == 0);
+        }
+    }
+
     #[test]
     fn preserves_scene_gain_and_texture_above_white() {
         let f = Frame::camera(101, 100, false);

@@ -44,7 +44,7 @@
     let proposal = $state.raw<CaptureDraft>(), showBefore = $state(false), matchError = $state('');
     let outputWidth = $derived(Math.round(width * (1-(recipe.crop[0]+recipe.crop[2])/100)));
     let outputHeight = $derived(Math.round(height * (1-(recipe.crop[1]+recipe.crop[3])/100)));
-    let history = $state<{before: string; after: string; undone: boolean; label:'match'|'retouch'}>();
+    let history = $state<{before: string; after: string; undone: boolean; label:'match'|'retouch'|'texture'}>();
     let dirty = $derived(JSON.stringify(recipe) !== baseline);
     let selected = $derived(info?.exports[index]);
     let matched = $derived(info?.exports.find(x => x.id === recipe.captureReferenceId));
@@ -213,6 +213,7 @@
         if (!history || proposal || busy || discard || publishing) return;
         recipe = restoreCapture(history.undone ? history.after : history.before);
         history.undone = !history.undone;
+        receipt=undefined;
         rememberCurve(recipe);
         matchError = '';
         render();
@@ -227,6 +228,21 @@
             recipe.captureColor.mix=n;
             edited();
         }
+    }
+
+    // Group one range gesture in the existing comparison undo slot. Zero
+    // removes the optional Cull field, preserving the original saved recipe.
+    let textureStart: string | undefined;
+    function setTexture(value:number) {
+        const layer=recipe.captureRetouch;
+        if(!masks?.teeth || !layer || layer.disabled) return;
+        textureStart??=JSON.stringify(recipe);
+        if(value) layer.enamelDetail=value;
+        else delete layer.enamelDetail;
+        overlay=false;
+        edited();
+        const after=JSON.stringify(recipe);
+        if(textureStart!==after) history={before:textureStart,after,undone:false,label:'texture'};
     }
 
     function toggleRetouch(enabled:boolean) {
@@ -292,6 +308,7 @@
         clearReference();
         ready = false;
         proposal = history = undefined;
+        textureStart=undefined;
         masks=undefined;
         sources.clear();
         switching=editingLocal=false;
@@ -593,10 +610,10 @@
                 <fieldset class="retouch" disabled={busy || discard}>
                     <label title={masks.teeth ? (recipe.captureRetouch && !recipe.captureRetouch.protectLips ?
                         'Legacy teeth adjustment. Enable lip protection to spare red and pink areas.' :
-                        'Protects red and pink areas within the teeth mask. Inspect the mask before export.') : undefined}>
+                        'Cull approximation with lip protection. Inspect the mask before export.') : undefined}>
                         <input type="checkbox" checked={!!recipe.captureRetouch && !recipe.captureRetouch.disabled}
                         onchange={e => toggleRetouch(e.currentTarget.checked)}/>
-                        {masks.teeth ? 'Teeth' : 'Skin'} · Cull approximation
+                        {masks.teeth ? 'Teeth · Cull' : 'Skin · Cull approximation'}
                     </label>
                     {#if recipe.captureRetouch && !recipe.captureRetouch.disabled}
                         {#if masks.teeth}
@@ -605,14 +622,24 @@
                             {/if}
                             <label>Desaturate <input type="range" min="0" max="100" step=".1" bind:value={recipe.captureRetouch.amounts[0]} oninput={edited}/>{recipe.captureRetouch.amounts[0].toFixed(1)}</label>
                             <label>Brighten <input type="range" min="0" max="100" step=".1" bind:value={recipe.captureRetouch.amounts[1]} oninput={edited}/>{recipe.captureRetouch.amounts[1].toFixed(1)}</label>
+                            <label title="Recover contrast within bright enamel. Zero keeps the original grade.">
+                                Texture
+                                <input aria-label="Teeth texture" type="range" min="0" max="100" step="1"
+                                    value={recipe.captureRetouch.enamelDetail??0}
+                                    oninput={e=>setTexture(e.currentTarget.valueAsNumber)}
+                                    onchange={()=>textureStart=undefined} onblur={()=>textureStart=undefined}/>
+                                <span class="texture-value">{recipe.captureRetouch.enamelDetail??0}</span>
+                            </label>
                         {/if}
                         {#if masks.skin}
                             <label>Evenness <input type="range" min="0" max="100" step=".1" bind:value={recipe.captureRetouch.amounts[2]} oninput={edited}/>{recipe.captureRetouch.amounts[2].toFixed(1)}</label>
                         {/if}
                         <label>Opacity <input type="range" min="0" max="100" step=".1" bind:value={recipe.captureRetouch.amounts[3]} oninput={edited}/>{recipe.captureRetouch.amounts[3].toFixed(1)}%</label>
                     {/if}
-                    <button aria-pressed={overlay} onclick={()=>{overlay=!overlay;render();}}>{overlay?'Hide mask':'Show mask'}</button>
-                    <button disabled={!focus} aria-pressed={detail} onclick={()=>{detail=!detail;render();}}>{detail?'Fit frame':'Inspect area'}</button>
+                    <div class="inspection">
+                        <button aria-pressed={overlay} onclick={()=>{overlay=!overlay;render();}}>{overlay?'Hide mask':'Show mask'}</button>
+                        <button disabled={!focus} aria-pressed={detail} onclick={()=>{detail=!detail;render();}}>{detail?'Fit frame':'Inspect area'}</button>
+                    </div>
                 </fieldset>
             {/if}
             {#if receipt}
@@ -693,8 +720,12 @@
     .grade label:has(input[type=checkbox]) { justify-self:start }
     .meta details[open] { max-height:120px; overflow:auto }
     .meta details[open] summary { position:sticky; top:0; background:var(--surface); color:var(--text) }
-    .retouch { border-top:1px solid var(--border); gap:12px; padding:10px 0 }
-    .retouch input[type=range] { width:clamp(64px,6.6vw,120px) }
+    .retouch { border-top:1px solid var(--border); gap:10px; padding:10px 0 }
+    .retouch input[type=range] { width:clamp(64px,5.75vw,110px) }
+    .inspection { display:flex; gap:8px; margin-inline-start:auto; flex-wrap:wrap }
+    .inspection button:last-child { min-width:calc(12ch + 22px) }
+    .retouch label { white-space:nowrap }
+    .texture-value { min-width:3ch; text-align:right }
     .output { padding:18px 0 }
     .output input[type=text] {width:clamp(130px,18vw,250px); cursor:text}
     .photo [hidden] {display:none}

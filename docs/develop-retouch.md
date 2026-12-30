@@ -7,6 +7,12 @@
 
 These recipes are independent. Keep the RAF, complete Session, and verified Capture One exports. The optional imported layer is an approximation described in [Capture One Session import](capture-one-import.md). Cull does not translate Capture One spot repairs. Heal uses a source you choose on the same photo.
 
+## Restore contrast in bright teeth
+
+In **Compare versions**, enable **Teeth** on a supported Session layer. Use **Inspect area** to compare the original, an associated Capture One export when available, and your draft. Set **Texture** above zero to separate bright enamel tones. The change follows the original mask, its opacity and your exclusions. It tapers off over warm edges and skips any overlap with the imported Skin mask. Set it back to zero for the original draft rendering.
+
+This adjustment uses the RAF, with no pixels copied from a reference. A fully clipped source cannot recover texture. On a washed-out legacy draft, try the protected RAW rendering first. Inspect the exported TIFF at 100% for fine detail. The preview uses a smaller image.
+
 ## Paint or subtract
 
 Choose **Brush**. **Local exposure** gives you a new empty mask with a single exposure setting between −2 and +2 EV. Paint with **Add**. Use **Subtract** to erase part of the mask. Hold ⌥ to temporarily reverse the current action. Click once for a dab or drag for a continuous stroke. **Show mask** displays a red overlay. Turn it off to inspect the result. **Clear paint** clears this mask without removing repairs.

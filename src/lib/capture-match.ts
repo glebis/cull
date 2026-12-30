@@ -8,7 +8,7 @@ export type CaptureDraft = Recipe & {
     captureBase?: 'srgb16-v1' | 'srgb16-highlight-v2';
     captureReferenceId?: string;
     captureColor?: CaptureColor;
-    captureRetouch?: { source: string; amounts: number[]; protectLips?: boolean; disabled?: boolean; cuts?: Stroke[] };
+    captureRetouch?: { source: string; amounts: number[]; protectLips?: boolean; enamelDetail?: number; disabled?: boolean; cuts?: Stroke[] };
 };
 
 export function restoreCapture(text:string) {
@@ -17,10 +17,11 @@ export function restoreCapture(text:string) {
     checkColor(draft.captureColor);
     if (draft.captureColor && !draft.captureReferenceId) throw Error('Color match has no reference.');
     if (draft.captureRetouch) {
-        const {source, amounts, protectLips, cuts, disabled} = draft.captureRetouch;
+        const {source, amounts, protectLips, enamelDetail, cuts, disabled} = draft.captureRetouch;
         if (cuts !== undefined) checkStrokes(cuts);
         if ((disabled!==undefined && typeof disabled!=='boolean') ||
             (protectLips!==undefined && typeof protectLips!=='boolean') ||
+            (enamelDetail!==undefined && (!Number.isFinite(enamelDetail)||enamelDetail<0||enamelDetail>100)) ||
             !/^[a-f0-9]{64}$/.test(source) || !Array.isArray(amounts) ||
             amounts.length!==4 || amounts.some(x=>!Number.isFinite(x)||x<0||x>100))
             throw Error('Invalid local adjustments.');
