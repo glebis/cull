@@ -4,12 +4,13 @@
     import {emptyWork,hasWork,paintedSource,projection,type LocalEdits} from '$lib/retouch';
     import {fujiLuts,fujiCube,isFujiLut} from '$lib/fuji-luts';
     import ToneTools from './ToneTools.svelte';
-    import {transfer,neutral,vignette} from '../adjustments';
+    import {neutral,vignette} from '../adjustments';
+    import {masterJob,recipeKey} from '$lib/develop-master';
     import {levels} from '$lib/levels';
     import {defaults,savedPatterns,resolveNames,type Naming} from '$lib/output-name';
     import CropFrame from './CropFrame.svelte';
     import {centered} from '$lib/crop-frame';
-    import {cameraFilm,filmGroups,filters,filterFamily,shotId,looks,type Look} from '$lib/fuji-look';
+    import {cameraFilm,filmGroups,filters,filterFamily,shotId,type Look} from '$lib/fuji-look';
     import { EditHistory } from '$lib/develop-history';
     import { sizes, aspect, place } from '$lib/export-sizes';
     import { onMount, untrack } from 'svelte';
@@ -20,7 +21,7 @@
     import { parseRafSensorPreview } from '$lib/raf-sensor-preview';
 
     let {id,hash,filename,raf,close,initial}: {initial?:HTMLImageElement,id:string;hash:string;filename:string;raf:boolean;close:()=>void}=$props();
-    const key=untrack(()=>'develop.v1.'+(hash||id));
+    const key=untrack(()=>recipeKey(hash,id));
     type Route='apple'|'compat'|'camera'|'jpeg';
     let modal:HTMLDialogElement,canvas:HTMLCanvasElement;
     let recipe=$state<Recipe>(fresh());
@@ -622,7 +623,7 @@
             throw Error('Use jpg or RAW-source tif with a new simple basename');
         exporting=true;
         try{
-            const job={...masterJob(),format:p.format,quality:94,target:null,fill:false,position:[50,50],upscale:false,print:false};
+            const job=masterJob(recipe,{route:effective,lens,highlights:!!highlights,format:p.format,quality:94,target:null,fill:false,position:[50,50],upscale:false,print:false});
             const path=await invoke<string>('develop_master',{imageId:id,name:p.name,folder:null,destination:'Downloads',job});
             if(!path)throw Error('Export unavailable');
             message='Saved '+path;
@@ -631,20 +632,14 @@
             return {image_id:id,path:path.slice(0,separator),dimensions:path.slice(separator+3),format:p.format,revision:current.revision};
         } finally {exporting=false}
     }
-    function masterJob(){
-                const {film,mask,turns,angle,crop,curves,amount,retouch}=restore(JSON.stringify(recipe));
-                const layers=highlights?afterExposure(recipe):recipe;
-                return {crop_aspect:recipe.cropAspect,retouch,highlightEv:highlights?recipe.adjust.basic[2]:undefined,
-                    vignette:recipe.adjust.vignette??0,circular:!!recipe.adjust.circular,transfer:Array.from(transfer(layers.adjust,curves)),look:looks[allowLook?recipe.look:'off'],route:effective,lens,film,mask,turns,angle,crop,curves,amount,
-                    size:lut?.size??0,values:lut?Array.from(lut.values):[],format,quality,target,fill,
-                    position:[posX,posY],upscale,print:paper};
-    }
     async function write(){
         if(scrubbing||!ready||before||busy||exporting||picking||output.error||invalid||localError)return;
         exporting=true;message='';
         try{
             if(format!=='png'){
-                const job=masterJob();
+                if(format!=='jpg'&&format!=='tif')throw Error('Invalid format.');
+                const job=masterJob(recipe,{route:effective,lens,highlights:!!highlights,format,quality,
+                    target,fill,position:[posX,posY],upscale,print:paper});
                 const result=await invoke<string>('develop_master',{imageId:id,name:output.file,folder:output.folder,destination,job});
                 if(!result)throw Error('Export unavailable');
                 message='Saved '+result;return;

@@ -72,6 +72,42 @@ fn original(
     Ok((v, path, hash))
 }
 
+/// Verify the Session's real active frame before accepting local brush edits.
+/// Catalog thumbnail dimensions are not a mask or Heal coordinate system.
+pub(crate) async fn active_frame(
+    db: Database,
+    collection: String,
+    image_id: String,
+) -> Result<[usize; 2], String> {
+    let _slot = SENSOR_RENDER_SLOT.lock().await;
+    tauri::async_runtime::spawn_blocking(move || -> Result<_> {
+        let (_, path, hash) = original(&db, &collection, &image_id)?;
+        // One digest and two dimensions, no retained photos. Recheck the
+        // actual Session path on repeated dry runs, then skip the demosaic.
+        type Entry = (String, [usize; 2]);
+        static LAST: parking_lot::Mutex<Option<Entry>> = parking_lot::Mutex::new(None);
+        let prior = LAST
+            .lock()
+            .as_ref()
+            .filter(|(key, _)| *key == hash)
+            .map(|(_, size)| *size);
+        if let Some(size) = prior {
+            ensure!(
+                hash_file_cancellable(&path, &|| false).map_err(anyhow::Error::msg)? == hash,
+                "Original changed. Reimport to verify."
+            );
+            return Ok(size);
+        }
+        let frame = Sensor::read_for(&path, &hash, true)?.frame;
+        let size = [frame.width, frame.height];
+        *LAST.lock() = Some((hash, size));
+        Ok(size)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())
+}
+
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Inspection {

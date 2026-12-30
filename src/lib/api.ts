@@ -62,6 +62,16 @@ export function importCaptureOne(path: string, token: string, progress: Channel<
     return invoke<CaptureImportReceipt>('import_capture_one', { path, token, progress });
 }
 
+// A one-use ticket resolves only in the main desktop window. The notification
+// never carries arbitrary instructions or a path.
+export function claimDevelopRequest<T>(requestId: string) {
+    return invoke<T>('claim_develop_request', { requestId });
+}
+
+export function finishDevelopRequest(requestId: string, result: unknown, error: string | null) {
+    return invoke<void>('finish_develop_request', { requestId, result, error });
+}
+
 export function captureVersions(frame: CaptureFrame) {
     return invoke<CaptureVersionInfo>('capture_versions', frame);
 }

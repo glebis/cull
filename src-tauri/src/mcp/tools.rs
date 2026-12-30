@@ -20,6 +20,9 @@ use crate::services::tokens;
 use crate::AppState;
 
 fn local_workflow(name: &str) -> bool {
+    if develop::private_arguments(name) {
+        return true;
+    }
     matches!(
         name,
         "inspect_burst_eyes"
@@ -367,11 +370,23 @@ impl CullMcp {
     }
 
     pub fn with_auth(app_handle: tauri::AppHandle, auth: AuthContext) -> Self {
+        // Desktop editor recipes and local Session paths are never offered
+        // through HTTP tokens or plugin bridges, even for an administrator.
+        let tool_router = Self::router_for(&auth);
         Self {
             app_handle,
             auth,
-            tool_router: Self::compose_tool_router(),
+            tool_router,
             recovery: recovery::Session::default(),
+        }
+    }
+
+    fn router_for(auth: &AuthContext) -> ToolRouter<Self> {
+        let common = Self::compose_tool_router();
+        if matches!(auth, AuthContext::Local) {
+            common + develop::router()
+        } else {
+            common
         }
     }
 
@@ -1106,6 +1121,7 @@ mod catalog;
 mod clipboard;
 mod collections;
 mod curation;
+mod develop;
 mod export;
 mod library;
 mod ml;
@@ -1153,9 +1169,12 @@ impl ServerHandler for CullMcp {
     ) -> impl std::future::Future<Output = Result<CallToolResponse, ErrorData>> + Send + '_ {
         async move {
             let tool_name = request.name.to_string();
+            // Keep tool name and status. Never copy Session paths, custom
+            // LUTs, brush coordinates or recipes into the MCP audit log.
             let params_json = request
                 .arguments
                 .as_ref()
+                .filter(|_| !develop::private_arguments(&tool_name))
                 .and_then(|args| serde_json::to_string(args).ok());
 
             if (local_workflow(&tool_name) || recovery::handles(&tool_name))
@@ -1470,6 +1489,26 @@ mod tests {
         assert_eq!(value["model_path"], "[redacted:path]");
         assert!(!json.contains("/Users"));
         assert!(!json.contains("clip-vit-b32.onnx"));
+    }
+
+    #[test]
+    fn develop_tools_are_absent_even_for_http_admin_and_privileged_plugins() {
+        let counts = |auth: &AuthContext| {
+            super::CullMcp::router_for(auth)
+                .list_all()
+                .iter()
+                .filter(|tool| super::develop::private_arguments(&tool.name))
+                .count()
+        };
+        assert_eq!(counts(&AuthContext::Local), 9);
+        assert_eq!(
+            counts(&AuthContext::Authenticated(make_token("admin", None))),
+            0
+        );
+        assert_eq!(
+            counts(&AuthContext::for_plugin("camera", vec!["*".into()])),
+            0
+        );
     }
 
     // --- is_remote logic ---
