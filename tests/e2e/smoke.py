@@ -174,6 +174,7 @@ def ensure_nsfw_mode(page: Page, mode: str) -> None:
 def test_sidebar_folder_rename(page: Page) -> None:
     """S28b — folder context rename updates the sidebar through one backend action."""
     wait_for_app(page, f"{URL}?folderRename=1")
+    page.locator('.folders-toggle[aria-expanded="false"]').click()
     row = page.locator('.folder-row').filter(has_text='folder-rename')
     expect(row).to_be_visible()
     row.click(button='right')
@@ -1279,6 +1280,7 @@ def test_sidebar_context_menus(page: Page) -> None:
     """S27e — sidebar collections and sequences expose pointer and keyboard menus."""
     # Folder rows are intentionally enabled only by this browser fixture.
     wait_for_app(page, f"{URL}?folderRename=1")
+    page.locator('.folders-toggle[aria-expanded="false"]').click()
 
     folder = page.locator('.folder-row[role="treeitem"]').first
     expect(folder).to_be_visible()
