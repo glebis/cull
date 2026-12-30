@@ -125,6 +125,29 @@ Access Log** show relative expiry ("expires in 12 days" / "expired 3 days ago")
 and surface `_auth_failed` rows so failed-auth attempts are visible, not just
 stored. Rotate before expiry with the "Rotate to renew" affordance.
 
+### Compare portrait frames offline
+
+Use `inspect_burst_eyes` over local stdio with the desktop session. HTTP
+tokens and plugins cannot list or invoke it. Supply 2–12 distinct catalog
+IDs in capture order. The tool reads available originals and returns numeric
+evidence. It does not change ratings, selections, or preset scores.
+
+```json
+{"frames":[{"image_id":"frame-a"},{"image_id":"frame-b","points":[[0.38,0.42],[0.61,0.4]],"blink":"open"}]}
+```
+
+On macOS, automatic detection expects one face. Optional manual centers use
+normalized coordinates from the top left after orientation. They must be at
+least 16 source pixels apart. They leave blink status unknown unless the
+photographer explicitly supplies `open` or `closed` for that call.
+
+Read `ranked` for each eye's detail and lid ratio. A possible blink, unknown
+openness, zero detail, or missing measurement excludes the frame from the
+suggestion. A missing measurement has a null score. The lower eye score must
+beat the next comparable frame by more than 5% or the suggestion is null.
+Ties retain input order. Confirm at 100% before deciding. The normal MCP
+audit records the call and outcome without the arguments.
+
 ## 5. The agent_snapshots demo loop
 
 The snapshot tools turn the visible app into a multimodal observe→act loop. They

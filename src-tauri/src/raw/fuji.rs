@@ -186,12 +186,10 @@ mod tests {
     #[test]
     #[ignore] // requires real RAF file on disk
     fn test_real_gfx_raf() {
-        let path = std::path::Path::new("/Users/example/Pictures/RAF Samples/GFX 50R sample.RAF");
-        if !path.exists() {
-            crate::safe_eprintln!("Skipping: test RAF file not found");
-            return;
-        }
-        let preview = FujiRafDecoder.extract_preview(path).unwrap();
+        let path = std::env::var_os("CULL_TEST_RAF_PATH")
+            .map(std::path::PathBuf::from)
+            .expect("set CULL_TEST_RAF_PATH to a real RAF file");
+        let preview = FujiRafDecoder.extract_preview(&path).unwrap();
         assert!(preview.image.width() > 0, "Preview width should be > 0");
         assert!(preview.image.height() > 0, "Preview height should be > 0");
         assert!(
@@ -205,17 +203,20 @@ mod tests {
             preview.image.height()
         );
         crate::safe_eprintln!("Camera: {:?}", preview.metadata.camera_model);
-        assert_eq!(preview.metadata.camera_model.as_deref(), Some("GFX 50R"));
+        assert!(preview
+            .metadata
+            .camera_model
+            .as_deref()
+            .is_some_and(|model| !model.is_empty()));
     }
 
     #[test]
     #[ignore]
     fn test_real_gfx_raf_via_libraw() {
-        let path = std::path::Path::new("/Users/example/Pictures/RAF Samples/GFX 50R sample.RAF");
-        if !path.exists() {
-            return;
-        }
-        let preview = super::super::decode_raw_preview(path).unwrap();
+        let path = std::env::var_os("CULL_TEST_RAF_PATH")
+            .map(std::path::PathBuf::from)
+            .expect("set CULL_TEST_RAF_PATH to a real RAF file");
+        let preview = super::super::decode_raw_preview(&path).unwrap();
         assert!(preview.image.width() > 0);
         crate::safe_eprintln!(
             "decode_raw_preview: {}x{}",
@@ -223,4 +224,27 @@ mod tests {
             preview.image.height()
         );
     }
+}
+
+pub(crate) fn camera_jpeg(path: &Path) -> Result<Vec<u8>, String> {
+    camera_jpeg_prefix(path, usize::MAX)
+}
+
+pub(crate) fn camera_jpeg_prefix(path: &Path, limit: usize) -> Result<Vec<u8>, String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let mut bytes = [0; MIN_HEADER_SIZE];
+    f.read_exact(&mut bytes).map_err(|e| e.to_string())?;
+    let h = parse_raf_header(&bytes)?;
+    if h.jpeg_length > 32 * 1024 * 1024 {
+        return Err("Camera JPEG exceeds 32 MiB".into());
+    }
+    f.seek(SeekFrom::Start(h.jpeg_offset.into()))
+        .map_err(|e| e.to_string())?;
+    let mut jpeg = vec![0; limit.min(h.jpeg_length as usize)];
+    f.read_exact(&mut jpeg).map_err(|e| e.to_string())?;
+    if !jpeg.starts_with(&[255, 216]) {
+        return Err("Missing camera JPEG".into());
+    }
+    Ok(jpeg)
 }

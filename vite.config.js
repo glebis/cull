@@ -14,6 +14,7 @@ const tauriMock = decodeURIComponent(new URL("./src/lib/tauri-mock.ts", import.m
 const tauriMockAliases = [
   "@tauri-apps/api/core",
   "@tauri-apps/api/event",
+  "@tauri-apps/api/window",
   "@tauri-apps/plugin-deep-link",
   "@tauri-apps/plugin-dialog",
   "@tauri-apps/plugin-opener",

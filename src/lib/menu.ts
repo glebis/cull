@@ -411,6 +411,11 @@ async function handleGitHubWiki() {
 }
 
 function handleMenuAction(action: string) {
+    if ((action === 'undo' || action === 'redo') && typeof document !== 'undefined'
+        && document.querySelector('dialog[data-develop][open]')) {
+        window.dispatchEvent(new CustomEvent('develop-history', {detail: action}));
+        return;
+    }
     switch (action) {
         case 'about':
             aboutOpen.set(true);
@@ -424,6 +429,9 @@ function handleMenuAction(action: string) {
         case 'import_folder':
         case 'open_folder':
             handleOpenFolder();
+            break;
+        case 'import_capture_one':
+            window.dispatchEvent(new Event('open-capture-one'));
             break;
         case 'import_apple_photos':
             applePhotosCatalogOpen.set(true);

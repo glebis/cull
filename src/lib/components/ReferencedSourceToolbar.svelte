@@ -1,4 +1,5 @@
 <script lang="ts">
+    import LocateFolder from './LocateFolder.svelte';
     import { get } from 'svelte/store';
     import { activeReferencedFolder } from '$lib/stores';
     import { setSourceRecursiveDefault } from '$lib/api';
@@ -19,6 +20,9 @@
     <div class="source-toolbar" data-testid="referenced-source-toolbar">
         <div class="breadcrumb"><span class="source-name">{$activeReferencedFolder.source_name}</span>{#if $activeReferencedFolder.relative_path}<span class="separator">/</span><span>{$activeReferencedFolder.relative_path}</span>{/if}</div>
         <button class:active={$activeReferencedFolder.recursive} onclick={toggleRecursive}>{$activeReferencedFolder.recursive ? 'Including subfolders' : 'Current folder'}</button>
+        {#key JSON.stringify([$activeReferencedFolder.source_id, $activeReferencedFolder.relative_path])}
+            <LocateFolder sourceId={$activeReferencedFolder.source_id} folder={$activeReferencedFolder.relative_path} />
+        {/key}
         {#if $referencedSourceIndexing}<span class="indexing">Reading previews…</span>{/if}
         {#if $referencedFolderPage?.next_cursor && !$referencedSourceIndexing}<button onclick={loadNextReferencedPage}>Load next</button>{/if}
     </div>

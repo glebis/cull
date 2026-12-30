@@ -78,8 +78,41 @@ struct PreviewWebStreamHandle {
     cancel: CancellationToken,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+struct RasterKey(String, u32, u32);
+
+// One entry and one render in flight. All viewers of this presentation reuse it.
+#[derive(Debug, Default)]
+struct RasterCache(tokio::sync::Mutex<Option<(RasterKey, Bytes)>>);
+
+impl RasterCache {
+    async fn get(
+        &self,
+        key: RasterKey,
+        valid: impl Fn() -> bool,
+        render: impl FnOnce() -> Result<Vec<u8>, String> + Send + 'static,
+    ) -> Option<Bytes> {
+        let mut slot = self.0.lock().await;
+        if !valid() {
+            return None;
+        }
+        if let Some((cached, bytes)) = slot.as_ref() {
+            if cached == &key {
+                return Some(bytes.clone());
+            }
+        }
+        let bytes = Bytes::from(tokio::task::spawn_blocking(render).await.ok()?.ok()?);
+        if !valid() {
+            return None;
+        }
+        *slot = Some((key, bytes.clone()));
+        Some(bytes)
+    }
+}
+
 #[derive(Default)]
 pub struct PreviewWebStreamController {
+    raster: RasterCache,
     inner: Mutex<Option<PreviewWebStreamHandle>>,
     histogram_cache: Mutex<HashMap<String, ImageHistogram>>,
 }
@@ -355,12 +388,24 @@ async fn serve_preview_web_stream_request(
     match req.uri().path() {
         "/" => html_response(preview_web_stream_viewer_html()),
         "/state" => match preview_web_stream_snapshot(&app, &token) {
-            Ok(snapshot) => json_response(&snapshot),
-            Err(err) => text_response(StatusCode::INTERNAL_SERVER_ERROR, &err),
+            Ok(snapshot)
+                if !cancel.is_cancelled()
+                    && snapshot.preview.version
+                        == app.state::<AppState>().preview_state.get().version =>
+            {
+                json_response(&snapshot)
+            }
+            _ => text_response(StatusCode::CONFLICT, "Presentation changed"),
         },
         path if path.starts_with("/image/") => {
             let image_id = path.trim_start_matches("/image/");
-            serve_preview_web_stream_image(app, image_id).await
+            let version = req
+                .uri()
+                .query()
+                .unwrap_or("")
+                .split('&')
+                .find_map(|part| part.strip_prefix("v=")?.parse::<u64>().ok());
+            serve_preview_web_stream_image(app, image_id, version, cancel).await
         }
         _ => text_response(StatusCode::NOT_FOUND, "Not Found"),
     }
@@ -368,28 +413,37 @@ async fn serve_preview_web_stream_request(
 
 #[derive(Debug, Serialize)]
 struct PreviewWebStreamSnapshot {
-    preview: PreviewState,
-    image: Option<PreviewWebStreamImage>,
-    images: Vec<PreviewWebStreamImage>,
+    preview: PublicPresentation,
+    images: Vec<serde_json::Value>,
 }
 
-#[derive(Debug, Clone, Serialize)]
-struct PreviewWebStreamImage {
-    id: String,
-    url: String,
-    filename: String,
-    width: u32,
-    height: u32,
-    rating: Option<u8>,
-    decision: Option<String>,
-    source_label: Option<String>,
-    format: String,
-    prompt: Option<String>,
-    provider: Option<String>,
-    model: Option<String>,
-    tags: Vec<String>,
-    histogram: Option<ImageHistogram>,
-    missing: bool,
+#[derive(Debug, Serialize)]
+struct PublicPresentation {
+    version: u64,
+    blanked: bool,
+    layout: super::state::PreviewDisplayLayout,
+    overlay: super::state::PreviewOverlayConfig,
+}
+
+fn public_presentation(state: &PreviewState) -> PublicPresentation {
+    PublicPresentation {
+        version: state.version,
+        blanked: state.blanked,
+        layout: state.layout,
+        overlay: if state.blanked {
+            Default::default()
+        } else {
+            state.overlay
+        },
+    }
+}
+
+// URLs contain a version-scoped tile position, never a catalog identifier.
+fn presented(state: &PreviewState, slot: usize, version: Option<u64>) -> Option<&str> {
+    if state.blanked || version != Some(state.version) {
+        return None;
+    }
+    state.image_ids.get(slot).map(String::as_str)
 }
 
 fn preview_web_stream_snapshot(
@@ -425,8 +479,9 @@ fn preview_web_stream_snapshot(
 
         image_ids
             .iter()
-            .filter_map(|image_id| by_id.get(image_id).copied())
-            .map(|image| {
+            .enumerate()
+            .filter_map(|(slot, image_id)| by_id.get(image_id).copied().map(|image| (slot, image)))
+            .map(|(slot, image)| {
                 let tags = if preview.overlay.show_tags {
                     state
                         .db
@@ -445,7 +500,9 @@ fn preview_web_stream_snapshot(
                 } else {
                     None
                 };
-                let histogram = if preview.overlay.show_histogram {
+                let histogram = if preview.overlay.show_histogram
+                    && !image.image.format.eq_ignore_ascii_case("pdf")
+                {
                     state
                         .preview_web_stream
                         .histogram_for_image(image, &state.app_data_dir)
@@ -459,81 +516,101 @@ fn preview_web_stream_snapshot(
                     .or_else(|| image.image.ai_prompt.clone());
                 let provider = generation_run.as_ref().and_then(|run| run.provider.clone());
                 let model = generation_run.as_ref().and_then(|run| run.model.clone());
-                preview_web_stream_image(
-                    image,
-                    &state.app_data_dir,
-                    token,
-                    preview.version,
-                    tags,
-                    prompt,
-                    provider,
-                    model,
-                    histogram,
-                )
+                let mut fields = public_fields(&preview, slot, token, image);
+                if image.image.format.eq_ignore_ascii_case("pdf")
+                    && (preview.overlay.show_filename || preview.overlay.show_dimensions)
+                {
+                    let index = if slot == 0 {
+                        preview.pdf_page_index.unwrap_or(0)
+                    } else {
+                        0
+                    };
+                    if let Ok(Some((count, width, height))) =
+                        state.db.presentation_page(&image.image.id, index)
+                    {
+                        if preview.overlay.show_filename {
+                            fields["page"] =
+                                serde_json::json!(format!("Page {}/{}", index + 1, count));
+                        }
+                        if preview.overlay.show_dimensions {
+                            if let (Some(w), Some(h)) = (width, height) {
+                                fields["points"] = serde_json::json!(format!("{w:.0} × {h:.0} pt"));
+                            }
+                        }
+                    }
+                }
+                if preview.overlay.show_tags {
+                    fields["tags"] = serde_json::json!(tags);
+                }
+                if preview.overlay.show_source {
+                    fields["provider"] = serde_json::json!(provider);
+                    fields["model"] = serde_json::json!(model);
+                }
+                if preview.overlay.show_prompt {
+                    fields["prompt"] = serde_json::json!(prompt);
+                }
+                if let Some(histogram) = histogram {
+                    fields["histogram"] = serde_json::json!(histogram);
+                }
+                fields
             })
-            .collect::<Vec<_>>()
+            .collect()
     };
-    let image = images.first().cloned();
-
     Ok(PreviewWebStreamSnapshot {
-        preview,
-        image,
+        preview: public_presentation(&preview),
         images,
     })
 }
 
-fn preview_web_stream_image(
-    image: &ImageWithFile,
-    app_data_dir: &Path,
+fn public_fields(
+    state: &PreviewState,
+    slot: usize,
     token: &PreviewWebStreamToken,
-    version: u64,
-    tags: Vec<String>,
-    prompt: Option<String>,
-    provider: Option<String>,
-    model: Option<String>,
-    histogram: Option<ImageHistogram>,
-) -> PreviewWebStreamImage {
-    let path = preview_image_file_for_web_stream(image, app_data_dir);
-    PreviewWebStreamImage {
-        id: image.image.id.clone(),
-        url: format!(
-            "/image/{}?token={}&v={}",
-            url_encode_component(&image.image.id),
-            token.as_str(),
-            version
-        ),
-        filename: Path::new(&image.path)
+    image: &ImageWithFile,
+) -> serde_json::Value {
+    use serde_json::json;
+    let overlay = &state.overlay;
+    let mut fields =
+        json!({"url": format!("/image/{slot}?token={}&v={}", token.as_str(), state.version)});
+    if overlay.show_filename {
+        fields["filename"] = json!(Path::new(&image.path)
             .file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or(&image.path)
-            .to_string(),
-        width: image.image.width,
-        height: image.image.height,
-        rating: image
-            .selection
-            .as_ref()
-            .and_then(|selection| selection.star_rating),
-        decision: image
-            .selection
-            .as_ref()
-            .map(|selection| selection.decision.clone()),
-        source_label: image.source_label.clone(),
-        format: image.image.format.clone(),
-        prompt,
-        provider,
-        model,
-        tags,
-        histogram,
-        missing: !path.exists(),
+            .and_then(|name| name.to_str()));
     }
+    if overlay.show_rating {
+        fields["rating"] = json!(image.selection.as_ref().and_then(|s| s.star_rating));
+    }
+    if overlay.show_decision {
+        fields["decision"] = json!(image.selection.as_ref().map(|s| &s.decision));
+    }
+    if overlay.show_source {
+        fields["source_label"] = json!(image.source_label);
+    }
+    if overlay.show_format {
+        fields["format"] = json!(image.image.format);
+    }
+    if overlay.show_dimensions && !image.image.format.eq_ignore_ascii_case("pdf") {
+        fields["width"] = json!(image.image.width);
+        fields["height"] = json!(image.image.height);
+    }
+    fields
 }
 
-async fn serve_preview_web_stream_image(app: AppHandle, image_id: &str) -> Response<Full<Bytes>> {
-    if image_id.is_empty() || image_id.contains('/') {
+async fn serve_preview_web_stream_image(
+    app: AppHandle,
+    tile: &str,
+    version: Option<u64>,
+    cancel: CancellationToken,
+) -> Response<Full<Bytes>> {
+    let Ok(slot) = tile.parse::<usize>() else {
         return text_response(StatusCode::BAD_REQUEST, "Bad Request");
-    }
-
-    let path = {
+    };
+    let current = || app.state::<AppState>().preview_state.get();
+    let preview = current();
+    let Some(image_id) = presented(&preview, slot, version) else {
+        return text_response(StatusCode::FORBIDDEN, "Forbidden");
+    };
+    let (path, is_pdf) = {
         let state = app.state::<AppState>();
         let images = match state.db.get_images_by_ids(&[image_id]) {
             Ok(images) => images,
@@ -544,11 +621,49 @@ async fn serve_preview_web_stream_image(app: AppHandle, image_id: &str) -> Respo
         let Some(image) = images.first() else {
             return text_response(StatusCode::NOT_FOUND, "Not Found");
         };
-        preview_image_file_for_web_stream(image, &state.app_data_dir)
+        let pdf = image.image.format.eq_ignore_ascii_case("pdf");
+        (
+            if pdf {
+                PathBuf::from(&image.path)
+            } else {
+                preview_image_file_for_web_stream(image, &state.app_data_dir)
+            },
+            pdf,
+        )
     };
-
+    if is_pdf {
+        #[cfg(target_os = "macos")]
+        {
+            let page = if slot == 0 {
+                preview.pdf_page_index.unwrap_or(0)
+            } else {
+                0
+            };
+            let edge = 2560;
+            let valid =
+                || !cancel.is_cancelled() && presented(&current(), slot, version) == Some(image_id);
+            let state = app.state::<AppState>();
+            let result = state
+                .preview_web_stream
+                .raster
+                .get(
+                    RasterKey(image_id.to_owned(), page, edge),
+                    valid,
+                    move || crate::db_core::pdf::render(&path, page, edge),
+                )
+                .await;
+            if let Some(bytes) = result.filter(|_| valid()) {
+                return bytes_response(StatusCode::OK, "image/png", bytes);
+            }
+        }
+        return text_response(StatusCode::NOT_FOUND, "Page unavailable");
+    }
     let mime = mime_for_image_path(&path);
-    match tokio::fs::read(&path).await {
+    let result = tokio::fs::read(&path).await;
+    if cancel.is_cancelled() || presented(&current(), slot, version) != Some(image_id) {
+        return text_response(StatusCode::FORBIDDEN, "Forbidden");
+    }
+    match result {
         Ok(bytes) => bytes_response(StatusCode::OK, mime, bytes),
         Err(_) => text_response(StatusCode::NOT_FOUND, "Not Found"),
     }
@@ -556,7 +671,10 @@ async fn serve_preview_web_stream_image(app: AppHandle, image_id: &str) -> Respo
 
 fn preview_image_file_for_web_stream(image: &ImageWithFile, app_data_dir: &Path) -> PathBuf {
     let source = PathBuf::from(&image.path);
-    if browser_supported_image_path(&source) && source.exists() {
+    if !image.image.format.eq_ignore_ascii_case("pdf")
+        && browser_supported_image_path(&source)
+        && source.exists()
+    {
         return source;
     }
 
@@ -588,19 +706,6 @@ fn mime_for_image_path(path: &Path) -> &'static str {
         Some("bmp") => "image/bmp",
         _ => "application/octet-stream",
     }
-}
-
-fn url_encode_component(value: &str) -> String {
-    let mut encoded = String::new();
-    for byte in value.bytes() {
-        match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                encoded.push(byte as char)
-            }
-            _ => encoded.push_str(&format!("%{byte:02X}")),
-        }
-    }
-    encoded
 }
 
 fn preview_web_stream_viewer_html() -> &'static str {
@@ -651,7 +756,7 @@ html, body { margin: 0; width: 100%; height: 100%; background: var(--bg); color:
 <script>
 const params = new URLSearchParams(location.search);
 const token = params.get('token') || '';
-const image = document.getElementById('image');
+let image = document.getElementById('image');
 const layout = document.getElementById('layout');
 const empty = document.getElementById('empty');
 const overlay = document.getElementById('overlay');
@@ -667,39 +772,85 @@ function escapeHtml(value) {
     "'": '&#39;'
   })[char]);
 }
+let content = '', fingerprint = '', pending = '', generation = 0, latest;
+function clearPresentation(message) {
+  generation++;
+  content = pending = fingerprint = '';
+  image.removeAttribute('src');
+  image.style.display = layout.style.display = overlay.style.display = 'none';
+  overlay.textContent = '';
+  rail.replaceChildren();
+  rail.classList.remove('visible');
+  layout.replaceChildren();
+  empty.style.display = message ? 'block' : 'none';
+  empty.textContent = message;
+}
 function render(snapshot) {
-  const preview = snapshot.preview;
-  const items = snapshot.images && snapshot.images.length ? snapshot.images : (snapshot.image ? [snapshot.image] : []);
-  const item = items[0];
-  if (preview.version === lastVersion && item && image.src.endsWith(item.url)) return;
+  const {preview, images: items} = snapshot;
+  if (preview.version < lastVersion) return;
   lastVersion = preview.version;
-  if (!item || preview.blanked) {
-    image.removeAttribute('src');
-    image.style.display = 'none';
-    layout.style.display = 'none';
-    layout.innerHTML = '';
-    empty.style.display = 'block';
-    empty.textContent = preview.blanked ? 'Preview Display blanked' : 'Waiting for Preview Display';
-    overlay.style.display = 'none';
-    rail.classList.remove('visible');
-    rail.innerHTML = '';
+  latest = snapshot;
+  if (preview.blanked || !items.length) {
+    clearPresentation(preview.blanked ? '' : 'Waiting for Preview Display');
     return;
   }
-  if (preview.layout === 'single' || items.length === 1) {
-    image.src = item.url;
-    image.style.display = 'block';
-    layout.style.display = 'none';
-    layout.innerHTML = '';
-  } else {
-    image.removeAttribute('src');
-    image.style.display = 'none';
-    layout.dataset.layout = preview.layout || 'grid';
-    layout.style.display = 'grid';
-    layout.innerHTML = items.map((entry) => `<figure class="tile"><img src="${entry.url}" alt="${escapeHtml(entry.filename)}"><figcaption>${escapeHtml(entry.filename)}</figcaption></figure>`).join('');
-  }
-  empty.style.display = 'none';
+  const key = JSON.stringify([preview.layout, items.map(i => i.url)]);
+  if (pending === key) return;
+  if (content === key) { details(snapshot); return; }
+  const seq = ++generation;
+  pending = key;
+  // Decode outside the polling loop so a newer blank can take effect immediately.
+  Promise.all(items.map(async item => {
+    const node = new Image();
+    node.src = item.url;
+    node.alt = '';
+    try { await node.decode(); return node; } catch { return null; }
+  })).then(nodes => {
+    if (seq !== generation) return;
+    pending = '';
+    if (!nodes.some(Boolean)) { clearPresentation('Page unavailable'); return; }
+    const single = preview.layout === 'single' || nodes.length === 1;
+    layout.replaceChildren();
+    if (single) {
+      nodes[0].id = 'image';
+      image.replaceWith(nodes[0]);
+      image = nodes[0];
+      image.style.display = 'block';
+      layout.style.display = 'none';
+    } else {
+      image.removeAttribute('src');
+      image.style.display = 'none';
+      layout.dataset.layout = preview.layout;
+      layout.style.display = 'grid';
+      for (const node of nodes) {
+        const tile = document.createElement('figure');
+        tile.className = 'tile';
+        tile.append(node || 'Page unavailable', document.createElement('figcaption'));
+        layout.append(tile);
+      }
+    }
+    empty.style.display = 'none';
+    content = nodes.every(Boolean) ? key : '';
+    fingerprint = '';
+    details(latest);
+  });
+}
+function details(snapshot) {
+  const next = JSON.stringify(snapshot);
+  if (next === fingerprint) return;
+  fingerprint = next;
+  const {preview, images: items} = snapshot;
+  const item = items[0];
+  layout.querySelectorAll('figcaption').forEach((caption, i) => {
+    const entry = items[i];
+    caption.textContent = [preview.overlay.showFilename && entry.filename,
+      preview.overlay.showRating && (entry.rating ? entry.rating + '★' : 'unrated'),
+      preview.overlay.showDecision && entry.decision].filter(Boolean).join(' | ');
+    caption.hidden = !caption.textContent;
+  });
   const parts = [];
   if (preview.overlay.showFilename) parts.push(text(item.filename));
+  if (item.page) parts.push(item.page);
   if (preview.overlay.showRating) parts.push(item.rating ? `${item.rating}★` : 'unrated');
   if (preview.overlay.showDecision) parts.push(text(item.decision));
   overlay.textContent = parts.join('  |  ');
@@ -715,33 +866,36 @@ function render(snapshot) {
     if (preview.overlay.showFilename) rows.push(`<div class="label">Filename</div><div class="value accent">${escapeHtml(item.filename)}</div>`);
     if (preview.overlay.showDecision) rows.push(`<div class="label">Status</div><div class="value">${escapeHtml(item.decision)}</div>`);
     if (preview.overlay.showRating) rows.push(`<div class="label">Rating</div><div class="value">${item.rating ? `${item.rating} star` : 'unrated'}</div>`);
-    if (preview.overlay.showDimensions) rows.push(`<div class="label">Size</div><div class="value">${item.width} × ${item.height}</div>`);
+    if (preview.overlay.showDimensions) rows.push(`<div class="label">Size</div><div class="value">${escapeHtml(item.points || (item.width ? item.width + ' × ' + item.height + ' px' : '—'))}</div>`);
     if (preview.overlay.showFormat) rows.push(`<div class="label">Format</div><div class="value">${escapeHtml(item.format)}</div>`);
     if (preview.overlay.showSource) rows.push(`<div class="label">Source</div><div class="value line-clamp">${escapeHtml(source)}</div>`);
     if (preview.overlay.showPrompt) rows.push(`<div class="label">Prompt</div><div class="value line-clamp">${escapeHtml(item.prompt)}</div>`);
     if (preview.overlay.showTags) rows.push(`<div class="label">Tags</div><div class="value line-clamp">${escapeHtml(item.tags.join(', '))}</div>`);
-    if (preview.overlay.showHistogram) rows.push(`<div class="label">Histogram</div><div class="value">${item.histogram ? `${item.histogram.pixel_count} px / ${item.histogram.source}` : 'unavailable'}</div>`);
+    if (preview.overlay.showHistogram && item.histogram) rows.push(`<div class="label">Histogram</div><div class="value">${item.histogram ? `${item.histogram.pixel_count} px / ${item.histogram.source}` : 'unavailable'}</div>`);
     rail.innerHTML = rows.join('');
   } else {
     rail.classList.remove('visible');
     rail.innerHTML = '';
   }
 }
+let retry = 300;
 async function tick() {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5000);
   try {
-    const response = await fetch(`/state?token=${encodeURIComponent(token)}`, { cache: 'no-store' });
-    if (!response.ok) throw new Error(String(response.status));
+    const response = await fetch(`/state?token=${encodeURIComponent(token)}`, { cache:'no-store', signal:controller.signal });
+    if (!response.ok) throw Error(String(response.status));
     render(await response.json());
-  } catch (error) {
-    image.style.display = 'none';
-    layout.style.display = 'none';
-    empty.style.display = 'block';
-    empty.textContent = 'Preview Display stream unavailable';
-    overlay.style.display = 'none';
+    retry = 300;
+  } catch {
+    clearPresentation('Preview Display stream unavailable');
+    retry = Math.min(3000, retry * 2);
+  } finally {
+    clearTimeout(timer);
+    setTimeout(tick, retry);
   }
 }
 tick();
-setInterval(tick, 300);
 </script>
 </body>
 </html>"#
@@ -770,7 +924,11 @@ fn text_response(status: StatusCode, text: &str) -> Response<Full<Bytes>> {
     )
 }
 
-fn bytes_response(status: StatusCode, content_type: &str, bytes: Vec<u8>) -> Response<Full<Bytes>> {
+fn bytes_response(
+    status: StatusCode,
+    content_type: &str,
+    bytes: impl Into<Bytes>,
+) -> Response<Full<Bytes>> {
     Response::builder()
         .status(status)
         .header(header::CONTENT_TYPE, content_type)
@@ -781,11 +939,71 @@ fn bytes_response(status: StatusCode, content_type: &str, bytes: Vec<u8>) -> Res
             header::CONTENT_SECURITY_POLICY,
             "default-src 'self'; img-src 'self' data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'",
         )
-        .body(Full::new(Bytes::from(bytes)))
+        .body(Full::new(bytes.into()))
         .unwrap_or_else(|_| {
             Response::builder()
                 .status(StatusCode::INTERNAL_SERVER_ERROR)
                 .body(Full::new(Bytes::from_static(b"Internal Server Error")))
                 .unwrap()
         })
+}
+
+#[cfg(test)]
+mod presentation_tests {
+    use super::*;
+    #[test]
+    fn presentation_scope_and_hidden_fields() {
+        let mut state = PreviewState::default();
+        assert_eq!(presented(&state, 0, Some(0)), None);
+        state.image_ids.push("private-id".into());
+        state.pdf_page_index = Some(8);
+        state.version = 2;
+        assert_eq!(presented(&state, 0, Some(2)), Some("private-id"));
+        assert_eq!(presented(&state, 1, Some(2)), None);
+        assert_eq!(presented(&state, 0, Some(1)), None);
+        let image: ImageWithFile=serde_json::from_value(serde_json::json!({
+            "path":"/private/test.pdf","source_label":"private-source",
+            "image":{"id":"private-id","width":5,"height":3,"format":"pdf","file_size":42,"sha256_hash":"private-hash","created_at":"","imported_at":"","ai_prompt":"private-prompt"}
+        })).unwrap();
+        let token = PreviewWebStreamToken::for_test("abc");
+        assert_eq!(
+            public_fields(&state, 0, &token, &image),
+            serde_json::json!({"url":"/image/0?token=abc&v=2"})
+        );
+        state.overlay.show_filename = true;
+        assert_eq!(
+            public_fields(&state, 0, &token, &image)["filename"],
+            "test.pdf"
+        );
+        state.blanked = true;
+        assert_eq!(presented(&state, 0, Some(2)), None);
+        let json = serde_json::to_string(&public_presentation(&state)).unwrap();
+        assert!(!json.contains("private") && !json.contains("pdf_page"));
+    }
+}
+
+#[cfg(test)]
+mod raster_tests {
+    use super::*;
+    #[tokio::test]
+    async fn concurrent_viewers_share_one_page_and_stale_renders_are_discarded() {
+        let cache = RasterCache::default();
+        let key = |i| RasterKey("doc".into(), i, 2560);
+        let (a, b) = tokio::join!(biased; cache.get(key(2),||true,||Ok(vec![3])), cache.get(key(2),||true,||panic!("duplicate render")));
+        assert_eq!(a.unwrap().as_ref(), &[3]);
+        assert_eq!(b.unwrap().as_ref(), &[3]);
+        for page in 3..103 {
+            let frame = cache
+                .get(key(page), || true, move || Ok(vec![page as u8]))
+                .await
+                .unwrap();
+            assert_eq!(frame[0], page as u8);
+        }
+        let valid = std::cell::Cell::new(true);
+        assert!(cache
+            .get(key(105), || valid.replace(false), || Ok(vec![1]))
+            .await
+            .is_none());
+        assert_eq!(cache.0.lock().await.as_ref().unwrap().0, key(102));
+    }
 }

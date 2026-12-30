@@ -60,6 +60,10 @@
     let exporting = $state(false);
     let exportProgress = $state({ current: 0, total: 0, label: '' });
     let renderRefs: Record<string, HTMLDivElement> = $state({});
+    let manifestRevision = 0;
+    let manifestLoading = $state(false);
+    let manifestError = $state(false);
+    let selectedHereCount = $derived($images.filter(img=>$selectedIds.has(img.image.id)).length);
     let imageOnly = $derived($zenMode && $exportImageOnly);
 
     let selectedImages = $derived(
@@ -221,47 +225,63 @@
     }
 
     async function buildManifest() {
-        if (selectedImages.length === 0) return;
+        const revision = ++manifestRevision;
+        manifestError = false;
+        manifestLoading = selectedImages.length > 0;
+        manifest = null;
+        if(!selectedImages.length)return;
         const imageIds = selectedImages.map(img => img.image.id);
-        const nextManifest = await createExportManifest(imageIds, [selectedPreset], undefined, template);
-        const nextSrcs: Record<string, string> = {};
-
-        for (const asset of nextManifest.assets) {
-            if (asset.kind === 'source') {
-                const resp = await getExportAsset(asset.uri, 'preview');
-                nextSrcs[asset.id] = imageSourceForExportAsset(resp, convertFileSrc);
+        try{
+            const nextManifest = await createExportManifest(imageIds, [selectedPreset], undefined, template);
+            const nextSrcs: Record<string, string> = {};
+            for (const asset of nextManifest.assets) {
+                if(revision!==manifestRevision)return;
+                if (asset.kind === 'source') {
+                    const resp = await getExportAsset(asset.uri, 'preview');
+                    nextSrcs[asset.id] = imageSourceForExportAsset(resp, convertFileSrc);
+                }
             }
+            if(revision!==manifestRevision)return;
+            imageSrcs = nextSrcs;
+            manifest = applyPerImageText(nextManifest);
+        }catch{
+            if(revision===manifestRevision)manifestError=true;
+        }finally{
+            if(revision===manifestRevision)manifestLoading=false;
         }
-
-        imageSrcs = nextSrcs;
-        manifest = applyPerImageText(nextManifest);
     }
 
     async function exportSlides() {
-        if (exporting || !manifest || !activeTarget) return;
+        if (exporting || manifestLoading || !manifest || !activeTarget || selectedHereCount===0) return;
+        const plan = manifest;
+        const target = activeTarget;
+        const elements = plan.slides.map(slide=>renderRefs[slide.id]);
+        if(elements.some(el=>!el)){
+            showToast('Wait for the export preview to finish loading.', { type: 'warning' });
+            return;
+        }
         exporting = true;
-        exportProgress = { current: 0, total: manifest.slides.length + (activeTarget.mime === 'application/pdf' ? 1 : 0), label: 'Preparing export' };
+        exportProgress = { current: 0, total: plan.slides.length + (target.mime === 'application/pdf' ? 1 : 0), label: 'Preparing export' };
 
         try {
             const pngPaths: string[] = [];
             const pdfSlideIds: string[] = [];
 
-            for (const [index, slide] of manifest.slides.entries()) {
-                const el = renderRefs[slide.id];
-                if (!el) continue;
+            for (const [index, slide] of plan.slides.entries()) {
+                const el = elements[index];
                 exportProgress = { ...exportProgress, current: index, label: `Rendering slide ${index + 1}` };
 
                 const dataUrl = await toPng(
                     el,
-                    buildHtmlToImageOptions(activeTarget.width, activeTarget.height)
+                    buildHtmlToImageOptions(target.width, target.height)
                 );
 
                 const base64 = dataUrl.split(',')[1];
                 const path = await invoke<string>('save_export_image', {
                     base64Data: base64,
                     slideId: slide.id,
-                    targetId: activeTarget.id,
-                    manifestId: manifest.id,
+                    targetId: target.id,
+                    manifestId: plan.id,
                 });
                 pngPaths.push(path);
                 pdfSlideIds.push(slide.id);
@@ -270,14 +290,14 @@
 
             showToast(`Exported ${pngPaths.length} slides`, { type: 'success' });
 
-            if (activeTarget.mime === 'application/pdf' && pngPaths.length > 0) {
-                exportProgress = { ...exportProgress, current: manifest.slides.length, label: 'Assembling PDF' };
+            if (target.mime === 'application/pdf' && pngPaths.length > 0) {
+                exportProgress = { ...exportProgress, current: plan.slides.length, label: 'Assembling PDF' };
                 const pdfPath = await invoke<string>('assemble_export_pdf', {
                     slideIds: pdfSlideIds,
-                    widthPx: activeTarget.width,
-                    heightPx: activeTarget.height,
-                    manifestId: manifest.id,
-                    targetId: activeTarget.id,
+                    widthPx: target.width,
+                    heightPx: target.height,
+                    manifestId: plan.id,
+                    targetId: target.id,
                 });
                 exportProgress = { ...exportProgress, current: exportProgress.total, label: 'PDF saved' };
                 showToast(`PDF saved: ${pdfPath.split('/').pop()}`, { type: 'success' });
@@ -299,9 +319,7 @@
     });
 
     $effect(() => {
-        if (selectedImages.length > 0) {
-            void buildManifest();
-        }
+        void buildManifest();
     });
 
     $effect(() => {
@@ -316,14 +334,18 @@
             <aside class="master-panel" aria-label="Export master">
                 <div class="master-header">
                     <div>
-                        <span class="eyebrow">Export Master</span>
+
                         <h2>What are you making?</h2>
                     </div>
-                    <button class="export-btn" onclick={exportSlides} disabled={exporting || !manifest}>
+                    <button class="export-btn" onclick={exportSlides} disabled={exporting || manifestLoading || !manifest || selectedHereCount===0}>
                         {exporting ? 'Exporting...' : activeTarget?.mime === 'application/pdf' ? 'Export PDF' : 'Export set'}
                     </button>
                 </div>
 
+                <p class="export-scope">{selectedHereCount
+                    ? `Exporting from ${selectedHereCount} selected ${selectedHereCount===1?'image':'images'}`
+                    : 'Preview only. Select images in Grid to export them.'}</p>
+                {#if manifestError}<p class="export-scope" role="status">Couldn’t load the preview. <button onclick={()=>void buildManifest()}>Retry</button></p>{/if}
                 <div class="density-row" aria-label="Layout density">
                     <span>Layout density</span>
                     <div class="density-tabs">
@@ -643,6 +665,7 @@
 </div>
 
 <style>
+    .export-scope {color:var(--text-caption);margin:0 0 8px}
     .export-view {
         grid-area: main;
         display: flex;
@@ -694,12 +717,6 @@
         letter-spacing: 0;
     }
 
-    .eyebrow {
-        color: var(--text-secondary);
-        font-size: 10px;
-        font-weight: 700;
-        text-transform: uppercase;
-    }
 
     .export-btn {
         flex: 0 0 auto;

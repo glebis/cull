@@ -885,6 +885,7 @@ dependencies = [
  "base64 0.23.1",
  "block2",
  "bytes",
+ "cc",
  "chrono",
  "clap",
  "core-foundation 0.10.1",
@@ -914,6 +915,7 @@ dependencies = [
  "png",
  "printpdf",
  "qrcode",
+ "quick-xml",
  "rand",
  "regex",
  "reqwest",
@@ -935,6 +937,7 @@ dependencies = [
  "tauri-plugin-updater",
  "tempfile",
  "thiserror 2.0.18",
+ "tiff",
  "tokio",
  "tokio-util",
  "tower-service",
@@ -3399,6 +3402,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bfc194758a2d5d7540b1ad283bfb9ca318ec608991892326e95b428230b2689b"
 dependencies = [
  "objc2",
+ "objc2-core-foundation",
  "objc2-foundation",
 ]
 
@@ -3902,6 +3906,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cdcc8dd4e2f670d309a5f0e83fe36dfdc05af317008fea29144da1a2ac858e5e"
 dependencies = [
  "memchr",
+ "serde",
 ]
 
 [[package]]

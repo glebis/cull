@@ -84,8 +84,8 @@ describe('Preview Display UI contract', () => {
 
         expect(component).toContain('isPreviewDisplayPresetCycleShortcut');
         expect(component).toContain('nextPreviewDisplayPresetMode');
-        expect(component).toContain('updatePreviewState');
-        expect(component).toContain('setAppSetting');
+        expect(component).toContain('preview-display:preset');
+        expect(component).not.toContain('setAppSetting');
         expect(component).toContain('<svelte:window onkeydown={handlePreviewKeydown} />');
         expect(component).toContain('event.preventDefault()');
     });
@@ -100,18 +100,15 @@ describe('Preview Display UI contract', () => {
         expect(component).toContain('onwheel={handlePreviewWheel}');
         expect(component).toContain('onpointerdown={handlePreviewPointerDown}');
         expect(component).toContain('resetPreviewZoomToFit');
+        expect(component).toContain('grid-template: minmax(0, 1fr) / minmax(0, 1fr)');
         expect(component).toContain('max-width: 100%');
         expect(component).toContain('max-height: 100%');
         expect(component).toContain('transform-origin: center center');
     });
 
-    it('shows blanking text for only the first three seconds after blanking', () => {
+    it('blanks the entire presentation including transient status and header', () => {
         const component = source('src/lib/components/PreviewDisplay.svelte');
-
-        expect(component).toContain('showBlankMessageTemporarily');
-        expect(component).toContain('blankMessageVisible = true');
-        expect(component).toContain('}, 3000)');
-        expect(component).toContain('Preview is Blanked');
-        expect(component).not.toContain('Preview blanked</div>');
+        expect(component).toContain('[data-state="blanked"] > * { visibility: hidden; }');
+        expect(component).not.toContain('Preview is Blanked');
     });
 });

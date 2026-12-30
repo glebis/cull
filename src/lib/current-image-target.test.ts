@@ -31,3 +31,25 @@ describe('currentImageIndex', () => {
         expect(currentImageIndex()).toBe(2);
     });
 });
+
+describe('Compare commands follow the displayed pair', () => {
+    beforeEach(() => {
+        images.set([image('a'), image('b'), image('c')]);
+        focusedIndex.set(0);
+        selectedIds.set(new Set(['c', 'b']));
+        viewMode.set('compare');
+        compareActiveSide.set(1);
+    });
+
+    it('keeps selected IDs in panel order after a library reorder', () => {
+        images.set([image('b'), image('c'), image('a')]);
+        expect(currentImageIndex(0)).toBe(1);
+        expect(currentImageIndex()).toBe(0);
+    });
+
+    it('falls back to the visible pair when only one selected ID survives filtering', () => {
+        images.set([image('a'), image('c')]);
+        expect(currentImageIndex(0)).toBe(0);
+        expect(currentImageIndex(1)).toBe(1);
+    });
+});

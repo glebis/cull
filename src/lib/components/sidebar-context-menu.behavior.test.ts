@@ -73,7 +73,7 @@ import {
     listSmartCollections,
     updateSmartCollectionApi,
 } from '$lib/api';
-import { activeCanvas, activeCollection, activeDetectedClass, activeFolder, activeSession, activeSmartCollection, sessionCanvases, toasts } from '$lib/stores';
+import { activeCanvas, activeCollection, activeDetectedClass, activeFolder, activeSession, activeSmartCollection, sessionCanvases, sidebarFilter, toasts } from '$lib/stores';
 
 afterEach(() => cleanup());
 beforeEach(() => {
@@ -85,17 +85,41 @@ beforeEach(() => {
     activeSession.set(null);
     activeSmartCollection.set(null);
     sessionCanvases.set([]);
+    sidebarFilter.set('');
     toasts.set([]);
     requestMocks.requestTextInput.mockReset();
     requestMocks.requestConfirm.mockReset();
 });
 
+async function openLibraryFolderTree() {
+    const toggle = await screen.findByRole('button', { name: /Folders/, expanded: false });
+    await userEvent.setup().click(toggle);
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    return screen.findByRole('treeitem', { name: /library, 2 images/i });
+}
+
 describe('Sidebar context menu behavior', () => {
+    it('exposes matching folders while filtering and restores the collapsed tree on Escape', async () => {
+        const user = userEvent.setup();
+        render(Sidebar);
+        const toggle = await screen.findByRole('button', { name: /Folders/, expanded: false });
+        await user.click(screen.getByText('Filter scopes'));
+        const filter = screen.getByRole('searchbox', { name: /Filter sidebar scopes/ });
+        await user.type(filter, 'library');
+        expect(toggle).toHaveAttribute('aria-expanded', 'true');
+        expect(screen.getByRole('treeitem', { name: /library, 2 images/i })).toBeVisible();
+
+        await user.keyboard('{Escape}');
+        expect(filter).toHaveValue('');
+        expect(toggle).toHaveAttribute('aria-expanded', 'false');
+        expect(screen.queryByRole('treeitem')).not.toBeInTheDocument();
+    });
+
     it('opens the folder action menu from right-click and runs a targeted rescan', async () => {
         const user = userEvent.setup();
         render(Sidebar);
 
-        const folder = await screen.findByRole('treeitem', { name: /library, 2 images/i });
+        const folder = await openLibraryFolderTree();
         await fireEvent.contextMenu(folder, { clientX: 40, clientY: 60 });
 
         const menu = await screen.findByRole('menu', { name: 'library actions' });
@@ -114,7 +138,7 @@ describe('Sidebar context menu behavior', () => {
         requestMocks.requestTextInput.mockResolvedValue('Folder Picks');
         render(Sidebar);
 
-        const folder = await screen.findByRole('treeitem', { name: /library, 2 images/i });
+        const folder = await openLibraryFolderTree();
         await fireEvent.contextMenu(folder, { clientX: 40, clientY: 60 });
         await user.click(await screen.findByRole('menuitem', { name: 'Add Contents to Collection' }));
         await user.click(await screen.findByRole('menuitem', { name: 'New Collection…' }));
@@ -188,7 +212,7 @@ describe('Sidebar context menu behavior', () => {
     it('anchors a keyboard-opened folder menu to the focused tree item', async () => {
         render(Sidebar);
 
-        const folder = await screen.findByRole('treeitem', { name: /library, 2 images/i });
+        const folder = await openLibraryFolderTree();
         vi.spyOn(folder, 'getBoundingClientRect').mockReturnValue({
             x: 280, y: 360, left: 280, top: 360, right: 440, bottom: 392,
             width: 160, height: 32, toJSON: () => ({}),

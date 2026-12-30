@@ -704,13 +704,47 @@ pub async fn regenerate_single_thumbnail(
         .and_then(|e| e.to_str())
         .unwrap_or("");
     let thumb_path = if crate::extensions::is_raw_extension(ext) {
-        let preview = crate::raw::decode_raw_preview(source_path)
-            .map_err(|e| format!("RAW decode failed: {}", e))?;
-        crate::db_core::thumbnails::generate_thumbnail_from_image(
-            &preview.image,
-            app_data_dir,
-            &image_id,
-        )?
+        let source = source_path.to_owned();
+        let data = app_data_dir.to_owned();
+        return tauri::async_runtime::spawn_blocking(move || {
+            // Repair only visible, uncached local RAW tiles. Never invoke a sensor render.
+            static SLOT: std::sync::Mutex<()> = std::sync::Mutex::new(());
+            let _slot = SLOT.lock().map_err(|_| "Preview busy")?;
+            let meta = std::fs::symlink_metadata(&source).map_err(|e| e.to_string())?;
+            if !meta.is_file()
+                || super::today::thumbnail_is_offline(&meta)
+                || meta.len() > 256 * 1024 * 1024
+            {
+                return Err("No local preview".to_string());
+            }
+            use crate::raw::RawDecoder;
+            let embedded = if source
+                .extension()
+                .is_some_and(|x| x.eq_ignore_ascii_case("raf"))
+            {
+                crate::raw::fuji::camera_jpeg(&source)
+                    .and_then(|bytes| {
+                        image::load_from_memory_with_format(&bytes, image::ImageFormat::Jpeg)
+                            .map_err(|e| e.to_string())
+                    })
+                    .ok()
+            } else {
+                None
+            };
+            let img = match embedded {
+                Some(image) => image,
+                None => {
+                    crate::raw::libraw::LibRawDecoder
+                        .extract_preview(&source)?
+                        .image
+                }
+            };
+            let path =
+                crate::db_core::thumbnails::generate_thumbnail_from_image(&img, &data, &image_id)?;
+            Ok(path.to_string_lossy().into_owned())
+        })
+        .await
+        .map_err(|e| e.to_string())?;
     } else if crate::extensions::is_document_extension(ext) {
         crate::db_core::thumbnails::generate_document_thumbnail(
             source_path,
@@ -1225,12 +1259,22 @@ mod tests {
     fn tauri_import_commands_dispatch_blocking_work_to_the_blocking_pool() {
         let source = include_str!("import.rs");
         let production = source.split("#[cfg(test)]").next().unwrap();
-        assert_eq!(
-            production
-                .matches("tauri::async_runtime::spawn_blocking")
-                .count(),
-            5
-        );
+        for name in [
+            "persist_import_job",
+            "import_folder",
+            "import_files",
+            "regenerate_single_thumbnail",
+            "run_post_import_quality_analysis",
+            "run_post_import_detection",
+        ] {
+            let signature = format!("fn {name}(");
+            let (_, rest) = production.split_once(&signature).expect("missing worker");
+            let body = rest.split_once("\n}").unwrap().0;
+            assert!(
+                body.contains("tauri::async_runtime::spawn_blocking"),
+                "{name} must dispatch blocking work"
+            );
+        }
         assert!(production.contains("process_import_entries("));
         assert!(production.contains("cancel.is_cancelled()"));
     }

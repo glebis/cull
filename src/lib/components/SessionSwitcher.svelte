@@ -201,7 +201,7 @@
         aria-haspopup="listbox"
     >
         <span class="session-label">
-            {$activeSession?.name ?? 'All Images'}
+            {$activeSession?.name ?? 'Sessions'}
         </span>
         <span class="chevron" class:open>&#x25BE;</span>
     </button>

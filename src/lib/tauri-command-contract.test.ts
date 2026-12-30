@@ -57,6 +57,10 @@ const REGISTERED_COMMANDS_WITHOUT_API_WRAPPER = [
     'create_catalog_work',
     'create_export_manifest',
     'deprecate_catalog_field_def',
+    'develop_export',
+    'develop_master',
+    'develop_source',
+    'finish_picks_quit',
     'get_catalog_preset',
     'get_catalog_record',
     'get_catalog_suggestion_job',
@@ -73,6 +77,7 @@ const REGISTERED_COMMANDS_WITHOUT_API_WRAPPER = [
     'save_export_image',
     'set_catalog_draft_value',
     'set_catalog_draft_values',
+    'set_picks_unsaved',
     'suggest_catalog_values',
     'update_catalog_preset',
     'validate_export_manifest',
@@ -85,15 +90,17 @@ function invokeHandlerSource(): string {
     if (start === -1) throw new Error('Could not find Tauri invoke handler');
     const end = source.indexOf('])', start);
     if (end === -1) throw new Error('Could not find Tauri invoke handler end');
-    return source.slice(start, end);
+    return source.slice(start + startToken.length, end);
 }
 
 function registeredCommandNames(): string[] {
-    const source = invokeHandlerSource();
+    // Commands live in several Rust modules. Check every entry so a new
+    // module or an unfamiliar registration cannot silently bypass the audit.
     const names = new Set<string>();
-    const commandRe = /(?:commands::[a-zA-Z0-9_]+|menu)::([a-zA-Z0-9_]+)/g;
-
-    for (const match of source.matchAll(commandRe)) {
+    const source = invokeHandlerSource().replace(/\/\/.*$/gm, '');
+    for (const entry of source.split(',').map(path => path.trim()).filter(Boolean)) {
+        const match = /^(?:\w+::)*(\w+)$/.exec(entry);
+        if (!match) throw new Error(`Unrecognized Tauri command registration: ${entry}`);
         names.add(match[1]);
     }
 
@@ -204,6 +211,8 @@ describe('Tauri command contract', () => {
     it('splits high-risk commands into dedicated app capability groups', () => {
         const commandPermissions = activeAppCommandPermissions();
 
+        expect(commandPermissions.get('finish_picks_quit')).toEqual(['app-ui']);
+        expect(commandPermissions.get('set_picks_unsaved')).toEqual(['app-ui']);
         expect(commandPermissions.get('delete_images_permanently')).toEqual(['app-file-access']);
         expect(commandPermissions.get('set_api_key')).toEqual(['app-ai-processing']);
         expect(commandPermissions.get('assemble_export_pdf')).toEqual(['app-export-publishing']);

@@ -282,7 +282,7 @@ fn migrate_folder_paths_in_transaction(
 /// the row is new, its mirrored `media_assets` row. Returns whether the image
 /// row was actually inserted; a `false` result means an image with the same
 /// hash already exists and is canonical.
-fn insert_image_and_media_asset_tx(tx: &Transaction<'_>, image: &Image) -> Result<bool> {
+pub(crate) fn insert_image_and_media_asset_tx(tx: &Transaction<'_>, image: &Image) -> Result<bool> {
     let inserted = tx.execute(
         "INSERT OR IGNORE INTO images (id, sha256_hash, width, height, format, file_size, created_at, imported_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
@@ -333,7 +333,7 @@ fn insert_image_and_media_asset_tx(tx: &Transaction<'_>, image: &Image) -> Resul
 
 /// Insert one `image_files` row plus, when a media asset exists for the image,
 /// its mirrored `media_files` row.
-fn insert_image_file_tx(
+pub(crate) fn insert_image_file_tx(
     tx: &Transaction<'_>,
     file: &ImageFile,
     library_member: bool,

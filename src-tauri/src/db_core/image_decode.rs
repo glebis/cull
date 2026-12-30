@@ -1,7 +1,7 @@
 use std::path::Path;
 
 #[cfg(target_os = "macos")]
-const PLATFORM_DECODE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+pub(super) const PLATFORM_DECODE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 #[derive(Debug)]
 pub struct DecodedImage {
@@ -65,7 +65,10 @@ pub(crate) fn decode_pdf_preview_with_platform(
     path: &Path,
     max_dimension: u32,
 ) -> Result<image::DynamicImage, String> {
-    decode_with_sips(path, Some(max_dimension)).map(flatten_transparency_onto_white)
+    super::pdf::render(path, 0, max_dimension)
+        .and_then(|bytes| image::load_from_memory(&bytes).map_err(|e| e.to_string()))
+        .or_else(|_| decode_with_sips(path, Some(max_dimension)))
+        .map(flatten_transparency_onto_white)
 }
 
 #[cfg(target_os = "macos")]
@@ -122,7 +125,7 @@ fn decode_with_sips(
 }
 
 #[cfg(target_os = "macos")]
-fn wait_for_child_with_timeout(
+pub(super) fn wait_for_child_with_timeout(
     child: &mut std::process::Child,
     timeout: std::time::Duration,
 ) -> Result<std::process::ExitStatus, String> {

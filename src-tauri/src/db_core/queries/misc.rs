@@ -980,12 +980,20 @@ impl Database {
     }
 
     pub fn list_undo_records(&self, limit: u32) -> Result<Vec<UndoRecord>> {
+        self.undo_records_before(limit, None)
+    }
+
+    pub(crate) fn undo_records_before(
+        &self,
+        limit: u32,
+        cursor: Option<i64>,
+    ) -> Result<Vec<UndoRecord>> {
         let conn = self.conn.lock();
         let mut stmt = conn.prepare(
             "SELECT seq, id, action_type, label, before_json, after_json, affected_image_ids, group_id, has_file_backup, created_at
-             FROM undo_records ORDER BY seq DESC LIMIT ?1"
+             FROM undo_records WHERE ?2 IS NULL OR seq < ?2 ORDER BY seq DESC LIMIT ?1"
         )?;
-        let rows = stmt.query_map(params![limit], |row| {
+        let rows = stmt.query_map(params![limit, cursor], |row| {
             Ok(UndoRecord {
                 seq: row.get(0)?,
                 id: row.get(1)?,
