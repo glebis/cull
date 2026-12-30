@@ -1212,7 +1212,13 @@ impl ServerHandler for CullMcp {
                         "apply_folder_recovery" | "undo_folder_recovery"
                     )
                 {
-                    let _ = self.app_handle.emit_to("main", "images:changed", ());
+                    if self
+                        .app_handle
+                        .emit_to("main", "recovery:committed", ())
+                        .is_err()
+                    {
+                        crate::safe_eprintln!("Recovery committed but the desktop refresh event could not be delivered");
+                    }
                 }
                 self.log_tool_call(
                     &tool_name,
