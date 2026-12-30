@@ -2,7 +2,7 @@
 // Preview and native export use the same float transfer tables.
 export const span=4080, stride=span+1;
 export const fields=[
- ['Kelvin',2000,12000,10,5500],['Tint',-100,100,.1,0],
+ ['Kelvin',2000,12000,1,5500],['Tint',-100,100,.1,0],
  ['Exposure',-4,4,.01,0],['Contrast',-100,100,1,0],['Brightness',-100,100,1,0],['Saturation',-100,100,1,0],
  ['Highlights',-100,100,1,0],['Shadows',-100,100,1,0],['Whites',-100,100,1,0],['Blacks',-100,100,1,0]
 ] as const;

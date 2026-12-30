@@ -121,7 +121,8 @@
   {#each fields.slice(lo,hi) as [title,min,max,step,initial],j}
    {@const i=j+lo}
    <label class="slider"><span>{title}</span>
-    <input class="develop-range" type="range" aria-label={title} class:temp={i===0} class:tint={i===1} {min} {max} {step} value={a.basic[i]}
+    <input class="develop-range" type="range" aria-label={title} class:temp={i===0} class:tint={i===1}
+     aria-valuetext={i===0?a.basic[i]+' K':i===2?a.basic[i]+' EV':undefined} {min} {max} {step} value={a.basic[i]}
      ondblclick={()=>{a.basic[i]=initial;commit()}} oninput={e=>{a.basic[i]=e.currentTarget.valueAsNumber;commit()}}/>
     <input type="number" aria-label={title+' value'} {min} {max} {step} value={a.basic[i]} onchange={e=>{a.basic[i]=number(e.currentTarget,a.basic[i]);commit()}}/>
    </label>
@@ -173,7 +174,7 @@
  {:else if name==='Vignetting'}
  <EditBlock {name} {move} changed={!!a.vignette||!!a.circular} reset={()=>{a.vignette=0;a.circular=false;commit()}}>
  <label class="slider"><span>Amount</span>
-  <input class="develop-range" type="range" min="-4" max="4" step=".01" aria-label="Vignette amount" value={a.vignette??0}
+  <input class="develop-range" type="range" min="-4" max="4" step=".01" aria-label="Vignette amount" aria-valuetext={(a.vignette??0)+' EV'} value={a.vignette??0}
    oninput={e=>{a.vignette=e.currentTarget.valueAsNumber;commit()}} ondblclick={()=>{a.vignette=0;commit()}}/>
   <input type="number" min="-4" max="4" step=".01" aria-label="Vignette stops" value={a.vignette??0}
    onchange={e=>{a.vignette=number(e.currentTarget,a.vignette??0);commit()}}/>
@@ -200,9 +201,10 @@
  button,select,input{font:inherit;color:inherit;min-width:0;box-sizing:border-box;font-variant-numeric:tabular-nums}
  button,select,input[type=number]{background:#292d30;border:1px solid #45494c;border-radius:5px;padding:4px 6px;font-size:12px}
  select{width:100%}button{cursor:pointer;white-space:nowrap}button:hover{background:#374144}button:disabled{opacity:.5}
+ .row button{flex:none}
  .tabs{gap:0} .tabs button{flex:1;background:transparent;border:0;border-bottom:2px solid transparent;border-radius:0;padding:6px 0}
  button[aria-pressed=true]{color:#ceece6;border-color:#badad6;font-weight:650}
- .slider{display:grid;grid-template-columns:74px minmax(0,1fr) 58px;align-items:center;gap:6px;margin:5px 0}
+ .slider{display:grid;grid-template-columns:74px minmax(0,1fr) 64px;align-items:center;gap:6px;margin:5px 0}
  input.temp{--develop-track:linear-gradient(90deg,#6b91ed,#ebcd73)}input.tint{--develop-track:linear-gradient(90deg,#83c894,#e582bf)}
  input[type=number]{width:100%;text-align:right;padding:4px}
  .ends label{max-width:76px;display:grid;gap:4px}

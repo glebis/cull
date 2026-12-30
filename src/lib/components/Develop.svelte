@@ -817,7 +817,7 @@
                         {#if recipe.lut}<p>Remove the custom LUT to unlock all looks</p>{/if}
                     {/key}
                     {#if recipe.fujiLut}
-                        <label>Mix<input aria-label="Fuji LUT mix" class="develop-range" type="range" min="0" max="100" value={recipe.amount} oninput={e=>mixLut(e.currentTarget.valueAsNumber)}/>{recipe.amount}</label>
+                        <label>Mix<input aria-label="Fuji LUT mix" class="develop-range" type="range" min="0" max="100" aria-valuetext={recipe.amount+'%'} value={recipe.amount} oninput={e=>mixLut(e.currentTarget.valueAsNumber)}/>{recipe.amount}</label>
                     {/if}
                 {/snippet}
                 {#snippet rawPanel()}
@@ -852,7 +852,7 @@
             <div class="lut-tools">
                 {#if recipe.lut}
                     <h3><span>{recipe.label}</span></h3>
-                    <label>Mix<input aria-label="Mix" class="develop-range" type="range" value={recipe.amount} oninput={e=>mixLut(e.currentTarget.valueAsNumber)}/>{recipe.amount}</label>
+                    <label>Mix<input aria-label="Mix" class="develop-range" type="range" aria-valuetext={recipe.amount+'%'} value={recipe.amount} oninput={e=>mixLut(e.currentTarget.valueAsNumber)}/>{recipe.amount}</label>
                 {/if}
                 <button class="link" aria-expanded={importing} onclick={()=>showPicker(!importing)}>
                     {importing?'Cancel':recipe.fujiLut?'Replace Fuji look with LUT…':recipe.lut?'Replace LUT…':'Import LUT…'}
@@ -913,9 +913,9 @@
                                 <button aria-pressed={fill} class:active={fill} onclick={()=>{fill=true;outputEdit()}}>Fill · crop</button>
                             </div>
                             {#if placement==='horizontal'}
-                                <label class="slider">Left ↔<input class="develop-range" type="range" aria-label="Horizontal placement" value={posX} oninput={e=>{posX=+e.currentTarget.value;outputEdit()}}/>{posX}</label>
+                                <label class="slider">Left ↔<input class="develop-range" type="range" aria-label="Horizontal placement" aria-valuetext={posX+'%'} value={posX} oninput={e=>{posX=+e.currentTarget.value;outputEdit()}}/>{posX}</label>
                             {:else if placement==='vertical'}
-                                <label class="slider">Top ↕<input class="develop-range" type="range" aria-label="Vertical placement" value={posY} oninput={e=>{posY=+e.currentTarget.value;outputEdit()}}/>{posY}</label>
+                                <label class="slider">Top ↕<input class="develop-range" type="range" aria-label="Vertical placement" aria-valuetext={posY+'%'} value={posY} oninput={e=>{posY=+e.currentTarget.value;outputEdit()}}/>{posY}</label>
                             {/if}
                             <label class="lens"><input type="checkbox" checked={upscale} onchange={e=>{upscale=e.currentTarget.checked;outputEdit()}}/> Allow enlargement</label>
                         {/if}

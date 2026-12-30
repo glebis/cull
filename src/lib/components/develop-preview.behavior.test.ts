@@ -179,6 +179,27 @@ const press = (name:string) => fireEvent.click(screen.getByRole('button',{name})
 const supply = (name:string, getText:()=>Promise<string>) =>
     fireEvent.change(screen.getByLabelText('Load LUT'),{target:{files:[{name,size:140,text:getText}]}});
 
+it('keeps typed white balance in single kelvins, aligned with the keyboard slider and saved recipe', async()=>{
+    await readyDevelop();
+    const kelvin=screen.getByLabelText('Kelvin value') as HTMLInputElement;
+    const slider=screen.getByLabelText('Kelvin') as HTMLInputElement;
+    await fireEvent.change(kelvin,{target:{value:'5364'}});
+    expect(grade().adjust.basic[0]).toBe(5364);
+    expect(kelvin.value).toBe('5364');
+    expect(slider.value).toBe('5364');
+    expect(slider.getAttribute('aria-valuetext')).toBe('5364 K');
+    await fireEvent.input(slider,{target:{value:'5365'}});
+    expect(grade().adjust.basic[0]).toBe(5365);
+    expect(kelvin.value).toBe('5365');
+    await fireEvent.change(kelvin,{target:{value:'15000'}});
+    expect(kelvin.value).toBe('12000');
+    expect(slider.value).toBe('12000');
+    expect(grade().adjust.basic[0]).toBe(12000);
+    await fireEvent.dblClick(slider);
+    expect(kelvin.value).toBe('5500');
+    expect(slider.getAttribute('aria-valuetext')).toBe('5500 K');
+});
+
 it('resets Fuji intensity and starts a new custom LUT at full strength',async()=>{
     await readyDevelop();
     await fireEvent.change(screen.getByLabelText('Fuji look'),{target:{value:'slide-v1'}});
