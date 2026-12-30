@@ -1212,7 +1212,11 @@ impl ServerHandler for CullMcp {
                         "apply_folder_recovery" | "undo_folder_recovery"
                     )
                 {
-                    if self.app_handle.emit_to("main", "recovery:committed", ()).is_err() {
+                    if self
+                        .app_handle
+                        .emit_to("main", "recovery:committed", ())
+                        .is_err()
+                    {
                         crate::safe_eprintln!("Recovery committed but the desktop refresh event could not be delivered");
                     }
                 }
