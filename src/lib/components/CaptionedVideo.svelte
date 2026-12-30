@@ -40,6 +40,12 @@
         file = next;
     }
 
+    // A prior Off choice in WebKit can leave the track disabled, so its
+    // load event never fires. Selecting a file explicitly opts this track in.
+    function enableLocalCaptions(element: HTMLTrackElement) {
+        if (element.track) element.track.mode = 'showing';
+    }
+
     function failed(track: HTMLTrackElement) {
         if (track.src !== trackUrl) return;
         file = undefined;
@@ -54,11 +60,10 @@
     src={src || undefined} hidden={!src} {onended} aria-label={label}>
     {#if trackUrl}
         {#key trackUrl}
-            <track kind="captions" label="Local captions" src={trackUrl} default
+            <track kind="captions" label="Local captions" src={trackUrl} use:enableLocalCaptions
                 onload={(e) => {
                     const track = e.currentTarget as HTMLTrackElement;
                     if (!track.track.cues?.length) failed(track);
-                    else track.track.mode = 'showing';
                 }}
                 onerror={(e) => failed(e.currentTarget as HTMLTrackElement)} />
         {/key}

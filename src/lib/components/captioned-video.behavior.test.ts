@@ -42,3 +42,41 @@ describe('Today preview captions', () => {
         expect(container.querySelector('track')).toBeNull();
     });
 });
+
+it('starts each selected track even when WebKit disables captions before loading', async () => {
+    let count = 0;
+    vi.stubGlobal('URL', class extends URL {
+        static createObjectURL = () => 'blob:captions-' + ++count;
+        static revokeObjectURL = vi.fn();
+    });
+    const tracks = new WeakMap<HTMLTrackElement, { mode: TextTrackMode; cues: unknown[] }>();
+    const prototype = HTMLTrackElement.prototype;
+    const original = Object.getOwnPropertyDescriptor(prototype, 'track');
+    Object.defineProperty(prototype, 'track', {
+        configurable: true,
+        get(this: HTMLTrackElement) {
+            if (!tracks.has(this)) tracks.set(this, {mode: 'disabled', cues: [{}]});
+            return tracks.get(this);
+        },
+    });
+    try {
+        const { container } = render(CaptionedVideo, { props: { label: 'Preview', src: 'clip.mp4' } });
+        for (const name of ['one.vtt', 'two.vtt']) {
+            await fireEvent.change(container.querySelector('input')!, {
+                target: { files: [new File(['WEBVTT'], name)] },
+            });
+            const element = container.querySelector('track')!;
+            // A disabled track can wait forever for a load event.
+            expect(element.track.mode).toBe('showing');
+            await fireEvent.load(element);
+            element.track.mode = 'disabled';
+            await fireEvent.play(container.querySelector('video')!);
+            expect(element.track.mode).toBe('disabled');
+        }
+        await fireEvent.click(screen.getByText('Remove captions'));
+        expect(container.querySelector('track')).toBeNull();
+    } finally {
+        if (original) Object.defineProperty(prototype, 'track', original);
+        else Reflect.deleteProperty(prototype, 'track');
+    }
+});
