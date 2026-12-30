@@ -31,6 +31,49 @@ impl Frame {
             height,
         }
     }
+    fn detail_area(self, area: [u32; 4]) -> Result<Self> {
+        let [x, y, w, h] = area.map(|v| v as usize);
+        ensure!(
+            w > 0
+                && h > 0
+                && w <= 2048
+                && h <= 2048
+                && w * h <= 1_600_000
+                && x <= self.width.saturating_sub(w)
+                && y <= self.height.saturating_sub(h)
+                && w <= self.width
+                && h <= self.height,
+            "Invalid detail window"
+        );
+        Ok(Frame {
+            left: self.left + x,
+            top: self.top + y,
+            width: w,
+            height: h,
+        })
+    }
+    fn with_context(self, roi: Frame, full: bool) -> Result<Self> {
+        ensure!(
+            roi.left >= self.left
+                && roi.top >= self.top
+                && roi.left + roi.width <= self.left + self.width
+                && roi.top + roi.height <= self.top + self.height,
+            "Detail falls outside the current crop"
+        );
+        // Skin estimates illumination across the entire edited frame.
+        // Teeth only consult unpainted neighbors within three pixels.
+        if full {
+            return Ok(self);
+        }
+        let left = roi.left.saturating_sub(3).max(self.left);
+        let top = roi.top.saturating_sub(3).max(self.top);
+        Ok(Frame {
+            left,
+            top,
+            width: (roi.left + roi.width + 3).min(self.left + self.width) - left,
+            height: (roi.top + roi.height + 3).min(self.top + self.height) - top,
+        })
+    }
     pub fn crop(self, trim: [f64; 4]) -> Result<Self> {
         let [l, t, r, b] = trim;
         ensure!(
@@ -237,6 +280,57 @@ impl Sensor {
             *p = lut[*p as usize];
         }
         Ok((pixels, f.width as u32, f.height as u32))
+    }
+    // The box is in integer active-area coordinates. Keep it entirely in
+    // both the RAF and the edited crop, and cap the response at 10 MiB.
+    pub(super) fn detail(
+        &self,
+        recipe: &Recipe,
+        local: Option<&LocalLayer>,
+        area: [u32; 4],
+    ) -> Result<Vec<u8>> {
+        ensure!(
+            recipe.protected() == self.protected,
+            "Changed RAW rendering"
+        );
+        let active = self.frame;
+        let roi = active.detail_area(area)?;
+        let stride = self.data.width() as usize;
+        let rendered = render_window(&self.data, stride, active, recipe, local, Some(roi))?;
+        let pair = rendered
+            .as_rgb16()
+            .context("Expected RGB16 master detail")?;
+        let gain = self
+            .protected
+            .then(|| reference_gain(&self.data, stride, active));
+        let base: Vec<u8> = (0..=65535)
+            .map(|p| {
+                let v = p as f64 / 65535.;
+                let s = gain.map(|g| shoulder(srgb(linear(v) * g))).unwrap_or(v);
+                (s * 255.).round().clamp(0., 255.) as u8
+            })
+            .collect();
+        let size = roi.width * roi.height * 3;
+        let mut bytes = Vec::with_capacity(20 + size * 2);
+        bytes.extend_from_slice(b"CDT1");
+        for n in area {
+            bytes.extend_from_slice(&n.to_le_bytes());
+        }
+        for y in roi.top..roi.top + roi.height {
+            let at = (y * stride + roi.left) * 3;
+            bytes.extend(
+                self.data[at..at + roi.width * 3]
+                    .iter()
+                    .map(|&v| base[v as usize]),
+            );
+        }
+        // Only quantize the sRGB view after the full 16-bit render.
+        bytes.extend(
+            pair.as_raw()
+                .iter()
+                .map(|&v| ((v as u32 + 128) / 257) as u8),
+        );
+        Ok(bytes)
     }
     pub fn finish(&self, recipe: &Recipe, local: Option<&LocalLayer>) -> Result<DynamicImage> {
         ensure!(
@@ -554,7 +648,29 @@ fn render(
     r: &Recipe,
     local: Option<&LocalLayer>,
 ) -> Result<DynamicImage> {
-    let f = active.crop(r.crop)?;
+    render_window(src, stride, active, r, local, None)
+}
+
+fn render_window(
+    src: &[u16],
+    stride: usize,
+    active: Frame,
+    r: &Recipe,
+    local: Option<&LocalLayer>,
+    detail: Option<Frame>,
+) -> Result<DynamicImage> {
+    let full = active.crop(r.crop)?;
+    let skin = r
+        .capture_retouch
+        .as_ref()
+        .is_some_and(|e| !e.disabled && e.amounts[2] > 0. && e.amounts[3] > 0.);
+    let f = match detail {
+        Some(rect) => full.with_context(rect, skin)?,
+        None => full,
+    };
+    // Vignette and the illumination field belong to the full crop.
+    let x0 = f.left - full.left;
+    let y0 = f.top - full.top;
     ensure!(
         stride >= active.left + active.width
             && src.len() >= 3 * stride * (active.top + active.height)
@@ -602,8 +718,8 @@ fn render(
         dst.resize(f.width * f.height * 3, 0);
     }
     let from_source = r.retouch.is_none();
-    let dx = (f.width - 1).max(1) as f32;
-    let dy = (f.height - 1).max(1) as f32;
+    let dx = (full.width - 1).max(1) as f32;
+    let dy = (full.height - 1).max(1) as f32;
     let vignette = r.adjust.vignette;
     let gains: Vec<_> = (0..=8192)
         .map(|i| {
@@ -612,7 +728,7 @@ fn render(
         })
         .collect();
     let xs: Vec<_> = (0..f.width)
-        .map(|x| 4096. * (2. * x as f32 / dx - 1.).powi(2))
+        .map(|x| 4096. * (2. * (x + x0) as f32 / dx - 1.).powi(2))
         .collect();
     let grade = |p: &[u16], x: usize, yy: f32| -> [u16; 3] {
         let mut rgb = [t[p[0] as usize], t[p[1] as usize], t[p[2] as usize]];
@@ -641,10 +757,7 @@ fn render(
         }
         rgb.map(|v| (v.clamp(0., 1.) * 65535. + 0.5) as u16)
     };
-    let freeze_skin = !from_source
-        && r.capture_retouch
-            .as_ref()
-            .is_some_and(|e| !e.disabled && e.amounts[2] > 0. && e.amounts[3] > 0.);
+    let freeze_skin = !from_source && skin;
     let job = |start: usize, part: &mut [u16]| {
         let mut bias = freeze_skin.then(|| FieldBias::new(f.width, f.height));
         for (row, line) in part.chunks_exact_mut(f.width * 3).enumerate() {
@@ -654,7 +767,7 @@ fn render(
             if from_source {
                 line.copy_from_slice(unpainted);
             }
-            let yy = 4096. * (2. * y as f32 / dy - 1.).powi(2);
+            let yy = 4096. * (2. * (y + y0) as f32 / dy - 1.).powi(2);
             for (x, p) in line.chunks_exact_mut(3).enumerate() {
                 let mut rgb = grade(p, x, yy);
                 let mut lit = false;
@@ -697,7 +810,7 @@ fn render(
         // graded source. Avoid keeping a second 102 MP raster in memory.
         let light = |x: usize, y: usize| {
             let at = ((f.top + y) * stride + f.left + x) * 3;
-            let yy = 4096. * (2. * y as f32 / dy - 1.).powi(2);
+            let yy = 4096. * (2. * (y + y0) as f32 / dy - 1.).powi(2);
             let [r, g, b] = grade(&src[at..at + 3], x, yy);
             (0.2126 * r as f32 + 0.7152 * g as f32 + 0.0722 * b as f32) / 65535.
         };
@@ -714,6 +827,17 @@ fn render(
     }
     let image = ImageBuffer::from_raw(f.width as u32, f.height as u32, dst)
         .context("Invalid master size")?;
+    if let Some(rect) = detail {
+        let part = image::imageops::crop_imm(
+            &image,
+            (rect.left - f.left) as u32,
+            (rect.top - f.top) as u32,
+            rect.width as u32,
+            rect.height as u32,
+        )
+        .to_image();
+        return Ok(DynamicImage::ImageRgb16(part));
+    }
     Ok(DynamicImage::ImageRgb16(image))
 }
 
@@ -935,6 +1059,82 @@ mod tests {
         j["captureBrushGuard"] = json!("true");
         assert!(Recipe::read(&j.to_string()).is_err());
     }
+    #[test]
+    fn master_detail_matches_full_crop_near_edges_and_healed_brush() {
+        let f = Frame {
+            left: 7,
+            top: 8,
+            width: 256,
+            height: 256,
+        };
+        let stride = 273;
+        let src: Vec<_> = (0..stride * 272)
+            .flat_map(|i| {
+                [
+                    ((i * 997) % 65535) as u16,
+                    ((i * 179) % 65535) as u16,
+                    ((i * 17) % 65535) as u16,
+                ]
+            })
+            .collect();
+        let mut j = draft();
+        j["crop"] = json!([25, 25, 0, 0]);
+        j["adjust"]["vignette"] = json!(-1.5);
+        j["retouch"] = json!({"v":1,"ev":0.2,"strokes":[
+           {"add":true,"radius":720,"points":[[30500,33100],[49430,34425]]}],
+           "heals":[{"from":[11000,9500],"to":[40500,33600],"radius":408,"mix":100}]});
+        for base in ["srgb16-highlight-v2", "srgb16-v1"] {
+            j["captureBase"] = json!(base);
+            let r = Recipe::read(&j.to_string()).unwrap();
+            let full = render(&src, stride, f, &r, None).unwrap().into_rgb16();
+            let crop = f.crop(r.crop).unwrap();
+            for area in [
+                [64, 64, 10, 1],
+                [212, 100, 44, 55],
+                [120, 97, 96, 98],
+                [231, 210, 25, 46],
+            ] {
+                let roi = f.detail_area(area).unwrap();
+                let part = render_window(&src, stride, f, &r, None, Some(roi))
+                    .unwrap()
+                    .into_rgb16();
+                assert_eq!(
+                    part,
+                    image::imageops::crop_imm(
+                        &full,
+                        (roi.left - crop.left) as u32,
+                        (roi.top - crop.top) as u32,
+                        area[2],
+                        area[3]
+                    )
+                    .to_image()
+                );
+                assert_eq!(crop.with_context(roi, true).unwrap(), crop);
+            }
+            assert!(render_window(
+                &src,
+                stride,
+                f,
+                &r,
+                None,
+                Some(f.detail_area([63, 100, 44, 8]).unwrap())
+            )
+            .is_err());
+        }
+        let large = Frame::camera(11662, 8752, true);
+        for bad in [
+            [0, 0, 1, 0],
+            [0, 0, 0, 1],
+            [0, 0, 2048, 2048],
+            [0, 0, 2100, 1],
+            [11647, 0, 2, 1],
+            [0, 8735, 1, 2],
+            [u32::MAX, 0, 1, 1],
+        ] {
+            assert!(large.detail_area(bad).is_err());
+        }
+    }
+
     #[test]
     fn exact_ramp_and_crop() {
         let v = (0..=65535u16).flat_map(|x| [x, x, x]).collect::<Vec<_>>();

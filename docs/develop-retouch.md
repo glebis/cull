@@ -13,6 +13,10 @@ In **Compare versions**, enable **Teeth** on a supported Session layer. Use **In
 
 This adjustment uses the RAF, with no pixels copied from a reference. A fully clipped source cannot recover texture. On a washed-out legacy draft, try the protected RAW rendering first. Inspect the exported TIFF at 100% for fine detail. The preview uses a smaller image.
 
+## Check a master crop
+
+In **Compare versions**, choose **Inspect area** and turn off the mask overlay. **Actual pixels** requests the center of the imported area through the export renderer, one active-area pixel per display pixel. The center JPEG may have less resolution or different lens correction. Check the **Scaled JPEG** hint. The original and the Cull master share the same crop. This uses the file in place, writes no export and keeps the existing preview visible while rendering. Editing or resizing returns to the quick preview. **Cancel view** dismisses the request while an already-started decode may finish in the background.
+
 ## Paint or subtract
 
 Choose **Brush**. **Local exposure** gives you a new empty mask with a single exposure setting between −2 and +2 EV. Paint with **Add**. Use **Subtract** to erase part of the mask. Hold ⌥ to temporarily reverse the current action. Click once for a dab or drag for a continuous stroke. **Show mask** displays a red overlay. Turn it off to inspect the result. **Clear paint** clears this mask without removing repairs.
