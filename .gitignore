@@ -46,7 +46,7 @@ docs/internal/
 .superpowers/
 /.claude/
 /.vscode/
-.impeccable/live/sessions/
+/.impeccable/
 .worktrees/
 .tdd-state.json
 
