@@ -7,6 +7,9 @@
  let root:HTMLDivElement,handle:HTMLElement,pressed:number|null=null,start=0,delta=0;
  let dragging=$state(false),marker:HTMLElement|undefined,scroll:HTMLElement|null;
  let suppress=false;
+ // The user can fold a block independently of its default. Reapplying the
+ // default on hover/drag changes all hit targets under the pointer.
+ let expanded=$derived(initial);
  function clear(){
    marker?.removeAttribute('data-insert');marker=undefined;
    dragging=false;pressed=null;delta=0;
@@ -54,7 +57,7 @@
  }
 </script>
 <div bind:this={root} data-tool={name} class:dragging>
- <details open={initial}>
+ <details bind:open={expanded}>
   <summary bind:this={handle} title="Drag to reorder · ⌥↑ / ⌥↓" aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
    onpointerdown={down} onpointermove={track} onpointerup={finish}
    onpointercancel={clear} onlostpointercapture={clear} onkeydown={keyboard}
