@@ -30,6 +30,7 @@
     import LineageView from '$lib/components/LineageView.svelte';
     import Tinder from '$lib/components/Tinder.svelte';
     import McpSettings from '$lib/components/McpSettings.svelte';
+    import { listenForRecovery } from '$lib/recovery-events';
     import UndoHistoryPanel from '$lib/components/UndoHistoryPanel.svelte';
     import AboutDialog from '$lib/components/AboutDialog.svelte';
     import AgentSkillsDialog from '$lib/components/AgentSkillsDialog.svelte';
@@ -1086,6 +1087,7 @@
         window.addEventListener('capture-agent-view-snapshot', handleAgentSnapshotCommand);
 
         const collectionUnlisten = listen<void>("collections-changed", () => { void refreshCollectionCountsAfterRemoval("MCP collection update"); });
+        const stopRecovery = listenForRecovery();
         const watcherUnlisten = listen<void>('images:changed', () => {
             loadImages({ resetFocus: false, force: true, invalidateCache: true }).catch(e => console.error('Failed to reload after fs change:', e));
         });
@@ -1167,6 +1169,7 @@
             dragUnlisten.then(fn => fn());
             selectionEventsUnlisten.then(fn => fn());
             collectionUnlisten.then(fn => fn());
+            stopRecovery();
             watcherUnlisten.then(fn => fn());
             captureImportUnlisten.then(fn => fn());
             developUnlisten.then(fn => fn());
