@@ -817,7 +817,10 @@ mod tests {
         let grid = m.get("01234567-0123-4567-89ab-cdef12345678").unwrap();
         assert_eq!(&grid[..6], &[45, 88, 100, 128, 0, 0]);
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("frame.RAF.comask");
+        // macOS may alias the runner's temp root (/var or /tmp). Resolve
+        // only that parent so the reader still rejects a linked mask file.
+        let root = dir.path().canonicalize().unwrap();
+        let path = root.join("frame.RAF.comask");
         std::fs::write(&path, &data).unwrap();
         let keys = [
             Some((
@@ -826,6 +829,13 @@ mod tests {
             )),
             None,
         ];
+        #[cfg(unix)]
+        {
+            let alias = root.join("linked.RAF.comask");
+            std::os::unix::fs::symlink(&path, &alias).unwrap();
+            let error = read(&alias, b"cos-a", [45., 0., 0., 100.], keys.clone());
+            assert!(matches!(error, Err(e) if e.to_string().contains("Linked or oversized mask")));
+        }
         let first = read(&path, b"cos-a", [45., 0., 0., 100.], keys.clone()).unwrap();
         let second = read(&path, b"cos-b", [45., 0., 0., 100.], keys.clone()).unwrap();
         assert_ne!(first.source, second.source);
