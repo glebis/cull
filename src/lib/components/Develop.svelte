@@ -490,7 +490,7 @@
             return {c,label,control,high:undefined};
         }finally{URL.revokeObjectURL(url);}
     }
-    async function load(next:Route,remember=true){
+    async function load(next:Route,remember=true,prepared?:ArrayBuffer){
         const ticket=++token; tool=null;line=null;
         route=next;scan=null;highlights=undefined;guard='';ready=false;busy=true;base=null;actual='';warning='';message='';supported=false;
         if(remember&&raf&&next!=='camera'){
@@ -498,7 +498,7 @@
         }
         if(raf&&recipe.film!=='off'){
             try{
-                const packet=await invoke<ArrayBuffer>('develop_source',{imageId:id,route:'linear',lens});
+                const packet=prepared??await invoke<ArrayBuffer>('develop_source',{imageId:id,route:'linear',lens});
                 if(token!==ticket)return;
                 const flags=new Uint8Array(packet);supported=!!flags[0];
                 effective="apple";scan=linearPacket(packet);base=renderScan(scan);
@@ -597,13 +597,23 @@
             if(renderer==='camera')throw Error('Select a RAW renderer first');
             const reload=renderer!==route||next.film!==recipe.film||!same(next.mask,recipe.mask)
                 || (renderer==='compat' && !!next.libRawHighlights!==!!recipe.libRawHighlights);
+            // Never replace a usable edit with film the current Mac cannot decode.
+            let prepared:ArrayBuffer|undefined;
+            if(reload && next.film!=='off'){
+                const ticket=token;
+                prepared=await invoke<ArrayBuffer>('develop_source',{imageId:id,route:'linear',lens});
+                linearPacket(prepared);
+                const latest=inspectEdit();
+                if(ticket!==token||!modal?.open||!latest.ready||latest.revision!==current.revision||storageSnapshot()!==knownStorage)
+                    throw Error('Develop changed during RAW decoding. Read state again');
+            }
             // Store before publishing. Failed writes leave the active editor intact.
             const serialized=JSON.stringify(next);
             localStorage.setItem(key,serialized);
             knownStorage=serialized;
             recipe=next;sampling=false;message='';saved='Saved locally';
             edits.record($state.snapshot(recipe),undefined);updateButtons();
-            if(reload)await load(renderer,false);
+            if(reload)await load(renderer,false,prepared);
             await tick();
             return {...inspectEdit(),applied:true};
         }
