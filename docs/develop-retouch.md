@@ -7,6 +7,8 @@
 
 These recipes are independent. Keep the RAF, complete Session, and verified Capture One exports. The optional imported layer is an approximation described in [Capture One Session import](capture-one-import.md). Cull does not translate Capture One spot repairs. Heal uses a source you choose on the same photo.
 
+In **Compare versions**, the circular undo and redo buttons or ⌘Z and ⇧⌘Z step through up to 50 draft changes. One slider drag is one change. Match, retouch, highlight mode, reset and revert can all be undone while the comparison stays open. Save the draft again to keep any changes after undo. Reopening a photo starts a fresh history.
+
 ## Restore contrast in bright teeth
 
 In **Compare versions**, enable **Teeth** on a supported Session layer. Use **Inspect area** to compare the original, an associated Capture One export when available, and your draft. Set **Texture** above zero to separate bright enamel tones. The change follows the original mask, its opacity and your exclusions. It tapers off over warm edges and skips any overlap with the imported Skin mask. Set it back to zero for the original draft rendering.

@@ -1,5 +1,6 @@
 <script lang="ts">
     import { onDestroy, tick } from 'svelte';
+    import { CaptureHistory } from '$lib/capture-history';
     import {
         captureReference, captureSensor, captureVersions, exportCaptureDraft, saveCaptureDraft,
         type CaptureOutput, type CaptureReceipt as Receipt, type CaptureVersionInfo as Info,
@@ -46,7 +47,8 @@
     let proposal = $state.raw<CaptureDraft>(), showBefore = $state(false), matchError = $state('');
     let outputWidth = $derived(Math.round(width * (1-(recipe.crop[0]+recipe.crop[2])/100)));
     let outputHeight = $derived(Math.round(height * (1-(recipe.crop[1]+recipe.crop[3])/100)));
-    let history = $state<{before: string; after: string; undone: boolean; label:'match'|'retouch'|'texture'}>();
+    let history: CaptureHistory | undefined;
+    let canUndo=$state(false), canRedo=$state(false);
     let dirty = $derived(JSON.stringify(recipe) !== baseline);
     let selected = $derived(info?.exports[index]);
     let matched = $derived(info?.exports.find(x => x.id === recipe.captureReferenceId));
@@ -234,12 +236,10 @@
         return draft;
     }
     function applyRetouch(edits:LocalEdits) {
-        const old=JSON.stringify(recipe);
         recipe=withLocal(edits);
         editingLocal=false;
         overlay=false;
         edited();
-        history={before:old,after:JSON.stringify(recipe),undone:false,label:'retouch'};
     }
 
     function previewMatch() {
@@ -275,24 +275,34 @@
     function finishMatch(apply: boolean) {
         if (!proposal) return;
         if (apply) {
-            history = { before: JSON.stringify(recipe), after: JSON.stringify(proposal), undone: false, label:'match' };
             recipe = proposal;
             rememberCurve(recipe);
         }
         proposal = undefined;
         showBefore = false;
         void tick().then(() => matchButton?.focus({preventScroll:true}));
-        render();
+        if (apply) edited();
+        else render();
     }
 
-    function toggleMatch() {
-        if (!history || proposal || busy || discard || publishing) return;
-        recipe = restoreCapture(history.undone ? history.after : history.before);
-        history.undone = !history.undone;
-        receipt=undefined;
-        rememberCurve(recipe);
-        matchError = '';
-        render();
+    function updateButtons() {
+        canUndo=!!history?.canUndo;
+        canRedo=!!history?.canRedo;
+    }
+
+    async function step(redo:boolean) {
+        if (!history || proposal || busy || discard || publishing || editingLocal) return;
+        try { await history.step(redo, text=>rollBack(text,true)); }
+        catch(e) { problem=String(e); }
+        finally { updateButtons(); }
+    }
+
+    function nativeHistory(e:Event) {
+        if (editingLocal) return;
+        const action=(e as CustomEvent).detail;
+        if (action!=='undo' && action!=='redo') return;
+        if (document.activeElement?.matches('input[type=text]')) document.execCommand(action);
+        else void step(action==='redo');
     }
 
     function setMix(n:number) {
@@ -306,19 +316,18 @@
         }
     }
 
-    // Group one range gesture in the existing comparison undo slot. Zero
-    // removes the optional Cull field, preserving the original saved recipe.
-    let textureStart: string | undefined;
     function setTexture(value:number) {
         const layer=recipe.captureRetouch;
         if(!masks?.teeth || !layer || layer.disabled) return;
-        textureStart??=JSON.stringify(recipe);
         if(value) layer.enamelDetail=value;
         else delete layer.enamelDetail;
         overlay=false;
-        edited();
-        const after=JSON.stringify(recipe);
-        if(textureStart!==after) history={before:textureStart,after,undone:false,label:'texture'};
+    }
+
+    // Handle ranges after their bound value or custom oninput has run.
+    // Checkboxes and selects instead commit once in their change handlers.
+    function rangeInput(e:Event) {
+        if (e.target instanceof HTMLInputElement && e.target.type==='range') edited(e.target);
     }
 
     function toggleRetouch(enabled:boolean) {
@@ -334,11 +343,12 @@
         edited();
     }
 
-    function edited() {
+    function edited(slider?:EventTarget) {
         if (!focus) detail=false;
         receipt=undefined;
         discard = false;
-        history = undefined;
+        history?.record(JSON.stringify(recipe),slider);
+        updateButtons();
         matchError = '';
         render();
     }
@@ -374,9 +384,10 @@
                 if (actual || (pendingDetail&&!stopped)) resizeDetail();
                 else closeView();
             }
-        } else if (!publishing && !(e.target instanceof HTMLInputElement && e.target.type==='text') && (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
+        } else if (!publishing && !(e.target instanceof HTMLInputElement && e.target.type==='text') &&
+            !e.isComposing && !e.altKey && (e.metaKey || e.ctrlKey) && (e.code==='KeyZ' || e.key.toLowerCase() === 'z')) {
             e.preventDefault();
-            if (history && history.undone === e.shiftKey) toggleMatch();
+            void step(e.shiftKey);
         }
         e.stopPropagation();
     }
@@ -386,10 +397,11 @@
         request++;
         cancelAnimationFrame(raf);
         window.removeEventListener('keydown', keys, true);
+        window.removeEventListener('develop-history', nativeHistory);
         clearReference();
         ready = pendingDetail = false;
         proposal = history = undefined;
-        textureStart=undefined;
+        updateButtons();
         masks=undefined;
         sources.clear();
         switching=editingLocal=false;
@@ -445,6 +457,7 @@
         discard = false;
         modal.showModal();
         window.addEventListener('keydown', keys, true);
+        window.addEventListener('develop-history', nativeHistory);
         try {
             const data = await captureVersions(args);
             if (session !== id) return;
@@ -458,6 +471,8 @@
             recipe=previous;
             rememberCurve(recipe);
             baseline=JSON.stringify(previous);
+            history=new CaptureHistory(baseline);
+            updateButtons();
             const preferred = preferredReference(recipe, data.exports);
             if (preferred >= 0) void reference(preferred);
             else if (recipe.captureReferenceId) refError = 'Saved reference unavailable';
@@ -475,17 +490,17 @@
     }
 
     async function rollBack(text:string, keepView=false){
-        if (busy) return;
+        if (busy) return false;
         const next=restoreCapture(text);
         if (recipe.captureBase !== next.captureBase) {
             const id = session;
             switching = true;
             try {
-                if (!await loadSource(next.captureBase === 'srgb16-highlight-v2', id)) return;
+                if (!await loadSource(next.captureBase === 'srgb16-highlight-v2', id)) return false;
                 problem = '';
             } catch (e) {
                 if (session === id) problem = String(e);
-                return;
+                return false;
             } finally { if (session === id) switching=false; }
         }
         recipe=next;
@@ -494,6 +509,7 @@
         try { checkedMasks(masks??null,width,height,recipe.captureRetouch);maskError=''; }
         catch(err) {maskError=recipe.captureRetouch?String(err):'';}
         edited();
+        return true;
     }
     function startExport(){
         overlay=detail=false;
@@ -537,7 +553,7 @@
 {#if /\.raf$/i.test(name)}
     <div class="entry"><span>{name}</span><button onclick={open}>Compare versions</button></div>
 {/if}
-<dialog bind:this={modal} oncancel={e => { e.preventDefault(); closeView(); }} aria-label="Compare versions">
+<dialog bind:this={modal} data-develop oncancel={e => { e.preventDefault(); closeView(); }} aria-label="Compare versions">
     <header>
         <strong>{title}</strong>
         <span role="status">{!ready ? problem ? '' : 'Loading previews…' : proposal ? (showBefore ? 'Before match' : 'Match preview') :
@@ -547,6 +563,14 @@
             <button class="danger" onclick={closeDialog}>Discard changes</button>
         {:else if !proposal && !publishing}
             {#if ready}
+                <div class="history" role="group" aria-label="Draft history">
+                    <button disabled={busy||!canUndo} aria-label="Undo edit" title="Undo edit · ⌘Z" onclick={()=>step(false)}>
+                        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 8h8a5 5 0 0 1 0 10H9M8 3 3 8l5 5"/></svg>
+                    </button>
+                    <button disabled={busy||!canRedo} aria-label="Redo edit" title="Redo edit · ⇧⌘Z" onclick={()=>step(true)}>
+                        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M16 8H8a5 5 0 0 0 0 10h3M12 3l5 5-5 5"/></svg>
+                    </button>
+                </div>
                 <button disabled={busy||!!maskError} onclick={()=>{overlay=false;editingLocal=true;render()}}
                     title="Edit the mask or repair a spot">Retouch{hasWork(recipe.retouch)||recipe.captureRetouch?.cuts?.length?' · Edited':''}</button>
             {/if}
@@ -677,7 +701,8 @@
                 {/if}
             </div>
         {:else}
-            <fieldset class="grade" disabled={busy || discard || !!maskError} oninput={edited}>
+            <fieldset class="grade" disabled={busy || discard || !!maskError}
+                oninput={rangeInput} onchange={()=>history?.endGesture()} onfocusout={()=>history?.endGesture()}>
                 <label>Exposure <input type="range" min="-4" max="4" step=".01" bind:value={recipe.adjust.basic[2]} />{recipe.adjust.basic[2].toFixed(2)} EV</label>
                 <label>Vignette <input type="range" min="-4" max="4" step=".01" value={recipe.adjust.vignette??0}
                     oninput={e => recipe.adjust.vignette=e.currentTarget.valueAsNumber}/>{(recipe.adjust.vignette??0).toFixed(2)}</label>
@@ -710,7 +735,8 @@
                 {/if}
             </fieldset>
             {#if masks && !maskError}
-                <fieldset class="retouch" disabled={busy || discard}>
+                <fieldset class="retouch" disabled={busy || discard}
+                    oninput={rangeInput} onchange={()=>history?.endGesture()} onfocusout={()=>history?.endGesture()}>
                     <label title={masks.teeth ? (recipe.captureRetouch && !recipe.captureRetouch.protectLips ?
                         'Legacy teeth adjustment. Enable lip protection to spare red and pink areas.' :
                         'Cull approximation with lip protection. Inspect the mask before export.') : undefined}>
@@ -723,21 +749,20 @@
                             {#if !recipe.captureRetouch.protectLips}
                                 <button onclick={()=>{recipe.captureRetouch!.protectLips=true;edited();}}>Protect lips</button>
                             {/if}
-                            <label>Desaturate <input type="range" min="0" max="100" step=".1" bind:value={recipe.captureRetouch.amounts[0]} oninput={edited}/>{recipe.captureRetouch.amounts[0].toFixed(1)}</label>
-                            <label>Brighten <input type="range" min="0" max="100" step=".1" bind:value={recipe.captureRetouch.amounts[1]} oninput={edited}/>{recipe.captureRetouch.amounts[1].toFixed(1)}</label>
+                            <label>Desaturate <input type="range" min="0" max="100" step=".1" bind:value={recipe.captureRetouch.amounts[0]}/>{recipe.captureRetouch.amounts[0].toFixed(1)}</label>
+                            <label>Brighten <input type="range" min="0" max="100" step=".1" bind:value={recipe.captureRetouch.amounts[1]}/>{recipe.captureRetouch.amounts[1].toFixed(1)}</label>
                             <label title="Recover contrast within bright enamel. Zero keeps the original grade.">
                                 Texture
                                 <input aria-label="Teeth texture" type="range" min="0" max="100" step="1"
                                     value={recipe.captureRetouch.enamelDetail??0}
-                                    oninput={e=>setTexture(e.currentTarget.valueAsNumber)}
-                                    onchange={()=>textureStart=undefined} onblur={()=>textureStart=undefined}/>
+                                    oninput={e=>setTexture(e.currentTarget.valueAsNumber)}/>
                                 <span class="texture-value">{recipe.captureRetouch.enamelDetail??0}</span>
                             </label>
                         {/if}
                         {#if masks.skin}
-                            <label>Evenness <input type="range" min="0" max="100" step=".1" bind:value={recipe.captureRetouch.amounts[2]} oninput={edited}/>{recipe.captureRetouch.amounts[2].toFixed(1)}</label>
+                            <label>Evenness <input type="range" min="0" max="100" step=".1" bind:value={recipe.captureRetouch.amounts[2]}/>{recipe.captureRetouch.amounts[2].toFixed(1)}</label>
                         {/if}
-                        <label>Opacity <input type="range" min="0" max="100" step=".1" bind:value={recipe.captureRetouch.amounts[3]} oninput={edited}/>{recipe.captureRetouch.amounts[3].toFixed(1)}%</label>
+                        <label>Opacity <input type="range" min="0" max="100" step=".1" bind:value={recipe.captureRetouch.amounts[3]}/>{recipe.captureRetouch.amounts[3].toFixed(1)}%</label>
                     {/if}
                     <div class="inspection">
                         <button aria-pressed={overlay} onclick={()=>{overlay=!overlay;render();}}>{overlay?'Hide mask':'Show mask'}</button>
@@ -771,9 +796,6 @@
                         </details>
                     {/if}
                 </div>
-                {#if history}
-                    <button disabled={busy || discard} onclick={toggleMatch}>{history.undone ? 'Redo' : 'Undo'} {history.label}</button>
-                {/if}
                 <button disabled={busy || discard} onclick={()=>rollBack(JSON.stringify(initial))}>Reset to import</button>
                 <button disabled={!dirty || busy || discard} onclick={()=>rollBack(baseline)}>Revert</button>
                 <button disabled={busy || discard || !!maskError || !!renderError || (!dirty && !!info?.saved && !legacy)} onclick={save}>Save draft</button>
@@ -794,6 +816,11 @@
 <style>
     .entry,header,footer,fieldset,label,.summary { display:flex; align-items:center; gap:12px }
     header { min-height:36px }
+    .history { display:flex; gap:6px }
+    .history button {
+        display:grid; place-items:center; flex:none; width:32px; height:32px; padding:0; border-radius:50%;
+    }
+    .history svg { width:17px; height:17px; fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round }
     .entry { padding:6px 16px; justify-content:flex-end; color:var(--text-caption) }
     dialog {
         /* Keep all three photos fixed when loading, comparing and editing. */
