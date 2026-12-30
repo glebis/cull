@@ -2324,3 +2324,7 @@ export async function uninstallPlugin(pluginId: string): Promise<void> {
 export async function listInstalledPluginInfo(): Promise<InstalledPluginInfo[]> {
     return invoke('list_installed_plugin_info');
 }
+
+export function inspectEyes(imageId: string, points: import('./eye-ranking').Point[] | null = null) {
+    return invoke<import('./eye-ranking').Inspection>('inspect_eyes', { imageId, points });
+}

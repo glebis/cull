@@ -18,6 +18,7 @@ commands.allow = [
   "get_image_by_path",
   "get_image_count",
   "get_image_file_bytes",
+  "inspect_eyes",
   "get_image_histogram",
   "get_images_by_ids",
   "get_iteration_siblings",
