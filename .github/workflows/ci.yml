@@ -30,7 +30,12 @@ jobs:
 
   rust:
     name: Rust checks
-    runs-on: macos-latest
+    runs-on: macos-15
+    # ort-sys ships macOS binaries only for ARM64. Queue bursts across PRs
+    # without replacing pending checks for other branches.
+    concurrency:
+      group: cull-macos-checks
+      queue: max
     steps:
       - uses: actions/checkout@v7.0.1
 
@@ -54,7 +59,12 @@ jobs:
 
   packaged-interaction-smoke:
     name: Packaged production interaction smoke
-    runs-on: macos-14
+    runs-on: macos-15
+    # ort-sys ships macOS binaries only for ARM64. Queue bursts across PRs
+    # without replacing pending checks for other branches.
+    concurrency:
+      group: cull-macos-smoke
+      queue: max
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7.0.1
@@ -118,7 +128,7 @@ jobs:
 
   supply-chain:
     name: Supply-chain audit
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.1
 
