@@ -356,7 +356,7 @@ Implementation verification later:
 ## References
 
 - Existing agent surface: `docs/agents.md`
-- Current research note: `docs/agent-first-chat-research.md`
+- Current research note: `docs/archive/agent-first-chat-research.md`
 - Snapshot MCP tools: `src-tauri/src/mcp/tools/sessions.rs`
 - Curation MCP tools: `src-tauri/src/mcp/tools/curation.rs`
 - Collections MCP tools: `src-tauri/src/mcp/tools/collections.rs`

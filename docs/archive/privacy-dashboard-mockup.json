@@ -8,7 +8,7 @@
   "provider": "openai",
   "n": 1,
   "seed": null,
-  "output": "docs/privacy-dashboard-mockup.png",
+  "output": "docs/archive/privacy-dashboard-mockup.png",
   "project": null,
   "estimated_cost": 0.32
 }
