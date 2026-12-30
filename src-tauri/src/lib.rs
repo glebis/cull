@@ -977,6 +977,8 @@ pub fn run() {
             commands::raw::backfill_raw_previews,
             commands::raw::get_raf_sensor_preview,
             commands::develop::develop_source,
+            mcp::develop::claim_develop_request,
+            mcp::develop::finish_develop_request,
             commands::develop::develop_export,
             commands::master::develop_master,
             commands::privacy::get_data_flow_status,

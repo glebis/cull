@@ -1090,6 +1090,14 @@
             loadImages({ resetFocus: false, force: true, invalidateCache: true }).catch(e => console.error('Failed to reload after fs change:', e));
         });
 
+        const captureImportUnlisten = listen<void>('capture-one:catalog-changed', () => {
+            listCollections($showRejected).then(rows=>collections.set(rows))
+                .catch(e=>console.error('Failed to refresh Session collections', e));
+        });
+        const developUnlisten = listen<string>('develop:local-request', async ({payload}) => {
+            const { handleDevelopRequest } = await import('$lib/develop-local');
+            await handleDevelopRequest(payload);
+        });
         const agentSnapshotRequestUnlisten = listen<{
             request_id: string;
             snapshot_id: string;
@@ -1157,6 +1165,8 @@
             dragUnlisten.then(fn => fn());
             selectionEventsUnlisten.then(fn => fn());
             watcherUnlisten.then(fn => fn());
+            captureImportUnlisten.then(fn => fn());
+            developUnlisten.then(fn => fn());
             agentSnapshotRequestUnlisten.then(fn => fn());
             agentSnapshotSelectionUnlisten.then(fn => fn());
             agentStreamUnlisten.then(fn => fn());

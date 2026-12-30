@@ -69,6 +69,18 @@ pub fn has_capability(role: &str, capability: &str) -> bool {
 
 pub fn tool_capability(tool_name: &str) -> &'static str {
     match tool_name {
+        // The local socket is the only principal for these tools. Do not
+        // grant this capability to roles or plugin manifests.
+        "get_develop_recipe"
+        | "apply_develop_edits"
+        | "undo_develop_edit"
+        | "export_develop_batch"
+        | "preview_capture_one_session"
+        | "import_capture_one_session"
+        | "get_capture_one_draft"
+        | "apply_capture_one_edits"
+        | "export_capture_one_draft" => "desktop:develop",
+
         "list_images"
         | "get_image"
         | "list_folders"
