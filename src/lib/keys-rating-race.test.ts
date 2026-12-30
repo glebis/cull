@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { get } from 'svelte/store';
 import type { ImageWithFile } from './api';
-import { focusedIndex, images, statusHint, toasts, viewMode } from './stores';
+import { focusedImageOverride, focusedIndex, images, statusHint, toasts, viewMode } from './stores';
 
 const mocks = vi.hoisted(() => ({
     commandForKeyboardEvent: vi.fn(),
@@ -30,7 +30,7 @@ vi.mock('./shortcut-reminders', () => ({
     VIEW_CYCLE_SHORTCUT_REMINDER_ID: 'view-cycle',
 }));
 
-import { handleKeydown, handleStarRating } from './keys';
+import { handleDecision, handleKeydown, handleStarRating } from './keys';
 
 function image(id: string): ImageWithFile {
     return {
@@ -237,4 +237,15 @@ describe('star rating save ordering', () => {
         expect(ratingOf(get(images)[1])).toBe(4);
         expect(ratingOf(get(images)[0])).toBeNull();
     });
+});
+it('rates and picks the outside lineage version without changing the folder image', async () => {
+    images.set([image('raw')]);
+    viewMode.set('loupe');
+    focusedImageOverride.set(image('tiff'));
+    await handleStarRating(4);
+    await handleDecision('accept');
+    expect(mocks.setRating).toHaveBeenCalledWith('tiff', 4, null);
+    expect(mocks.setDecision).toHaveBeenCalledWith('tiff', 'accept', null);
+    expect(get(focusedImageOverride)?.selection).toMatchObject({ star_rating: 4, decision: 'accept' });
+    expect(get(images)[0].selection).toBeNull();
 });

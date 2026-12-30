@@ -205,7 +205,6 @@ impl Database {
                     COUNT(DISTINCT i.id) as cnt
              FROM lineage_groups lg
              JOIN images i ON i.lineage_group_id = lg.id
-             JOIN image_files f ON f.image_id = i.id AND f.missing_at IS NULL
              GROUP BY lg.id
              HAVING COUNT(DISTINCT i.id) >= 2
              ORDER BY lg.created_at DESC",
@@ -226,17 +225,36 @@ impl Database {
 
     pub fn get_lineage_group_images(&self, group_id: &str) -> Result<Vec<ImageWithFile>> {
         let conn = self.conn.lock();
+        // A family belongs to images, independent of file availability. Retain a
+        // missing filename for display only. Empty paths signal unresolved files.
         let mut stmt = conn.prepare(
             "SELECT i.id, i.sha256_hash, i.width, i.height, i.format, i.file_size,
-                    i.created_at, i.imported_at, f.path,
+                    i.created_at, i.imported_at,
+                    CASE
+                      WHEN COUNT(DISTINCT f.path) FILTER (WHERE COALESCE(f.missing_at, source.offline_at) IS NULL) > 1
+                        OR MAX(EXISTS (
+                            SELECT 1 FROM image_files other
+                            LEFT JOIN referenced_files owner ON owner.image_file_id = other.id
+                            LEFT JOIN referenced_sources drive ON drive.id = owner.source_id
+                            WHERE other.path = f.path AND other.image_id <> i.id
+                              AND COALESCE(other.missing_at, drive.offline_at) IS NULL
+                              AND COALESCE(f.missing_at, source.offline_at) IS NULL
+                        )) THEN ''
+                      ELSE COALESCE(MAX(f.path) FILTER (WHERE COALESCE(f.missing_at, source.offline_at) IS NULL),
+                                    MAX(f.path), '')
+                    END,
                     s.star_rating, s.color_label, s.decision, i.source_label, i.ai_prompt,
-                    i.raw_metadata, f.missing_at
+                    i.raw_metadata,
+                    CASE WHEN COUNT(f.path) = COUNT(COALESCE(f.missing_at, source.offline_at))
+                         THEN MAX(COALESCE(f.missing_at, source.offline_at)) END
              FROM images i
-             JOIN image_files f ON f.image_id = i.id AND f.missing_at IS NULL
+             LEFT JOIN image_files f ON f.image_id = i.id
+             LEFT JOIN referenced_files ref ON ref.image_file_id = f.id
+             LEFT JOIN referenced_sources source ON source.id = ref.source_id
              LEFT JOIN selections s ON s.image_id = i.id AND s.project_id = '__global__'
              WHERE i.lineage_group_id = ?1
              GROUP BY i.id
-             ORDER BY i.lineage_order ASC, i.created_at ASC",
+             ORDER BY i.lineage_order ASC, i.created_at ASC, i.id",
         )?;
         let rows = stmt.query_map(params![group_id], |row| {
             let star: Option<u8> = row.get(9)?;
@@ -678,6 +696,104 @@ mod tests {
         assert_eq!(groups.len(), 1);
         assert_eq!(groups[0].id, pair_group);
         assert_eq!(groups[0].image_count, 2);
+    }
+
+    #[test]
+    fn partial_family_keeps_order_and_pick_even_with_one_live_file() {
+        let db = Database::open(Path::new(":memory:")).unwrap();
+        let group = db.create_lineage_group("edit", "manual", 100.0).unwrap();
+        for (order, (id, path)) in [
+            ("raw", "/camera/a.raw"),
+            ("dng", "/negative/a.dng"),
+            ("tiff", "/print/a.tiff"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            insert_test_image(&db, id, path);
+            db.assign_to_lineage_group(id, &group, order as i32)
+                .unwrap();
+        }
+        db.conn
+            .lock()
+            .execute_batch(
+                "INSERT INTO selections(image_id, decision, star_rating) VALUES ('dng','accept',5);
+             UPDATE image_files SET missing_at='offline' WHERE image_id='dng';",
+            )
+            .unwrap();
+        let members = db.get_lineage_group_images(&group).unwrap();
+        assert_eq!(
+            members
+                .iter()
+                .map(|m| m.image.id.as_str())
+                .collect::<Vec<_>>(),
+            ["raw", "dng", "tiff"]
+        );
+        assert_eq!(members[1].missing_at.as_deref(), Some("offline"));
+        assert_eq!(members[1].selection.as_ref().unwrap().decision, "accept");
+        db.conn
+            .lock()
+            .execute_batch("UPDATE image_files SET missing_at='offline' WHERE image_id='raw';")
+            .unwrap();
+        assert_eq!(db.list_lineage_groups().unwrap()[0].image_count, 3);
+        let members = db.get_lineage_group_images(&group).unwrap();
+        assert_eq!(members.len(), 3);
+        assert_eq!(members[1].selection.as_ref().unwrap().star_rating, Some(5));
+        assert_eq!(members.iter().filter(|m| m.missing_at.is_none()).count(), 1);
+        assert_eq!(members[2].path, "/print/a.tiff");
+    }
+
+    #[test]
+    fn offline_source_disables_a_present_path_even_on_a_replacement_drive() {
+        let db = Database::open(Path::new(":memory:")).unwrap();
+        let group = db.create_lineage_group("edit", "manual", 100.0).unwrap();
+        insert_test_image(&db, "raw", "/Volumes/Card/a.raw");
+        insert_test_image(&db, "edit", "/print/a.tiff");
+        db.assign_to_lineage_group("raw", &group, 0).unwrap();
+        db.assign_to_lineage_group("edit", &group, 1).unwrap();
+        db.conn.lock().execute_batch(
+            "INSERT INTO referenced_sources(id,display_name,source_kind,last_seen_at,offline_at)
+             VALUES ('card','Card','sd_card','then','offline');
+             INSERT INTO referenced_files(source_id,image_file_id,relative_path)
+             VALUES ('card','file-raw','a.raw');"
+        ).unwrap();
+        for replacement in [false, true] {
+            if replacement {
+                insert_test_image(&db, "replacement", "/Volumes/Card/a.raw");
+            }
+            let members = db.get_lineage_group_images(&group).unwrap();
+            assert_eq!(members.len(), 2);
+            assert_eq!(members[0].image.id, "raw");
+            assert_eq!(members[0].missing_at.as_deref(), Some("offline"));
+            assert_eq!(members[1].missing_at, None);
+        }
+        // The stale offline claim must not disable the new, distinct image.
+        db.assign_to_lineage_group("replacement", &group, 2)
+            .unwrap();
+        let members = db.get_lineage_group_images(&group).unwrap();
+        assert_eq!(members[0].missing_at.as_deref(), Some("offline"));
+        assert_eq!(members[2].path, "/Volumes/Card/a.raw");
+        assert_eq!(members[2].missing_at, None);
+    }
+
+    #[test]
+    fn ambiguous_files_never_resolve_to_an_arbitrary_path() {
+        let db = Database::open(Path::new(":memory:")).unwrap();
+        let group = db.create_lineage_group("edit", "manual", 100.0).unwrap();
+        insert_test_image(&db, "raw", "/camera/a.raw");
+        db.assign_to_lineage_group("raw", &group, 0).unwrap();
+        db.conn.lock().execute_batch(
+            "INSERT INTO image_files(id,image_id,path,last_seen_at) VALUES ('copy','raw','/copy/a.raw','now');"
+        ).unwrap();
+        let path = || db.get_lineage_group_images(&group).unwrap().remove(0).path;
+        assert!(path().is_empty());
+        db.conn
+            .lock()
+            .execute_batch("UPDATE image_files SET missing_at='offline' WHERE id='copy';")
+            .unwrap();
+        assert_eq!(path(), "/camera/a.raw");
+        insert_test_image(&db, "other", "/camera/a.raw");
+        assert!(path().is_empty());
     }
 
     #[test]
