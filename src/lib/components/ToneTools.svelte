@@ -1,4 +1,5 @@
 <script lang="ts">
+ import './develop-range.css';
  import EditBlock from './EditBlock.svelte';
  import type {Snippet} from 'svelte';
  import {fields,flat,knots,interpolate,type Point} from '../adjustments';
@@ -120,7 +121,7 @@
   {#each fields.slice(lo,hi) as [title,min,max,step,initial],j}
    {@const i=j+lo}
    <label class="slider"><span>{title}</span>
-    <input type="range" aria-label={title} class:temp={i===0} class:tint={i===1} {min} {max} {step} value={a.basic[i]}
+    <input class="develop-range" type="range" aria-label={title} class:temp={i===0} class:tint={i===1} {min} {max} {step} value={a.basic[i]}
      ondblclick={()=>{a.basic[i]=initial;commit()}} oninput={e=>{a.basic[i]=e.currentTarget.valueAsNumber;commit()}}/>
     <input type="number" aria-label={title+' value'} {min} {max} {step} value={a.basic[i]} onchange={e=>{a.basic[i]=number(e.currentTarget,a.basic[i]);commit()}}/>
    </label>
@@ -172,7 +173,7 @@
  {:else if name==='Vignetting'}
  <EditBlock {name} {move} changed={!!a.vignette||!!a.circular} reset={()=>{a.vignette=0;a.circular=false;commit()}}>
  <label class="slider"><span>Amount</span>
-  <input type="range" min="-4" max="4" step=".01" aria-label="Vignette amount" value={a.vignette??0}
+  <input class="develop-range" type="range" min="-4" max="4" step=".01" aria-label="Vignette amount" value={a.vignette??0}
    oninput={e=>{a.vignette=e.currentTarget.valueAsNumber;commit()}} ondblclick={()=>{a.vignette=0;commit()}}/>
   <input type="number" min="-4" max="4" step=".01" aria-label="Vignette stops" value={a.vignette??0}
    onchange={e=>{a.vignette=number(e.currentTarget,a.vignette??0);commit()}}/>
@@ -202,9 +203,7 @@
  .tabs{gap:0} .tabs button{flex:1;background:transparent;border:0;border-bottom:2px solid transparent;border-radius:0;padding:6px 0}
  button[aria-pressed=true]{color:#ceece6;border-color:#badad6;font-weight:650}
  .slider{display:grid;grid-template-columns:74px minmax(0,1fr) 58px;align-items:center;gap:6px;margin:5px 0}
- input[type=range]{width:100%;margin:0;accent-color:#aecbc8;appearance:none;background:#595f61;height:4px;border-radius:3px}
- input[type=range]::-webkit-slider-thumb{appearance:none;width:13px;height:13px;border-radius:50%;background:#dfebea}
- input.temp{background:linear-gradient(90deg,#6b91ed,#ebcd73)}input.tint{background:linear-gradient(90deg,#83c894,#e582bf)}
+ input.temp{--develop-track:linear-gradient(90deg,#6b91ed,#ebcd73)}input.tint{--develop-track:linear-gradient(90deg,#83c894,#e582bf)}
  input[type=number]{width:100%;text-align:right;padding:4px}
  .ends label{max-width:76px;display:grid;gap:4px}
  .plot{position:relative;background:#0e1012;touch-action:none;cursor:crosshair;margin:14px 6px}

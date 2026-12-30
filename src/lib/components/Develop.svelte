@@ -1,4 +1,5 @@
 <script lang="ts">
+    import './develop-range.css';
     import {afterExposure,decodePreview,paintedHighlights,type PreviewSource} from '$lib/capture-highlights';
     import RetouchEditor from './RetouchEditor.svelte';
     import {emptyWork,hasWork,paintedSource,projection,type LocalEdits} from '$lib/retouch';
@@ -816,7 +817,7 @@
                         {#if recipe.lut}<p>Remove the custom LUT to unlock all looks</p>{/if}
                     {/key}
                     {#if recipe.fujiLut}
-                        <label>Mix<input aria-label="Fuji LUT mix" type="range" min="0" max="100" value={recipe.amount} oninput={e=>mixLut(e.currentTarget.valueAsNumber)}/>{recipe.amount}</label>
+                        <label>Mix<input aria-label="Fuji LUT mix" class="develop-range" type="range" min="0" max="100" value={recipe.amount} oninput={e=>mixLut(e.currentTarget.valueAsNumber)}/>{recipe.amount}</label>
                     {/if}
                 {/snippet}
                 {#snippet rawPanel()}
@@ -851,7 +852,7 @@
             <div class="lut-tools">
                 {#if recipe.lut}
                     <h3><span>{recipe.label}</span></h3>
-                    <label>Mix<input aria-label="Mix" type="range" value={recipe.amount} oninput={e=>mixLut(e.currentTarget.valueAsNumber)}/>{recipe.amount}</label>
+                    <label>Mix<input aria-label="Mix" class="develop-range" type="range" value={recipe.amount} oninput={e=>mixLut(e.currentTarget.valueAsNumber)}/>{recipe.amount}</label>
                 {/if}
                 <button class="link" aria-expanded={importing} onclick={()=>showPicker(!importing)}>
                     {importing?'Cancel':recipe.fujiLut?'Replace Fuji look with LUT…':recipe.lut?'Replace LUT…':'Import LUT…'}
@@ -880,7 +881,7 @@
                     {#if effective==='camera'}<p>Choose a RAW renderer for full resolution.</p>{/if}
                 {:else}
                     {#if format==='jpg'}
-                        <label class="slider">Quality<input aria-label="JPEG quality" type="range" min="1" max="100" value={quality} oninput={e=>{quality=+e.currentTarget.value;outputEdit()}}/>{quality}</label>
+                        <label class="slider">Quality<input aria-label="JPEG quality" class="develop-range" type="range" min="1" max="100" value={quality} oninput={e=>{quality=+e.currentTarget.value;outputEdit()}}/>{quality}</label>
                     {/if}
                     <p>{format==='jpg'?'8-bit JPEG':'Uncompressed RGB'} · embedded sRGB</p>
                     {#if effective==='compat'&&!highlights}<p>LibRaw tone may differ from preview.</p>{/if}
@@ -912,9 +913,9 @@
                                 <button aria-pressed={fill} class:active={fill} onclick={()=>{fill=true;outputEdit()}}>Fill · crop</button>
                             </div>
                             {#if placement==='horizontal'}
-                                <label class="slider">Left ↔<input type="range" aria-label="Horizontal placement" value={posX} oninput={e=>{posX=+e.currentTarget.value;outputEdit()}}/>{posX}</label>
+                                <label class="slider">Left ↔<input class="develop-range" type="range" aria-label="Horizontal placement" value={posX} oninput={e=>{posX=+e.currentTarget.value;outputEdit()}}/>{posX}</label>
                             {:else if placement==='vertical'}
-                                <label class="slider">Top ↕<input type="range" aria-label="Vertical placement" value={posY} oninput={e=>{posY=+e.currentTarget.value;outputEdit()}}/>{posY}</label>
+                                <label class="slider">Top ↕<input class="develop-range" type="range" aria-label="Vertical placement" value={posY} oninput={e=>{posY=+e.currentTarget.value;outputEdit()}}/>{posY}</label>
                             {/if}
                             <label class="lens"><input type="checkbox" checked={upscale} onchange={e=>{upscale=e.currentTarget.checked;outputEdit()}}/> Allow enlargement</label>
                         {/if}
@@ -1002,7 +1003,7 @@
  button,select,input[type=text],input[type=number]{border-radius:5px;background:#292d30;border:1px solid #44484a;padding:5px 8px}
  button{cursor:pointer;white-space:nowrap}button:hover,.active{background:#394749;border-color:#9eb3ba}button:disabled{opacity:.5}
  h3{margin:17px 0 9px;justify-content:space-between;font-size:13px}
- input[type=range]{width:100%}label{display:grid;grid-template-columns:45px 1fr 25px;margin:5px 0;font-variant-numeric:tabular-nums}
+ label{display:grid;grid-template-columns:45px 1fr 25px;margin:5px 0;font-variant-numeric:tabular-nums}
  .lens{display:flex;margin-top:10px}.tabs button,.nodes input{flex:1;min-width:0;padding:4px}
  svg{width:100%;height:100%;overflow:visible;pointer-events:none}
  select,input[type=file],input[type=text],.export{width:100%}.export{background:#bfdbda;color:#122324;font-weight:600;padding:9px}
@@ -1061,11 +1062,6 @@
  .settings h3{margin:0 0 16px;font-size:16px}
  .settings .field,.slider{grid-template-columns:58px minmax(0,1fr);margin:10px 0;gap:8px}
  .settings .slider{grid-template-columns:58px minmax(0,1fr) 25px}
- .settings .slider input{min-width:0;appearance:none;background:transparent;height:22px;margin:0}
- .slider input::-webkit-slider-runnable-track{height:4px;background:#576064;border-radius:2px}
- .slider input::-webkit-slider-thumb{appearance:none;width:14px;height:14px;border-radius:50%;background:#c9e5e0;margin-top:-5px}
- .slider input::-moz-range-track{height:4px;background:#576064}
- .slider input::-moz-range-thumb{width:14px;height:14px;border-radius:50%;background:#c9e5e0}
  .settings select,.settings input[type=text]{min-width:0;margin:0;height:30px;text-overflow:ellipsis}
  .settings p{margin:6px 0 0;color:#aeb8bf}
  .settings .warning{color:#ffd089}
