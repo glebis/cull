@@ -12,6 +12,8 @@ vi.mock('$lib/api', async (importOriginal) => ({
 vi.mock('$lib/diagnostics', () => ({ recordImageLoadFailure: vi.fn() }));
 
 import Thumbnail from './Thumbnail.svelte';
+import { activeReferencedFolder } from '$lib/stores';
+import { regenerateSingleThumbnail } from '$lib/api';
 
 afterEach(() => cleanup());
 
@@ -34,4 +36,24 @@ describe('Thumbnail source labels', () => {
         expect(screen.queryByText('camera')).not.toBeInTheDocument();
         expect(screen.getByRole('gridcell')).toHaveAccessibleName(/source RAW/);
     });
+});
+
+it('renders a repaired JPEG in the mounted referenced tile without mutating the row', async () => {
+    const path = '/Archive/sunrise.jpg';
+    const thumbnail = '/com.glebkalinin.cull/thumbnails/sunrise.jpg';
+    const item = Object.freeze({
+        image: { id: 'sunrise', format: 'jpg', width: 320, height: 200, file_size: 1,
+            sha256_hash: 'hash', created_at: 'now', imported_at: 'now', ai_prompt: null, raw_metadata: null },
+        path, thumbnail_path: null, selection: null, source_label: null, missing_at: null,
+    });
+    const regen = vi.mocked(regenerateSingleThumbnail).mockReset().mockResolvedValue(thumbnail);
+    activeReferencedFolder.set({source_id:'archive', source_name:'Archive', relative_path:'', recursive:true});
+    try {
+        render(Thumbnail, {item, size:160, focused:false, selected:false, onclick:vi.fn(), ondblclick:vi.fn()});
+        expect(await screen.findByAltText('sunrise.jpg')).toHaveAttribute('src', 'asset://' + thumbnail);
+        expect(regen).toHaveBeenCalledExactlyOnceWith('sunrise', path);
+        expect(item.thumbnail_path).toBeNull();
+    } finally {
+        activeReferencedFolder.set(null);
+    }
 });

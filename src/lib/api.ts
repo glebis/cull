@@ -850,8 +850,8 @@ export async function regenerateThumbnailsByIds(imageIds: string[]): Promise<num
     return invoke<number>('regenerate_thumbnails_by_ids', { imageIds });
 }
 
-export async function regenerateSingleThumbnail(imageId: string): Promise<string> {
-    return invoke<string>('regenerate_single_thumbnail', { imageId });
+export async function regenerateSingleThumbnail(imageId: string, referencedPath?: string): Promise<string> {
+    return invoke<string>('regenerate_single_thumbnail', { imageId, referencedPath });
 }
 
 export interface JobSnapshot {
