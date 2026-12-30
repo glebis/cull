@@ -52,6 +52,7 @@ commands.allow = [
   "resolve_image_original_path",
   "list_referenced_sources",
   "list_source_folders",
+  "recovery_folders",
   "list_session_events",
   "list_sessions",
   "list_smart_collections",

@@ -2438,3 +2438,14 @@ export const todayShare = (key: string) => invoke<void>('today_share', { key });
 export function inspectEyes(imageId: string, points: import('./eye-ranking').Point[] | null = null) {
     return invoke<import('./eye-ranking').Inspection>('inspect_eyes', { imageId, points });
 }
+export type RecoveryRequest = { from: string; folder: string; to: string; destination: string };
+export type RecoveryPreview = { token: string; matched: string[]; conflicts: string[]; missing: string[] };
+export function recoveryFolders(sourceId: string) {
+    return invoke<string[]>('recovery_folders', { sourceId });
+}
+export function previewFolderRecovery(request: RecoveryRequest) {
+    return invoke<RecoveryPreview>('preview_folder_recovery', { request });
+}
+export function applyFolderRecovery(request: RecoveryRequest, token: string) {
+    return invoke<number>('apply_folder_recovery', { request, token });
+}

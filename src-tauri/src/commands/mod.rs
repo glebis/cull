@@ -91,3 +91,5 @@ pub fn resolve_image_path_for_ml(
         std::path::PathBuf::from(&img.path)
     }
 }
+
+pub mod folder_recovery;
