@@ -105,6 +105,27 @@ struct UndoArgs {
     confirm: bool,
 }
 
+// Keep post-commit work on the same worker as the transaction. Dropping
+// the async waiter on disconnect must not suppress a committed refresh.
+pub(crate) async fn dispatch(
+    request: CallToolRequestParams,
+    execute: impl FnOnce(CallToolRequestParams) -> Result<CallToolResponse, ErrorData> + Send + 'static,
+    notify: impl FnOnce() -> Result<(), ()> + Send + 'static,
+) -> Result<CallToolResponse, ErrorData> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mutation = matches!(request.name.as_ref(), APPLY | UNDO);
+        let response = execute(request)?;
+        if mutation && notify().is_err() {
+            crate::safe_eprintln!(
+                "Recovery committed but the desktop refresh event could not be delivered"
+            );
+        }
+        Ok(response)
+    })
+    .await
+    .map_err(|_| ErrorData::internal_error("Recovery task failed", None))?
+}
+
 impl Session {
     pub(crate) fn call(
         &self,
@@ -221,15 +242,20 @@ mod tests {
         service::RequestContext,
         RoleServer, ServerHandler, ServiceExt,
     };
-    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::{
+        io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+        net::UnixStream,
+    };
 
     // This adapter exercises the production descriptors and call gate without a desktop
-    // or network listener. The client sends newline-delimited MCP JSON-RPC over a pipe.
+    // or remote endpoint. Each fixture uses a private Unix socket pair.
     struct Harness {
         db: Arc<Database>,
-        manager: ActionManager,
+        manager: Arc<ActionManager>,
         auth: AuthContext,
         session: Session,
+        events: Arc<AtomicUsize>,
     }
     impl ServerHandler for Harness {
         fn get_info(&self) -> ServerConfig {
@@ -250,30 +276,48 @@ mod tests {
             request: CallToolRequestParams,
             _: RequestContext<RoleServer>,
         ) -> Result<CallToolResponse, ErrorData> {
-            self.session
-                .call(&self.auth, &self.db, &self.manager, request)
+            let session = self.session.clone();
+            let auth = self.auth.clone();
+            let db = self.db.clone();
+            let manager = self.manager.clone();
+            let events = self.events.clone();
+            dispatch(
+                request,
+                move |req| session.call(&auth, &db, &manager, req),
+                move || {
+                    events.fetch_add(1, Ordering::SeqCst);
+                    // Failed delivery must never turn a committed action into a failure.
+                    Err(())
+                },
+            )
+            .await
         }
     }
     struct Client {
-        io: BufReader<DuplexStream>,
+        io: BufReader<UnixStream>,
+        events: Arc<AtomicUsize>,
         id: u32,
         task: tokio::task::JoinHandle<()>,
     }
     impl Client {
         async fn start(db: Arc<Database>, auth: AuthContext) -> Self {
-            let (a, b) = tokio::io::duplex(65536);
+            let (a, b) = UnixStream::pair().unwrap();
+            let events = Arc::new(AtomicUsize::new(0));
+            let emitted = events.clone();
             let task = tokio::spawn(async move {
                 let h = Harness {
                     db,
                     auth,
-                    manager: ActionManager::new(),
+                    manager: Arc::new(ActionManager::new()),
                     session: Session::default(),
+                    events: emitted,
                 };
                 let server = h.serve(tokio::io::split(a)).await.unwrap();
                 let _ = server.waiting().await;
             });
             let mut c = Self {
                 io: BufReader::new(b),
+                events,
                 id: 0,
                 task,
             };
@@ -325,6 +369,66 @@ mod tests {
         json!({"plan":v["plan"],"confirm":true})
     }
     #[tokio::test]
+    async fn cancelled_waiter_still_refreshes_committed_apply_and_undo() {
+        let (dir, db, q, _) = fixture(1);
+        let db = Arc::new(db);
+        let session = Session::default();
+        let manager = Arc::new(ActionManager::new());
+        let preview = session.run(&db, &manager, PREVIEW, json!(q)).unwrap();
+        let mut args = apply_args(&preview);
+        for (name, expected_source) in [(APPLY, "new"), (UNDO, "old")] {
+            let request = serde_json::from_value(json!({"name":name, "arguments":args})).unwrap();
+            let (entered, ready) = tokio::sync::oneshot::channel();
+            let (start, wait) = tokio::sync::oneshot::channel();
+            let (sent, received) = tokio::sync::oneshot::channel();
+            let worker_db = db.clone();
+            let session = session.clone();
+            let manager = manager.clone();
+            let path = dir.path().join("test.db");
+            let waiter = tokio::spawn(dispatch(
+                request,
+                move |req| {
+                    entered.send(()).unwrap();
+                    wait.blocking_recv().unwrap();
+                    session.call(&AuthContext::Local, &worker_db, &manager, req)
+                },
+                move || {
+                    // Check visibility at notification time on an independent connection.
+                    let reader = Connection::open_with_flags(
+                        path,
+                        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+                    )
+                    .unwrap();
+                    let source: String = reader
+                        .query_row(
+                            "SELECT source_id FROM referenced_files WHERE image_file_id='file0'",
+                            [],
+                            |r| r.get(0),
+                        )
+                        .unwrap();
+                    let record: String = reader
+                        .query_row("SELECT id FROM undo_records", [], |r| r.get(0))
+                        .unwrap();
+                    sent.send((source, record)).map_err(|_| ())
+                },
+            ));
+            tokio::time::timeout(Duration::from_secs(8), ready)
+                .await
+                .unwrap()
+                .unwrap();
+            waiter.abort();
+            assert!(waiter.await.unwrap_err().is_cancelled());
+            start.send(()).unwrap();
+            let (source, record) = tokio::time::timeout(Duration::from_secs(8), received)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(source, expected_source);
+            args = json!({"record_id":record,"confirm":true});
+        }
+    }
+
+    #[tokio::test]
     async fn list_preview_confirm_restart_undo() {
         let (dir, db, q, target) = fixture(6);
         let original = catalog(&db.conn.lock(), &q).unwrap().files;
@@ -361,12 +465,16 @@ mod tests {
             .is_null());
         let mut other = Client::start(db.clone(), AuthContext::Local).await;
         assert!(other.call(APPLY, apply_args(&p)).await.is_null());
+        assert_eq!(other.events.load(Ordering::SeqCst), 0);
         other.stop().await;
         assert_eq!(catalog(&db.conn.lock(), &q).unwrap().files, original);
         assert_eq!(db.get_max_undo_seq().unwrap(), None);
+        assert_eq!(c.events.load(Ordering::SeqCst), 0);
         let a = c.call(APPLY, apply_args(&p)).await;
+        assert_eq!(c.events.load(Ordering::SeqCst), 1);
         assert_eq!(a["reconnected"], 4);
         assert!(c.call(APPLY, apply_args(&p)).await.is_null());
+        assert_eq!(c.events.load(Ordering::SeqCst), 1);
         assert_eq!(catalog(&db.conn.lock(), &q).unwrap().files, original[4..]);
         c.stop().await;
         drop(db);
@@ -379,6 +487,7 @@ mod tests {
             .is_null());
         assert_eq!(c.call(UNDO, undo.clone()).await["undone"], a["record_id"]);
         assert!(c.call(UNDO, undo).await.is_null());
+        assert_eq!(c.events.load(Ordering::SeqCst), 1);
         assert_eq!(catalog(&db.conn.lock(), &q).unwrap().files, original);
         assert_eq!(fs::read(target.join(".4.jpg")).unwrap(), b"diff");
         assert_eq!(fs::read(target.join("elsewhere")).unwrap(), b"same");
@@ -456,7 +565,9 @@ mod tests {
         fs::rename(target.join("saved"), target.join(".1.jpg")).unwrap();
         assert_eq!(db.get_max_undo_seq().unwrap(), None);
         let p = c.call(PREVIEW, json!(q)).await;
+        assert_eq!(c.events.load(Ordering::SeqCst), 0);
         let a = c.call(APPLY, apply_args(&p)).await;
+        assert_eq!(c.events.load(Ordering::SeqCst), 1);
         assert_eq!(a["reconnected"], 2);
         let m = ActionManager::new();
         m.execute(
@@ -475,6 +586,7 @@ mod tests {
                 .await
                 .is_null());
         }
+        assert_eq!(c.events.load(Ordering::SeqCst), 1);
         assert!(undo::position(&db.conn.lock()).unwrap().is_none());
         assert_eq!(db.conn.lock().query_row("SELECT star_rating FROM selections WHERE image_id='image' AND project_id='__global__'",[],|r|r.get::<_,i64>(0)).unwrap(),5);
         c.stop().await;
@@ -508,6 +620,7 @@ mod tests {
                     .await;
                 assert_eq!(r["error"]["code"], -32600, "{r}");
             }
+            assert_eq!(c.events.load(Ordering::SeqCst), 0);
             c.stop().await;
         }
     }
