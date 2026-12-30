@@ -113,3 +113,69 @@ it('shows the bounds of a custom MCP aspect in the preview and the crop tool', a
     expect([preview.width,preview.height]).toEqual([29,24]);
     expect(JSON.parse(localStorage.getItem(recipeKey('test','test'))!)).toEqual(recipe);
 });
+
+const grade = () => JSON.parse(localStorage.getItem(recipeKey('test', 'test'))!);
+const neutralCube = 'LUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n';
+const press = (name:string) => fireEvent.click(screen.getByRole('button',{name}));
+const supply = (name:string, getText:()=>Promise<string>) =>
+    fireEvent.change(screen.getByLabelText('Load LUT'),{target:{files:[{name,size:140,text:getText}]}});
+
+it('resets Fuji intensity and starts a new custom LUT at full strength',async()=>{
+    await readyDevelop();
+    await fireEvent.change(screen.getByLabelText('Fuji look'),{target:{value:'slide-v1'}});
+    await press('Before');
+    await fireEvent.input(screen.getByLabelText('Fuji LUT mix'),{target:{value:'44'}});
+    expect(screen.getByRole('button',{name:'Before',pressed:false})).toBeTruthy();
+    expect(grade().amount).toBe(44);
+    await press('Reset fuji look');
+    expect(grade()).toMatchObject({look:'off',amount:100,lut:''});
+    await press('Import LUT…');
+    await supply('Neutral.cube',async()=>neutralCube);
+    await waitFor(()=>expect(grade()).toMatchObject({amount:100,label:'Neutral.cube'}));
+    await press('Before');
+    await fireEvent.input(screen.getByLabelText('Mix'),{target:{value:'33'}});
+    expect(screen.getByRole('button',{name:'Before',pressed:false})).toBeTruthy();
+    await press('Reset custom lut');
+    expect(grade()).toMatchObject({amount:100,lut:'',label:''});
+    await press('Undo');
+    expect(grade()).toMatchObject({amount:33,label:'Neutral.cube'});
+    await press('Redo');
+    expect(grade()).toMatchObject({amount:100,label:''});
+});
+
+it('keeps LUT warnings at the picker, rejects F-Log and never replaces a valid table on error',async()=>{
+    localStorage.setItem(recipeKey('test','test'),JSON.stringify({...fresh(),libRawHighlights:true,amount:44}));
+    await readyDevelop();
+    await press('Import LUT…');
+    await supply('Neutral.cube',async()=>neutralCube);
+    await waitFor(()=>expect(grade().label).toBe('Neutral.cube'));
+    expect(grade().amount).toBe(100);
+    const saved=grade();
+    await press('Replace LUT…');
+    const block=screen.getByLabelText('Load LUT').closest('[data-tool]');
+    await supply('Bad.cube',async()=>'LUT_3D_SIZE 2\n0 0 0');
+    await waitFor(()=>expect(block?.querySelector('[role=alert]')?.textContent).toContain('Incomplete'));
+    expect(grade()).toEqual(saved);
+    await supply('F-Log.cube',async()=>neutralCube);
+    await waitFor(()=>expect(block?.querySelector('[role=alert]')?.textContent).toContain('F-Log'));
+    expect(grade()).toEqual(saved);
+    await press('Cancel');
+    expect(block?.querySelector('[role=alert]')).toBeNull();
+    expect(screen.queryByLabelText('Load LUT')).toBeNull();
+});
+
+it('ignores an unfinished LUT read after cancellation and reopening',async()=>{
+    await readyDevelop();
+    let complete!:(s:string)=>void;
+    const text=new Promise<string>(resolve=>{complete=resolve});
+    await press('Import LUT…');
+    await supply('Slow.cube',()=>text);
+    await press('Cancel');
+    await press('Import LUT…');
+    await supply('Second.cube',async()=>neutralCube);
+    await waitFor(()=>expect(grade().label).toBe('Second.cube'));
+    complete(neutralCube);
+    await text;
+    await Promise.resolve();
+    expect(grade().label).toBe('Second.cube');
+});

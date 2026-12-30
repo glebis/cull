@@ -61,7 +61,8 @@
         const next={...pattern,title};
         if(storeNaming([...custom,next])){pattern=next;presetName='';editingName=false}
     }
-    let delivery=$state(false),importing=$state(false);
+    let delivery=$state(false),importing=$state(false),cubeError=$state('');
+    let cubeRequest=0;
     function showDelivery(open:boolean){
         if(open&&localError){message=localError;return}
         if(open)date=new Date().toLocaleDateString('sv-SE');
@@ -123,6 +124,7 @@
             recipe.look='off';
         }else{
             delete recipe.fujiLut;
+            if(!recipe.lut)recipe.amount=100;
             recipe.look=id as Look;
         }
         before=false;message='';save();
@@ -453,7 +455,7 @@
         try{localStorage.setItem(key,JSON.stringify(recipe));saved='Saved locally';}
         catch{saved='Local storage full · edits unsaved';}
     }
-    function reset(){sampling=false;const reload=recipe.film!=='off';picking=false;tool=null;line=null;canSave=true;const protect=recipe.libRawHighlights;recipe=fresh();if(protect!==undefined)recipe.libRawHighlights=protect;before=false;message='';save();if(reload)void load('apple',false);}
+    function reset(){showPicker(false);sampling=false;const reload=recipe.film!=='off';picking=false;tool=null;line=null;canSave=true;const protect=recipe.libRawHighlights;recipe=fresh();if(protect!==undefined)recipe.libRawHighlights=protect;before=false;message='';save();if(reload)void load('apple',false);}
     function protectHighlights(enabled:boolean) {
         if(busy||effective!=='compat'||recipe.film!=='off')return;
         recipe.libRawHighlights=enabled;
@@ -558,17 +560,43 @@
         }
         dims=w+' × '+h;hasImage=true;ready=true;untrack(layout);
     });
+    function showPicker(open:boolean){
+        ++cubeRequest;
+        importing=open;
+        cubeError='';
+        message='';
+    }
+    function clearCustomLut(){
+        showPicker(false);
+        recipe.lut='';recipe.label='';recipe.amount=100;
+        before=false;
+        save();
+    }
+    function mixLut(value:number){
+        recipe.amount=value;
+        before=false;
+        save();
+    }
     async function openCube(el:HTMLInputElement){
         const file=el.files?.[0];el.value='';
         if(!file)return;
+        const request=++cubeRequest;
+        cubeError='';
         try{
             if(!/\.cube$/i.test(file.name)||file.size>2_000_000)throw Error('Choose a .cube file up to 2 MB');
             const text=await file.text();
+            if(request!==cubeRequest||!importing||!el.isConnected)return;
             if(/f[-_ ]?log/i.test(file.name)||/^\s*TITLE.*f[-_ ]?log/im.test(text))throw Error('F-Log needs a matching video input. Use an sRGB photo LUT.');
             parseCube(text);
-            if(recipe.fujiLut){delete recipe.fujiLut;recipe.amount=100;}
-            delete recipe.asShot;recipe.lut=text;recipe.label=file.name;importing=false;message='';save();
-        }catch(e){message=String(e);}
+            delete recipe.fujiLut;delete recipe.asShot;
+            recipe.amount=100;recipe.lut=text;recipe.label=file.name;
+            showPicker(false);
+            before=false;
+            save();
+        }catch(e){
+            if(request===cubeRequest&&importing&&el.isConnected)
+                cubeError=e instanceof Error?e.message:String(e);
+        }
     }
     async function write(){
         if(scrubbing||!ready||before||busy||exporting||picking||output.error||invalid||localError)return;
@@ -725,11 +753,11 @@
         {#if tool!=='trim'}
         <aside class:shipping={delivery}>
             <div hidden={delivery}>
-            {#if warning}<p class="warning">{warning}</p>{/if}
+            {#if warning}<p class="warning renderer-warning">{warning}</p>{/if}
             <ToneTools bind:recipe {histogram} armed={sampling} commit={()=>{before=false;save()}}
                 pick={()=>{sampling=!sampling;before=false;message=''}} {raf} {allowLook} {busy}
                 clearLook={()=>chooseLook('off')} clearFilm={()=>filmMode('off')}
-                clearLut={()=>{recipe.lut='';recipe.label='';importing=false;message='';save()}}>
+                clearLut={clearCustomLut}>
                 {#snippet lookPanel()}
                     <!-- WebKit otherwise remembers the selection from before an undo
                          and can suppress change when that same item is picked again. -->
@@ -759,7 +787,7 @@
                         {#if recipe.lut}<p>Remove the custom LUT to unlock all looks</p>{/if}
                     {/key}
                     {#if recipe.fujiLut}
-                        <label>Mix<input aria-label="Fuji LUT mix" type="range" min="0" max="100" value={recipe.amount} oninput={e=>{recipe.amount=+e.currentTarget.value;save();}}/>{recipe.amount}</label>
+                        <label>Mix<input aria-label="Fuji LUT mix" type="range" min="0" max="100" value={recipe.amount} oninput={e=>mixLut(e.currentTarget.valueAsNumber)}/>{recipe.amount}</label>
                     {/if}
                 {/snippet}
                 {#snippet rawPanel()}
@@ -793,13 +821,14 @@
             <div class="lut-tools">
                 {#if recipe.lut}
                     <h3><span>{recipe.label}</span></h3>
-                    <label>Mix<input aria-label="Mix" type="range" value={recipe.amount} oninput={e=>{recipe.amount=+e.currentTarget.value;save();}}/>{recipe.amount}</label>
+                    <label>Mix<input aria-label="Mix" type="range" value={recipe.amount} oninput={e=>mixLut(e.currentTarget.valueAsNumber)}/>{recipe.amount}</label>
                 {/if}
-                <button class="link" aria-expanded={importing} onclick={()=>{importing=!importing;message='';}}>
+                <button class="link" aria-expanded={importing} onclick={()=>showPicker(!importing)}>
                     {importing?'Cancel':recipe.fujiLut?'Replace Fuji look with LUT…':recipe.lut?'Replace LUT…':'Import LUT…'}
                 </button>
                 {#if importing}
                     <input type="file" accept=".cube" aria-label="Load LUT" title="Display sRGB · .cube" onchange={e=>openCube(e.currentTarget)}/>
+                    {#if cubeError}<p class="warning" role="alert">{cubeError}</p>{/if}
                 {/if}
             </div>
                 {/snippet}
@@ -938,6 +967,7 @@
  canvas{max-width:100%;max-height:100%;object-fit:contain}
  footer{justify-content:center;height:36px;color:#b7bec3}
  aside{padding:0 18px 18px;overflow:auto}
+ .renderer-warning{margin:12px 0 3px}
  button,input,select{color:inherit;font:inherit;accent-color:#bad7dc;box-sizing:border-box}
  button,select,input[type=text],input[type=number]{border-radius:5px;background:#292d30;border:1px solid #44484a;padding:5px 8px}
  button{cursor:pointer;white-space:nowrap}button:hover,.active{background:#394749;border-color:#9eb3ba}button:disabled{opacity:.5}
