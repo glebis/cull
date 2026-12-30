@@ -3,7 +3,7 @@ import { loadImagesForCurrentScope } from './image-loading';
 import { withDecision, type ImageDecision } from './selection-updates';
 import { markSelectionCachesStale } from './selection-view';
 import { get } from 'svelte/store';
-import { activeSmartCollection, focusedIndex, images, importBatchImageIds, selectedIds, showRejected, showToast, totalCount } from './stores';
+import { activeSmartCollection, focusedImageOverride, focusedIndex, images, importBatchImageIds, selectedIds, showRejected, showToast, totalCount } from './stores';
 
 export interface VisibleDecisionResult { items: ImageWithFile[]; focusedIndex: number; hidden: boolean; }
 
@@ -24,7 +24,12 @@ export function applyDecisionToCurrentView(imageId: string, decision: ImageDecis
     // then let the authoritative query below decide whether it remains visible.
     const includeRejected = get(showRejected) || activeSmart !== null;
     const result = applyVisibleDecision(get(images), imageId, decision, includeRejected, get(focusedIndex));
-    images.set(result.items); focusedIndex.set(result.focusedIndex);
+    images.set(result.items);
+    if (get(focusedImageOverride)?.image.id === imageId) {
+        focusedImageOverride.update(item => item && withDecision(item, decision));
+    } else {
+        focusedIndex.set(result.focusedIndex);
+    }
     // Selection Mode pages derive their rows from backend queries that depend
     // on decisions (rejected filtering, the shortlist conflict summary). Flag
     // those caches for refetch while keeping each scope's focus/scroll memory.

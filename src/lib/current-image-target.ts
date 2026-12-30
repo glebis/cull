@@ -2,6 +2,7 @@ import { get } from 'svelte/store';
 import {
     compareActiveSide,
     focusedIndex,
+    focusedImage,
     images,
     selectedIds,
     viewMode,
@@ -25,4 +26,8 @@ export function currentImageIndex(side = get(compareActiveSide)): number {
     const index = get(focusedIndex);
     if (get(viewMode) !== 'compare') return index;
     return comparePairIndices(get(images), get(selectedIds), index)[side];
+}
+
+export function currentImageTarget() {
+    return get(viewMode) === 'compare' ? get(images)[currentImageIndex()] : get(focusedImage);
 }
