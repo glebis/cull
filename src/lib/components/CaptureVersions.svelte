@@ -1,6 +1,7 @@
 <script lang="ts">
     import { onDestroy, tick } from 'svelte';
     import { CaptureHistory } from '$lib/capture-history';
+    import { paintAtFit } from '$lib/capture-fit';
     import {
         captureReference, captureSensor, captureVersions, exportCaptureDraft, saveCaptureDraft,
         type CaptureOutput, type CaptureReceipt as Receipt, type CaptureVersionInfo as Info,
@@ -81,10 +82,12 @@
     let actual=$state.raw<{area:Area;ratio:number;pixels:ReturnType<typeof detailPair>}>();
     let pendingDetail=$state(false), stopped=$state(false), detailError=$state('');
     let detailRequest=0;
+    let staticFit='', layoutFrame=0;
 
     function clearActual(){
         detailRequest++;
         if(pendingDetail) stopped=true;
+        if(actual) staticFit='';
         actual=undefined;
         detailError='';
         for(const c of [start,proof,closeup]) if(c) {
@@ -138,26 +141,60 @@
         }
     }
     function resizeDetail(){
-        if(actual || (pendingDetail&&!stopped)) {clearActual();magnify();}
+        if(actual || (pendingDetail&&!stopped)) clearActual();
+        cancelAnimationFrame(layoutFrame);
+        layoutFrame=requestAnimationFrame(magnify);
     }
 
-    // Magnify the same normalized local area in all three images. This is
-    // a preview, not registered sensor data or a claim of 1:1 inspection.
+    // WebKit may decode a different JPEG mip after 1:1 inspection. Keep
+    // previously compared display samples stable until the reference changes.
+    const samples=new Map<string, ImageData>();
+    function drawReference(image:HTMLImageElement,area:Area,slot:[number,number],ratio:number) {
+        const key=JSON.stringify([area,slot,ratio]);
+        const cached=samples.get(key);
+        if(cached) {
+            proof.width=cached.width;
+            proof.height=cached.height;
+            proof.getContext('2d',{colorSpace:'srgb'})!.putImageData(cached,0,0);
+            return;
+        }
+        paintAtFit(proof,image,area,slot,ratio);
+        const frame=proof.getContext('2d')!.getImageData(0,0,proof.width,proof.height);
+        let bytes=frame.data.byteLength;
+        for (const value of samples.values()) bytes+=value.data.byteLength;
+        for (const [key,value] of samples) {
+            if (bytes<=16*1024*1024 && samples.size<4) break;
+            bytes-=value.data.byteLength;
+            samples.delete(key);
+        }
+        if (bytes<=16*1024*1024) samples.set(key,frame);
+    }
+
     function magnify(){
-        if(!focus || !detail || !closeup || !ready)return;
+        if(!closeup || !start.parentElement || !modal.open)return;
         if(actual) {drawActual(actual);return;}
-        const f=frame(), x=focus.x*original.width, y=focus.y*original.height;
-        const k=focus.scale*original.width;
-        function detailOf(canvas:HTMLCanvasElement,img:HTMLImageElement|HTMLCanvasElement,ox:number,oy:number,sx:number,sy:number){
-            canvas.width=640;canvas.height=480;
-            canvas.getContext('2d')!.drawImage(img,(x-ox)*sx,(y-oy)*sy,k*sx,k*.75*sy,0,0,640,480);
+        const holder=start.parentElement, ratio=window.devicePixelRatio||1;
+        const slot:[number,number]=[holder.clientWidth,holder.clientHeight];
+        if (!ready) {
+            if (jpeg) drawReference(jpeg,[0,0,jpeg.naturalWidth,jpeg.naturalHeight],slot,ratio);
+            return;
         }
-        detailOf(start,original,0,0,1,1);
-        detailOf(closeup,result,f.x,f.y,1,1);
-        if(jpeg){
-            const base=frame(initial);
-            detailOf(proof,jpeg,base.x,base.y,jpeg.naturalWidth/base.w,jpeg.naturalHeight/base.h);
+        const area=detail && focus ? focus : null;
+        const key=JSON.stringify([slot,ratio,area,!!jpeg]);
+        const x=(area?.x??0)*original.width,y=(area?.y??0)*original.height;
+        const k=(area?.scale??1)*original.width;
+        if (staticFit!==key) {
+            paintAtFit(start,original,area?[x,y,k,k*.75]:[0,0,original.width,original.height],slot,ratio);
+            if (jpeg) {
+                const base=frame(initial);
+                const {naturalWidth:w,naturalHeight:h}=jpeg;
+                const sx=w/base.w,sy=h/base.h;
+                drawReference(jpeg,area?[(x-base.x)*sx,(y-base.y)*sy,k*sx,k*.75*sy]:[0,0,w,h],slot,ratio);
+            }
+            staticFit=key;
         }
+        const f=frame();
+        paintAtFit(closeup,result,area?[x-f.x,y-f.y,k,k*.75]:[0,0,result.width,result.height],slot,ratio);
     }
 
     function gradedCrop(canvas:HTMLCanvasElement,draft:CaptureDraft,pass:'all'|'plain'|'heals'='all') {
@@ -356,6 +393,8 @@
     function clearReference() {
         clearActual();
         jpeg = undefined;
+        samples.clear();
+        staticFit='';
         if (proof) proof.width=1;
         if (ref) URL.revokeObjectURL(ref);
         ref = refError = matchError = '';
@@ -370,9 +409,18 @@
         magnify();
         try {
             const data = await captureReference(args,item.id);
-            if (id === request) ref = URL.createObjectURL(new Blob([data], {type:'image/jpeg'}));
+            if (id !== request) return;
+            const image = new Image();
+            ref = URL.createObjectURL(new Blob([data], {type:'image/jpeg'}));
+            image.src=ref;
+            try { await image.decode(); }
+            catch { throw Error('Cannot decode JPEG'); }
+            if (id !== request) return;
+            jpeg=image;
+            await tick();
+            if (id === request) magnify();
         } catch (e) {
-            if (id === request) refError = String(e);
+            if (id === request) { clearReference(); refError = String(e); }
         }
     }
 
@@ -396,6 +444,7 @@
         session++;
         request++;
         cancelAnimationFrame(raf);
+        cancelAnimationFrame(layoutFrame);
         window.removeEventListener('keydown', keys, true);
         window.removeEventListener('develop-history', nativeHistory);
         clearReference();
@@ -433,6 +482,7 @@
             throw Error('Active frame changed. Reopen this photo.');
         sources.set(protect, image);
         source = image;
+        staticFit='';
         exposed = baseSkin = baseLight = undefined;
         width = image.activeWidth;
         height = image.activeHeight;
@@ -581,8 +631,8 @@
         <section>
             <strong>Original</strong>
             <div class="photo">
-                <canvas bind:this={original} hidden={!ready||detail} aria-label="Unedited RAF"></canvas>
-                <canvas bind:this={start} hidden={!ready||!detail} aria-label="RAF detail"></canvas>
+                <canvas bind:this={original} hidden></canvas>
+                <canvas bind:this={start} hidden={!ready} aria-label={detail?'RAF detail':'Unedited RAF'}></canvas>
                 {#if !ready}<span>{problem ? 'RAF unavailable' : 'Decoding RAF…'}</span>{/if}
             </div>
             {#if ready && detail && focus}
@@ -607,20 +657,10 @@
                 {/if}
             {/if}
             <div class="photo">
-                {#if ref}
-                    {#key ref}
-                        <img src={ref} hidden={!!jpeg&&detail} alt="Capture One export"
-                            onload={e => { if (e.currentTarget instanceof HTMLImageElement && e.currentTarget.src === ref) { jpeg = e.currentTarget; magnify(); } }}
-                            onerror={e => {
-                                if (!(e.currentTarget instanceof HTMLImageElement) || e.currentTarget.src !== ref) return;
-                                clearReference();
-                                refError = 'Cannot decode JPEG';
-                            }} />
-                    {/key}
-                {:else}
-                    {refError || (info && !info.exports.length ? 'No linked export' : 'Loading…')}
+                {#if !jpeg}
+                    <span>{refError || (info && !info.exports.length ? 'No linked export' : 'Loading…')}</span>
                 {/if}
-                <canvas bind:this={proof} hidden={!jpeg||!detail} aria-label="Reference detail"></canvas>
+                <canvas bind:this={proof} hidden={!jpeg} aria-label={detail?'Reference detail':'Capture One export'}></canvas>
             </div>
             {#if info?.exports.length}
                 <select aria-label="Capture One export" title={selected?.label} value={index}
@@ -635,8 +675,8 @@
         <section>
             <strong>Cull Develop</strong>
             <div class="photo">
-                <canvas bind:this={result} hidden={!ready||detail} aria-label="Editable Cull preview"></canvas>
-                <canvas bind:this={closeup} hidden={!ready||!detail} aria-label="Retouch detail"></canvas>
+                <canvas bind:this={result} hidden></canvas>
+                <canvas bind:this={closeup} hidden={!ready} aria-label={detail?'Retouch detail':'Editable Cull preview'}></canvas>
                 {#if pendingDetail && !stopped}
                     <span class="render-wait" role="status">Rendering detail…</span>
                 {/if}
@@ -835,10 +875,11 @@
     section { text-align:center; color:var(--text-caption); min-width:0 }
     .photo {
         margin:12px 0; background:var(--bg); height:var(--photo-height); display:grid; place-items:center;
-        overflow:auto; overflow-wrap:anywhere; grid-template:100% / 100%;
+        overflow:hidden; overflow-wrap:anywhere; grid-template:100% / 100%;
     }
     strong { color:var(--text); font-size:15px; overflow-wrap:anywhere }
-    canvas,img { width:100%; height:100%; object-fit:contain }
+    .photo > * { grid-area:1 / 1 }
+    canvas { width:100%; height:100%; object-fit:contain; min-width:0; min-height:0 }
     .notice,.receipt {color:var(--text-caption); overflow-wrap:anywhere; margin:8px 0}
     .grade {
         display:grid; grid-template-columns:repeat(2,minmax(0,1.16fr)) repeat(2,minmax(0,1fr));
