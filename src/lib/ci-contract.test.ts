@@ -1,9 +1,54 @@
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
 const read = (path: string) => readFileSync(path, 'utf8');
 
 describe('CI quality gate contract', () => {
+  it('keeps native checks on Apple Silicon and queues bursts without displacing other PRs', () => {
+    const ci = read('.github/workflows/ci.yml');
+    const validate = read('.github/workflows/release-cull-validate.yml');
+    const job = (workflow: string, id: string) =>
+      workflow.split(`\n  ${id}:\n`)[1]?.split(/\n  [\w-]+:\n/)[0] ?? '';
+
+    for (const [body, group] of [
+      [job(ci, 'rust'), 'checks'],
+      [job(validate, 'preflight'), 'checks'],
+      [job(ci, 'packaged-interaction-smoke'), 'smoke'],
+    ]) {
+      expect(body).toContain('runs-on: macos-15\n');
+      expect(body).toContain(`concurrency:\n      group: cull-macos-${group}\n      queue: max`);
+      expect(body).not.toContain('cancel-in-progress: true');
+    }
+    expect(job(ci, 'supply-chain')).toContain('runs-on: ubuntu-latest');
+    for (const body of [job(ci, 'supply-chain'), job(validate, 'preflight')]) {
+      expect(body).toContain('bash scripts/supply-chain-audit.sh check');
+    }
+
+    const publish = job(validate, 'publish-status');
+    expect(publish).toContain('runs-on: ubuntu-latest');
+    expect(publish).toContain('needs: preflight');
+    expect(publish).toContain('if: always()');
+    expect(publish).toContain('PREFLIGHT_RESULT: ${{ needs.preflight.result }}');
+    expect(publish).not.toContain('needs.preflight.conclusion');
+    for (const field of ['result', 'conclusion']) {
+      expect(publish).toMatch(new RegExp(`"${field}": "%s".*\\$\\{PREFLIGHT_RESULT\\}`));
+    }
+  });
+
+  it('retires macOS 14 while preserving ARM64 release and canary builds', () => {
+    for (const file of readdirSync('.github/workflows').filter(name => /\.ya?ml$/.test(name))) {
+      expect(read(`.github/workflows/${file}`)).not.toMatch(/\bmacos-14\b/);
+    }
+    for (const name of ['release', 'release-canary', 'update-tap']) {
+      const workflow = read(`.github/workflows/${name}.yml`);
+      const runners = [...workflow.matchAll(/^    runs-on: (.+)$/gm)].map(match => match[1]);
+      expect(new Set(runners)).toEqual(new Set(['macos-15']));
+      if (name !== 'update-tap') {
+        expect(workflow).toContain('--target aarch64-apple-darwin --bundles app,dmg');
+      }
+    }
+  });
+
   it('blocks ordinary merge CI on the packaged macOS interaction smoke and retains failure artifacts', () => {
     const ciWorkflow = read('.github/workflows/ci.yml');
 
