@@ -616,7 +616,9 @@
             const path=await invoke<string>('develop_master',{imageId:id,name:p.name,folder:null,destination:'Downloads',job});
             if(!path)throw Error('Export unavailable');
             message='Saved '+path;
-            return {image_id:id,path,format:p.format,revision:current.revision};
+            const separator=path.lastIndexOf(' · ');
+            if(separator<1)throw Error('Check Downloads before retrying. Unknown export receipt');
+            return {image_id:id,path:path.slice(0,separator),dimensions:path.slice(separator+3),format:p.format,revision:current.revision};
         } finally {exporting=false}
     }
     function masterJob(){
