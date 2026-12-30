@@ -18,6 +18,10 @@ use crate::services::curation::{self as curation_service, SetRatingParams};
 use crate::services::tokens;
 use crate::AppState;
 
+fn local_workflow(name: &str) -> bool {
+    matches!(name, "preview_photo_selection" | "apply_photo_selection")
+}
+
 fn can_expose_private_metadata(auth: &AuthContext) -> bool {
     match auth {
         AuthContext::Local => true,
@@ -346,6 +350,7 @@ impl CullMcp {
 
     fn compose_tool_router() -> ToolRouter<Self> {
         ToolRouter::<Self>::new()
+            + shortlist::router()
             + catalog::router()
             + clipboard::router()
             + collections::router()
@@ -1078,6 +1083,7 @@ mod export;
 mod library;
 mod ml;
 mod sessions;
+mod shortlist;
 mod system;
 mod vision;
 
@@ -1097,6 +1103,9 @@ impl ServerHandler for CullMcp {
             .tool_router
             .list_all()
             .into_iter()
+            .filter(|tool| {
+                !local_workflow(tool.name.as_ref()) || matches!(self.auth, AuthContext::Local)
+            })
             .filter(|tool| self.tool_enabled_by_module(tool.name.as_ref()))
             .collect();
         crate::safe_eprintln!("MCP list_tools: returning {} tools", tools.len());
@@ -1118,6 +1127,13 @@ impl ServerHandler for CullMcp {
                 .as_ref()
                 .and_then(|args| serde_json::to_string(args).ok());
 
+            if local_workflow(&tool_name) && !matches!(self.auth, AuthContext::Local) {
+                self.log_tool_call(&tool_name, None, "denied");
+                return Err(ErrorData::invalid_request(
+                    "Local Cull desktop connection required",
+                    None,
+                ));
+            }
             if let Err(msg) = require_capability(&self.auth, &tool_name) {
                 self.log_tool_call(&tool_name, None, "denied");
                 return Err(ErrorData::invalid_request(msg, None));
@@ -1142,7 +1158,15 @@ impl ServerHandler for CullMcp {
                 }
                 Ok(_) => "ok",
             };
-            self.log_tool_call(&tool_name, params_json.as_deref(), status);
+            self.log_tool_call(
+                &tool_name,
+                if local_workflow(&tool_name) {
+                    None
+                } else {
+                    params_json.as_deref()
+                },
+                status,
+            );
 
             result
         }

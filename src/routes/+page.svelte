@@ -1083,6 +1083,7 @@
         };
         window.addEventListener('capture-agent-view-snapshot', handleAgentSnapshotCommand);
 
+        const collectionUnlisten = listen<void>("collections-changed", () => { void refreshCollectionCountsAfterRemoval("MCP collection update"); });
         const watcherUnlisten = listen<void>('images:changed', () => {
             loadImages({ resetFocus: false, force: true, invalidateCache: true }).catch(e => console.error('Failed to reload after fs change:', e));
         });
@@ -1154,6 +1155,7 @@
             presetUnlisten.then(fn => fn());
             dragUnlisten.then(fn => fn());
             selectionEventsUnlisten.then(fn => fn());
+            collectionUnlisten.then(fn => fn());
             watcherUnlisten.then(fn => fn());
             agentSnapshotRequestUnlisten.then(fn => fn());
             agentSnapshotSelectionUnlisten.then(fn => fn());
