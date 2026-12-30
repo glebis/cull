@@ -15,8 +15,32 @@ use crate::db_core::canvas_document::CanvasDocument;
 use crate::db_core::models::{Canvas, TokenScope};
 use crate::services::ai::{self as ai_service, FindSimilarParams, SearchByObjectParams};
 use crate::services::curation::{self as curation_service, SetRatingParams};
+use crate::services::folder_recovery::local_mcp as recovery;
 use crate::services::tokens;
 use crate::AppState;
+
+fn local_workflow(name: &str) -> bool {
+    if develop::private_arguments(name) {
+        return true;
+    }
+    matches!(
+        name,
+        "inspect_burst_eyes"
+            | "preview_first_pass"
+            | "update_first_pass"
+            | "preview_event_selection"
+            | "save_event_selection"
+            | "preview_photo_selection"
+            | "apply_photo_selection"
+            | "capture_one_session"
+            | "capture_one_versions"
+            | "export_capture_one_draft"
+            | "develop_photo"
+            | "video_captions"
+            | "compare_panes"
+            | "search_library_filenames"
+    )
+}
 
 fn can_expose_private_metadata(auth: &AuthContext) -> bool {
     match auth {
@@ -329,18 +353,43 @@ pub struct CullMcp {
     pub app_handle: tauri::AppHandle,
     pub auth: AuthContext,
     tool_router: ToolRouter<Self>,
+    recovery: recovery::Session,
 }
 
 impl CullMcp {
     pub fn new(app_handle: tauri::AppHandle) -> Self {
-        Self::with_auth(app_handle, AuthContext::Local)
+        let mut local = Self::with_auth(app_handle, AuthContext::Local);
+        local.tool_router += Self::desktop_tools();
+        local
+    }
+
+    fn desktop_tools() -> ToolRouter<Self> {
+        burst_eyes::router()
+            + presentation::router()
+            + workflow::router()
+            + shortlist::router()
+            + photo_selection::router()
+            + first_pass::router()
     }
 
     pub fn with_auth(app_handle: tauri::AppHandle, auth: AuthContext) -> Self {
+        // Desktop editor recipes and local Session paths are never offered
+        // through HTTP tokens or plugin bridges, even for an administrator.
+        let tool_router = Self::router_for(&auth);
         Self {
             app_handle,
             auth,
-            tool_router: Self::compose_tool_router(),
+            tool_router,
+            recovery: recovery::Session::default(),
+        }
+    }
+
+    fn router_for(auth: &AuthContext) -> ToolRouter<Self> {
+        let common = Self::compose_tool_router();
+        if matches!(auth, AuthContext::Local) {
+            common + develop::router()
+        } else {
+            common
         }
     }
 
@@ -1070,16 +1119,23 @@ pub struct ServeStaticPublishParams {
     pub port: Option<u16>,
 }
 
+mod burst_eyes;
 mod catalog;
 mod clipboard;
 mod collections;
 mod curation;
+mod develop;
 mod export;
+mod first_pass;
 mod library;
 mod ml;
+pub(crate) mod photo_selection;
+mod presentation;
 mod sessions;
+mod shortlist;
 mod system;
 mod vision;
+mod workflow;
 
 impl ServerHandler for CullMcp {
     fn get_info(&self) -> ServerInfo {
@@ -1097,6 +1153,10 @@ impl ServerHandler for CullMcp {
             .tool_router
             .list_all()
             .into_iter()
+            .filter(|tool| {
+                !local_workflow(tool.name.as_ref()) || matches!(self.auth, AuthContext::Local)
+            })
+            .chain(recovery::tools(&self.auth))
             .filter(|tool| self.tool_enabled_by_module(tool.name.as_ref()))
             .collect();
         crate::safe_eprintln!("MCP list_tools: returning {} tools", tools.len());
@@ -1113,11 +1173,29 @@ impl ServerHandler for CullMcp {
     ) -> impl std::future::Future<Output = Result<CallToolResponse, ErrorData>> + Send + '_ {
         async move {
             let tool_name = request.name.to_string();
+            // Keep tool name and status. Never copy Session paths, custom
+            // LUTs, brush coordinates or recipes into the MCP audit log.
             let params_json = request
                 .arguments
                 .as_ref()
+                .filter(|_| {
+                    !develop::private_arguments(&tool_name)
+                        && !matches!(
+                            tool_name.as_str(),
+                            "update_first_pass" | "save_event_selection" | "apply_photo_selection"
+                        )
+                })
                 .and_then(|args| serde_json::to_string(args).ok());
 
+            if (local_workflow(&tool_name) || recovery::handles(&tool_name))
+                && !matches!(self.auth, AuthContext::Local)
+            {
+                self.log_tool_call(&tool_name, None, "denied");
+                return Err(ErrorData::invalid_request(
+                    "Local Cull desktop connection required",
+                    None,
+                ));
+            }
             if let Err(msg) = require_capability(&self.auth, &tool_name) {
                 self.log_tool_call(&tool_name, None, "denied");
                 return Err(ErrorData::invalid_request(msg, None));
@@ -1128,6 +1206,37 @@ impl ServerHandler for CullMcp {
                 return Err(ErrorData::invalid_request(msg, None));
             }
 
+            if recovery::handles(&tool_name) {
+                let handle = self.app_handle.clone();
+                let auth = self.auth.clone();
+                let session = self.recovery.clone();
+                let result = tauri::async_runtime::spawn_blocking(move || {
+                    let state = handle.state::<AppState>();
+                    session.call(&auth, &state.db, &state.action_manager, request)
+                })
+                .await
+                .map_err(|_| ErrorData::internal_error("Recovery task failed", None))?;
+                if result.is_ok()
+                    && matches!(
+                        tool_name.as_str(),
+                        "apply_folder_recovery" | "undo_folder_recovery"
+                    )
+                {
+                    if self
+                        .app_handle
+                        .emit_to("main", "recovery:committed", ())
+                        .is_err()
+                    {
+                        crate::safe_eprintln!("Recovery committed but the desktop refresh event could not be delivered");
+                    }
+                }
+                self.log_tool_call(
+                    &tool_name,
+                    None,
+                    if result.is_ok() { "ok" } else { "denied" },
+                );
+                return result;
+            }
             let call_context = ToolCallContext::new(self, request, context);
             let result = self.tool_router.call(call_context).await;
 
@@ -1142,7 +1251,15 @@ impl ServerHandler for CullMcp {
                 }
                 Ok(_) => "ok",
             };
-            self.log_tool_call(&tool_name, params_json.as_deref(), status);
+            self.log_tool_call(
+                &tool_name,
+                if local_workflow(&tool_name) {
+                    None
+                } else {
+                    params_json.as_deref()
+                },
+                status,
+            );
 
             result
         }
@@ -1388,6 +1505,26 @@ mod tests {
         assert_eq!(value["model_path"], "[redacted:path]");
         assert!(!json.contains("/Users"));
         assert!(!json.contains("clip-vit-b32.onnx"));
+    }
+
+    #[test]
+    fn develop_tools_are_absent_even_for_http_admin_and_privileged_plugins() {
+        let counts = |auth: &AuthContext| {
+            super::CullMcp::router_for(auth)
+                .list_all()
+                .iter()
+                .filter(|tool| super::develop::private_arguments(&tool.name))
+                .count()
+        };
+        assert_eq!(counts(&AuthContext::Local), 9);
+        assert_eq!(
+            counts(&AuthContext::Authenticated(make_token("admin", None))),
+            0
+        );
+        assert_eq!(
+            counts(&AuthContext::for_plugin("camera", vec!["*".into()])),
+            0
+        );
     }
 
     // --- is_remote logic ---

@@ -201,6 +201,13 @@ export async function runNativeInteractionSmoke(
             }
         }
         await waitFor(
+            () => !!root.querySelector('.folders-toggle') || visibleFolderRows(root).length > 0,
+            'seeded library folders did not appear',
+            timeoutMs,
+        );
+        const folders = root.querySelector('.folders-toggle[aria-expanded="false"]');
+        if (folders) dispatchPointerAction(root, folders, 'click', hitTest);
+        await waitFor(
             () => visibleFolderRows(root).length >= 1 && root.querySelectorAll('.thumb').length >= 2,
             'seeded folder and images did not render',
             timeoutMs,
@@ -241,6 +248,8 @@ export async function runNativeInteractionSmoke(
         );
         completed.push('recent-imports-click');
 
+        const disclosure = root.querySelector('.sidebar-filter:not([open]) > summary');
+        if (disclosure) dispatchPointerAction(root, disclosure, 'click', hitTest);
         const filterInput = requireElement<HTMLInputElement>(
             root,
             '.sidebar-filter-input',

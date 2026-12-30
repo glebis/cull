@@ -1,10 +1,8 @@
 <script lang="ts">
     import { convertFileSrc } from '@tauri-apps/api/core';
-    import { onMount } from 'svelte';
     import { lineageLayout, lineageImageScale, images, focusedIndex, focusedImageOverride, navigateTo, activeCollection, activeFolder, collections, showToast, requestTextInput, requestConfirm } from '$lib/stores';
     import { listLineageGroups, getLineageGroupImages, renameLineageGroup, dissolveLineageGroup, type LineageGroup, type ImageWithFile } from '$lib/api';
     import { resolveLineageImageFocus } from '$lib/lineage-utils';
-    import type { LineageLayout } from '$lib/stores';
     import { safeAssetPreviewPath } from '$lib/view-utils';
     import ContextMenu from './ContextMenu.svelte';
     import ActionMenu, { type ActionMenuItem } from './ActionMenu.svelte';
@@ -17,7 +15,7 @@
     let groupContextMenu = $state<{ group: LineageGroup; x: number; y: number; opener: HTMLElement | null } | null>(null);
 
     // Current images from the active context (collection/folder/all)
-    let contextImageIds = $derived(new Set($images.map(img => img.image.id)));
+    let scopeImages = $derived(new Map($images.map(img => [img.image.id, img])));
 
     // Display label for current scope
     let scopeLabel = $derived.by(() => {
@@ -29,21 +27,19 @@
         return 'All Images';
     });
 
-    onMount(async () => {
-        await loadGroups();
-    });
-
-    // Reload when folder/collection changes
+    let request = 0;
     $effect(() => {
-        // Track these reactive values
         void $activeFolder;
         void $activeCollection;
-        void $images.length;
-        loadGroups();
+        void loadGroups(scopeImages);
+        return () => { request++; };
     });
 
-    async function loadGroups() {
+    async function loadGroups(scope = scopeImages) {
+        const current = ++request;
         loading = true;
+        contextMenu = null;
+        groupContextMenu = null;
         try {
             const allGroups = await listLineageGroups();
             // Filter groups to only show those with images in current context
@@ -51,14 +47,15 @@
             const imgMap = new Map<string, ImageWithFile[]>();
 
             for (const group of allGroups) {
+                if (current !== request) return;
                 const imgs = await getLineageGroupImages(group.id);
-                const contextImgs = imgs.filter(img => contextImageIds.has(img.image.id));
-                if (contextImgs.length >= 2) {
-                    filtered.push({ ...group, image_count: contextImgs.length });
-                    imgMap.set(group.id, contextImgs);
+                if (imgs.length >= 2 && imgs.some(img => scope.has(img.image.id))) {
+                    filtered.push({ ...group, image_count: imgs.length });
+                    imgMap.set(group.id, imgs);
                 }
             }
 
+            if (current !== request) return;
             groups = filtered;
             groupImages = imgMap;
             if (filtered.length === 0) {
@@ -67,6 +64,10 @@
                 selectedGroupId = filtered[0].id;
             }
         } catch (e) {
+            if (current !== request) return;
+            groups = [];
+            groupImages = new Map();
+            showToast('Failed to load lineage groups', { type: 'error' });
             console.error('Failed to load lineage groups:', e);
         }
         loading = false;
@@ -84,22 +85,47 @@
         focusedImageOverride.set(target.focusedImageOverride);
     }
 
-    function openInLoupe(img: ImageWithFile) {
-        focusLineageImage(img);
-        navigateTo('loupe');
+    // A drive can go offline or a path can be reassigned after the strip loads.
+    let activation = 0;
+    async function activate(groupId: string, img: ImageWithFile, point?: { x: number; y: number }) {
+        if (unavailable(img)) return;
+        const generation = request;
+        const attempt = ++activation;
+        try {
+            const members = await getLineageGroupImages(groupId);
+            if (generation !== request || attempt !== activation) return;
+            const fresh = members.find(item => item.image.id === img.image.id);
+            if (!fresh || fresh.path !== img.path || unavailable(fresh) ||
+                !members.some(item => scopeImages.has(item.image.id))) {
+                showToast('This version changed or is unavailable', { type: 'warning' });
+                void loadGroups();
+                return;
+            }
+            if (point) {
+                contextMenu = { image: fresh, ...point };
+            } else {
+                focusLineageImage(fresh);
+                navigateTo('loupe');
+            }
+        } catch {
+            if (generation === request && attempt === activation) {
+                showToast('Could not verify this version', { type: 'error' });
+            }
+        }
     }
 
-    function openInLoupeByKey(e: KeyboardEvent, img: ImageWithFile) {
-        if (e.key !== 'Enter' && e.key !== ' ') return;
-        e.preventDefault();
-        openInLoupe(img);
+    function unavailable(img: ImageWithFile) {
+        if (img.missing_at != null) return 'Missing';
+        if (!img.path.trim()) return 'File unresolved';
+        const scoped = scopeImages.get(img.image.id);
+        if (scoped && (scoped.path !== img.path || scoped.missing_at != null)) return 'File unresolved';
+        return null;
     }
 
-    function handleImageContextMenu(e: MouseEvent, img: ImageWithFile) {
+    function handleImageContextMenu(e: MouseEvent, groupId: string, img: ImageWithFile) {
         e.preventDefault();
         e.stopPropagation();
-        focusLineageImage(img);
-        contextMenu = { image: img, x: e.clientX, y: e.clientY };
+        void activate(groupId, img, { x: e.clientX, y: e.clientY });
     }
 
     function thumbnailUrl(img: ImageWithFile): string {
@@ -190,6 +216,36 @@
     });
 </script>
 
+{#snippet member(groupId: string, img: ImageWithFile, comparison: boolean)}
+    {@const reason = unavailable(img)}
+    {@const previewUrl = reason ? '' : thumbnailUrl(img)}
+    {@const name = img.path.split('/').pop() || img.image.format || img.image.id}
+    {@const scope = scopeImages.has(img.image.id) ? 'In scope' : 'Outside scope'}
+    <button
+        class={comparison ? 'comparison-cell' : 'strip-thumb'}
+        disabled={!!reason}
+        title={img.path || img.image.id}
+        onclick={() => activate(groupId, img)}
+        oncontextmenu={(event) => handleImageContextMenu(event, groupId, img)}
+    >
+        {#if previewUrl}
+            <img src={previewUrl} alt="" loading="lazy" />
+        {:else}
+            <span class="preview-unavailable" class:large={comparison}>{reason ?? 'Preview unavailable'}</span>
+        {/if}
+        {#if img.selection?.decision === 'accept'}
+            <span class="badge accept">Accept</span>
+        {:else if img.selection?.decision === 'reject'}
+            <span class="badge reject">Reject</span>
+        {/if}
+        <span class="cell-name">{name}</span>
+        <span class="scope">{scope}</span>
+        {#if img.selection?.star_rating}
+            <span class="stars">{'★'.repeat(img.selection.star_rating)}</span>
+        {/if}
+    </button>
+{/snippet}
+
 <div class="lineage-view" style={`--lineage-thumb-size: ${Math.round(100 * $lineageImageScale)}px;`}>
     <div class="lineage-header">
         <h2>Lineage</h2>
@@ -206,14 +262,14 @@
     {:else if groups.length === 0}
         <div class="empty">
             <p>No lineage groups in <strong>{scopeLabel}</strong></p>
-            <p class="hint">Lineage appears when at least two variants are visible in this scope.</p>
+            <p class="hint">Select a folder or collection containing a member of a lineage group.</p>
         </div>
     {:else if $lineageLayout === 'timeline'}
         <!-- TIMELINE LAYOUT -->
         <div class="timeline-container">
             {#each groups as group (group.id)}
                 {@const imgs = groupImages.get(group.id) ?? []}
-                    <div class="timeline-strip">
+                <div class="timeline-strip">
                     <div class="strip-header" role="group" aria-label={`Lineage group: ${group.name}`} oncontextmenu={(event) => openGroupContextMenu(event, group)}>
                         <button
                             class="group-name"
@@ -234,33 +290,7 @@
                     </div>
                     <div class="strip-images">
                         {#each imgs as img, i (img.image.id)}
-                            {@const previewUrl = thumbnailUrl(img)}
-                            <div
-                                class="strip-thumb"
-                                onclick={() => openInLoupe(img)}
-                                onkeydown={(e) => openInLoupeByKey(e, img)}
-                                oncontextmenu={(e) => handleImageContextMenu(e, img)}
-                                role="button"
-                                tabindex="0"
-                            >
-                                {#if previewUrl}
-                                    <img
-                                        src={previewUrl}
-                                        alt=""
-                                        loading="lazy"
-                                    />
-                                {:else}
-                                    <div class="preview-unavailable">Preview unavailable</div>
-                                {/if}
-                                {#if img.selection?.decision === 'accept'}
-                                    <div class="badge accept">Accept</div>
-                                {:else if img.selection?.decision === 'reject'}
-                                    <div class="badge reject">Reject</div>
-                                {/if}
-                                {#if img.selection?.star_rating}
-                                    <div class="stars">{'★'.repeat(img.selection.star_rating)}</div>
-                                {/if}
-                            </div>
+                            {@render member(group.id, img, false)}
                             {#if i < imgs.length - 1}
                                 <span class="arrow">{'→'}</span>
                             {/if}
@@ -301,36 +331,7 @@
                 {@const imgs = groupImages.get(selectedGroupId) ?? []}
                 <div class="comparison-grid">
                     {#each imgs as img (img.image.id)}
-                        {@const previewUrl = thumbnailUrl(img)}
-                        <div
-                            class="comparison-cell"
-                            onclick={() => openInLoupe(img)}
-                            onkeydown={(e) => openInLoupeByKey(e, img)}
-                            oncontextmenu={(e) => handleImageContextMenu(e, img)}
-                            role="button"
-                            tabindex="0"
-                        >
-                            {#if previewUrl}
-                                <img
-                                    src={previewUrl}
-                                    alt=""
-                                    loading="lazy"
-                                />
-                            {:else}
-                                <div class="preview-unavailable large">Preview unavailable</div>
-                            {/if}
-                            {#if img.selection?.decision === 'accept'}
-                                <div class="badge accept">Accept</div>
-                            {:else if img.selection?.decision === 'reject'}
-                                <div class="badge reject">Reject</div>
-                            {/if}
-                            {#if img.selection?.star_rating}
-                                <div class="stars">{'★'.repeat(img.selection.star_rating)}</div>
-                            {/if}
-                            <div class="cell-name">
-                                {img.path.split('/').pop()}
-                            </div>
-                        </div>
+                        {@render member(selectedGroupId, img, true)}
                     {/each}
                 </div>
             {/if}
@@ -338,14 +339,15 @@
     {/if}
 </div>
 
-{#if contextMenu}
+<!-- Actions can finish after close. Each menu retains its own verified target. -->
+{#each contextMenu ? [contextMenu] : [] as menu (menu)}
     <ContextMenu
-        image={contextMenu.image}
-        x={contextMenu.x}
-        y={contextMenu.y}
-        onclose={() => contextMenu = null}
+        image={menu.image}
+        x={menu.x}
+        y={menu.y}
+        onclose={() => { if (contextMenu === menu) contextMenu = null; }}
     />
-{/if}
+{/each}
 
 {#if groupContextMenu}
     {#key groupContextMenu.group.id}
@@ -482,6 +484,19 @@
         overflow: hidden;
         padding-bottom: 4px;
     }
+    .strip-thumb, .comparison-cell {
+        width: var(--lineage-thumb-size);
+        background: var(--surface);
+        border: 0;
+        padding: 0;
+        font: inherit;
+    }
+    button:disabled { cursor: default; }
+    .scope, .cell-name {
+        display: block;
+        font-size: 10px;
+        color: var(--text-secondary);
+    }
     .strip-thumb {
         position: relative;
         flex-shrink: 0;
@@ -534,7 +549,7 @@
     .badge.reject { background: var(--red); color: var(--bg); }
     .stars {
         position: absolute;
-        bottom: 4px;
+        top: 24px;
         left: 4px;
         color: var(--orange);
         font-size: 10px;

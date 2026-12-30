@@ -169,3 +169,29 @@ describe('ContextMenu shortcut hints', () => {
         });
     });
 });
+
+describe('image menu keyboard boundary', () => {
+    it('keeps submenu and root keys out of navigation and preserves dismissal', async () => {
+        const close = vi.fn();
+        const view = vi.fn();
+        window.addEventListener('keydown', view);
+        try {
+            const { container } = render(ContextMenu, {
+                props: { image, x: 20, y: 20, onclose: close },
+            });
+            await waitFor(() => expect(container.querySelector('[data-submenu-key="rate"]')).toHaveFocus());
+            // Simulate native right-button release moving focus outside the menu.
+            (document.activeElement as HTMLElement).blur();
+            await fireEvent.keyDown(document.body, { key: 'ArrowRight' });
+            await waitFor(() => expect(container.querySelector('.submenu button')).toHaveFocus());
+            await fireEvent.keyDown(document.activeElement!, { key: 'ArrowLeft' });
+            for (const key of ['ArrowRight', 'ArrowDown', 'ArrowLeft', 'ArrowDown', 'ArrowUp', 'Escape']) {
+                await fireEvent.keyDown(document.activeElement!, { key });
+            }
+            expect(view).not.toHaveBeenCalled();
+            expect(close).toHaveBeenCalledTimes(1);
+        } finally {
+            window.removeEventListener('keydown', view);
+        }
+    });
+});

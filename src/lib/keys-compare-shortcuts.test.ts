@@ -102,4 +102,28 @@ describe('Compare image shortcuts', () => {
         expect(get(selectedIds)).toEqual(new Set());
         expect(mocks.undo).not.toHaveBeenCalled();
     });
+
+    it('uses vertical arrows for PDF pages and horizontal arrows for files in Loupe', () => {
+        mocks.commandForKeyboardEvent.mockReturnValue(null);
+        viewMode.set('loupe');
+        const pdf = image('pages');
+        pdf.image.format = 'PDF';
+        images.set([image('first'), pdf, image('last')]);
+        focusedIndex.set(1);
+        const prev = vi.fn(), next = vi.fn();
+        window.addEventListener('loupe-pdf-page-prev', prev);
+        window.addEventListener('loupe-pdf-page-next', next);
+        for (const key of ['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown']) {
+            handleKeydown(keyEvent(key));
+            expect(get(focusedIndex)).toBe(1);
+        }
+        expect(prev).toHaveBeenCalledTimes(2);
+        expect(next).toHaveBeenCalledTimes(2);
+        handleKeydown(keyEvent('ArrowRight'));
+        expect(get(focusedIndex)).toBe(2);
+        handleKeydown(keyEvent('ArrowUp'));
+        expect(get(focusedIndex)).toBe(1);
+        handleKeydown(keyEvent('ArrowLeft'));
+        expect(get(focusedIndex)).toBe(0);
+    });
 });

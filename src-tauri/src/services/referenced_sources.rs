@@ -1,6 +1,6 @@
 use crate::db_core::db::Database;
 use crate::db_core::import::sync_referenced_file_cancellable;
-use crate::db_core::models::ReferencedSource;
+use crate::db_core::models::{NewSessionEvent, ReferencedSource};
 use crate::services::asset_events::{log_asset_load_event, NewAssetLoadEvent};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -134,6 +134,34 @@ fn relative_string(root: &Path, path: &Path) -> Option<String> {
     path.strip_prefix(root)
         .ok()
         .map(|path| path.to_string_lossy().to_string())
+}
+
+fn record_unreadable_file(db: &Database, source_id: &str, path: &Path, stage: &str, error: &str) {
+    record_unreadable_device_file(db, path, error);
+    let extension = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .unwrap_or("")
+        .to_lowercase();
+    crate::safe_eprintln!(
+        "[device_scan_file_unreadable] stage={} extension={} error={}",
+        stage,
+        extension,
+        error
+    );
+    let _ = db.log_session_event(&NewSessionEvent {
+        session_id: None,
+        event_type: "device_scan_file_unreadable".to_string(),
+        actor_type: "system".to_string(),
+        actor_id: None,
+        subject_type: Some("referenced_source".to_string()),
+        subject_id: Some(source_id.to_string()),
+        payload_json: serde_json::json!({
+            "extension": extension,
+            "stage": stage,
+        })
+        .to_string(),
+    });
 }
 
 pub fn list_source_folders(
@@ -296,12 +324,7 @@ pub fn register_referenced_paths(
             if cancelled.load(Ordering::Relaxed) {
                 break;
             }
-            record_unreadable_device_file(db, path, &error);
-            crate::safe_eprintln!(
-                "[device scan] skipping unreadable file {}: {}",
-                path.display(),
-                error
-            );
+            record_unreadable_file(db, source_id, path, "register", &error);
             continue;
         }
         let path_string = path.to_string_lossy();
@@ -313,8 +336,12 @@ pub fn register_referenced_paths(
         };
         let thumbnail = crate::db_core::thumbnails::thumbnail_path(app_data_dir, &file.image_id);
         if !thumbnail.exists() {
-            crate::db_core::thumbnails::generate_thumbnail(path, app_data_dir, &file.image_id)
-                .map_err(|error| format!("Referenced indexing thumbnail failed: {error}"))?;
+            if let Err(error) =
+                generate_referenced_thumbnail(db, path, app_data_dir, &file.image_id)
+            {
+                record_unreadable_file(db, source_id, path, "thumbnail", &error);
+                continue;
+            }
         }
         let relative = relative_string(&root, path)
             .ok_or_else(|| "Indexed file escaped referenced source".to_string())?;
@@ -327,12 +354,38 @@ pub fn register_referenced_paths(
     Ok(image_ids)
 }
 
+fn generate_referenced_thumbnail(
+    db: &Database,
+    path: &Path,
+    app_data_dir: &Path,
+    image_id: &str,
+) -> Result<PathBuf, String> {
+    let extension = path.extension().and_then(|ext| ext.to_str()).unwrap_or("");
+    if crate::extensions::is_raw_extension(extension) {
+        let decoded = crate::db_core::image_decode::decode_image(
+            path,
+            crate::db_core::import::is_module_raw_enabled(db),
+        )?;
+        crate::db_core::thumbnails::generate_thumbnail_from_image(
+            &decoded.image,
+            app_data_dir,
+            image_id,
+        )
+    } else if crate::extensions::is_document_extension(extension) {
+        crate::db_core::thumbnails::generate_document_thumbnail(path, app_data_dir, image_id)
+    } else {
+        crate::db_core::thumbnails::generate_thumbnail(path, app_data_dir, image_id)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::db_core::models::{ReferencedSource, ReferencedSourceKind};
     use crate::services::asset_events::get_asset_load_events;
+    use image::codecs::jpeg::JpegEncoder;
     use std::fs;
+    use std::io::Cursor;
     use tempfile::tempdir;
 
     fn setup() -> (tempfile::TempDir, Database, ReferencedSource) {
@@ -491,6 +544,122 @@ mod tests {
             .as_deref()
             .unwrap_or_default()
             .contains(&dir.path().to_string_lossy().to_string()));
+    }
+
+    #[test]
+    fn discovery_ignores_appledouble_image_companions() {
+        let (dir, db, source) = setup();
+        let dcim = dir.path().join("DCIM");
+        fs::create_dir_all(&dcim).unwrap();
+        fs::write(dcim.join("photo.JPG"), []).unwrap();
+        fs::write(dcim.join("._photo.JPG"), b"AppleDouble metadata").unwrap();
+        let request = OpenReferencedFolder {
+            source_id: source.id,
+            relative_path: "DCIM".into(),
+            recursive: false,
+            cursor: None,
+            limit: 50,
+        };
+
+        let (page, _) = discover_folder_page(&db, &request).unwrap();
+
+        assert_eq!(page.requested_paths, vec!["DCIM/photo.JPG"]);
+    }
+
+    #[test]
+    fn unreadable_image_does_not_abort_other_images_in_the_page() {
+        let (dir, db, source) = setup();
+        let app_data_dir = dir.path().join("app-data");
+        let first_path = dir.path().join("01-valid.jpg");
+        let broken_path = dir.path().join("02-broken.jpg");
+        let last_path = dir.path().join("03-valid.jpg");
+        image::RgbImage::from_pixel(8, 8, image::Rgb([10, 20, 30]))
+            .save(&first_path)
+            .unwrap();
+        fs::write(&broken_path, b"not a jpeg").unwrap();
+        image::RgbImage::from_pixel(8, 8, image::Rgb([40, 50, 60]))
+            .save(&last_path)
+            .unwrap();
+        let paths = vec![first_path, broken_path, last_path]
+            .into_iter()
+            .map(fs::canonicalize)
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        let cancelled = Arc::new(AtomicBool::new(false));
+
+        let image_ids =
+            register_referenced_paths(&db, &app_data_dir, &source.id, &paths, &cancelled).unwrap();
+
+        assert_eq!(image_ids.len(), 2);
+        let events = db.list_session_events(None, 10).unwrap();
+        let unreadable = events
+            .iter()
+            .find(|event| event.event_type == "device_scan_file_unreadable")
+            .expect("the skipped file should leave a diagnostic event");
+        assert_eq!(unreadable.subject_id.as_deref(), Some(source.id.as_str()));
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&unreadable.payload_json).unwrap(),
+            serde_json::json!({"extension": "jpg", "stage": "register"})
+        );
+        assert!(!unreadable
+            .payload_json
+            .contains(dir.path().to_string_lossy().as_ref()));
+    }
+
+    #[test]
+    fn unchanged_raf_regenerates_a_missing_thumbnail_with_raw_support() {
+        let (dir, db, source) = setup();
+        let image_path = dir.path().join("photo.raf");
+        let app_data_dir = dir.path().join("app-data");
+        fs::write(&image_path, test_raf_bytes()).unwrap();
+        let image_path = fs::canonicalize(image_path).unwrap();
+        let cancelled = Arc::new(AtomicBool::new(false));
+
+        let image_ids = register_referenced_paths(
+            &db,
+            &app_data_dir,
+            &source.id,
+            std::slice::from_ref(&image_path),
+            &cancelled,
+        )
+        .unwrap();
+        let image_id = image_ids.first().unwrap();
+        let thumbnail = crate::db_core::thumbnails::thumbnail_path(&app_data_dir, image_id);
+        assert!(thumbnail.exists());
+        crate::db_core::thumbnails::remove_thumbnails_for_image(&app_data_dir, image_id);
+
+        register_referenced_paths(
+            &db,
+            &app_data_dir,
+            &source.id,
+            std::slice::from_ref(&image_path),
+            &cancelled,
+        )
+        .unwrap();
+
+        assert!(thumbnail.exists());
+    }
+
+    fn test_raf_bytes() -> Vec<u8> {
+        let image = image::RgbImage::from_pixel(8, 8, image::Rgb([90, 120, 150]));
+        let mut jpeg = Vec::new();
+        image::DynamicImage::ImageRgb8(image)
+            .write_with_encoder(JpegEncoder::new(&mut Cursor::new(&mut jpeg)))
+            .unwrap();
+        let jpeg_offset = 100u32;
+        let mut raf = Vec::new();
+        raf.extend_from_slice(b"FUJIFILMCCD-RAW ");
+        raf.extend_from_slice(b"0201");
+        raf.resize(28, 0);
+        let mut model = b"TEST CAMERA".to_vec();
+        model.resize(32, 0);
+        raf.extend_from_slice(&model);
+        raf.resize(84, 0);
+        raf.extend_from_slice(&jpeg_offset.to_be_bytes());
+        raf.extend_from_slice(&(jpeg.len() as u32).to_be_bytes());
+        raf.resize(jpeg_offset as usize, 0);
+        raf.extend_from_slice(&jpeg);
+        raf
     }
 
     #[test]

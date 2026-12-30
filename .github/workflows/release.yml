@@ -21,7 +21,7 @@ concurrency:
 jobs:
   release-gate:
     name: Release gate
-    runs-on: macos-14
+    runs-on: macos-15
     outputs:
       version: ${{ steps.release_gate.outputs.version }}
       tag: ${{ steps.release_gate.outputs.tag }}
@@ -166,7 +166,7 @@ jobs:
   signed-build:
     name: Signed build without publication
     needs: release-gate
-    runs-on: macos-14
+    runs-on: macos-15
     outputs:
       artifact-name: cull-signed-${{ github.run_id }}-${{ needs.release-gate.outputs.sha }}
       artifact-id: ${{ steps.upload_signed.outputs.artifact-id }}
@@ -297,7 +297,7 @@ jobs:
   verify-artifact:
     name: Exact artifact verification
     needs: [release-gate, signed-build]
-    runs-on: macos-14
+    runs-on: macos-15
     permissions:
       contents: read
       actions: read
@@ -442,7 +442,7 @@ jobs:
       needs.release-gate.outputs.publish-eligible == 'true' &&
       (needs.release-gate.outputs.event == 'tag' ||
       needs.release-gate.outputs.event == 'dispatch')
-    runs-on: macos-14
+    runs-on: macos-15
     environment: release-publish
     permissions:
       contents: write

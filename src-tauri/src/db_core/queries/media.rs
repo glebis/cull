@@ -174,8 +174,34 @@ impl Database {
         rows.collect()
     }
 
+    // Readers in Loupe and Preview Display must never see a partially indexed document.
+    pub fn replace_pdf_pages(
+        &self,
+        asset_id: &str,
+        title: Option<&str>,
+        pages: &[PdfPage],
+    ) -> Result<()> {
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction()?;
+        tx.execute(
+            "UPDATE media_assets SET page_count = ?1, title = COALESCE(?2, title) WHERE id = ?3",
+            params![pages.len() as i64, title, asset_id],
+        )?;
+        tx.execute(
+            "DELETE FROM pdf_pages WHERE media_asset_id = ?1",
+            params![asset_id],
+        )?;
+        for page in pages {
+            Self::write_pdf_page(&tx, page)?;
+        }
+        tx.commit()
+    }
+
     pub fn upsert_pdf_page(&self, page: &PdfPage) -> Result<()> {
-        let conn = self.conn.lock();
+        Self::write_pdf_page(&self.conn.lock(), page)
+    }
+
+    fn write_pdf_page(conn: &rusqlite::Connection, page: &PdfPage) -> Result<()> {
         conn.execute(
             "INSERT OR REPLACE INTO pdf_pages (
                 id, media_asset_id, page_index, width_points, height_points,
@@ -203,6 +229,17 @@ impl Database {
             params![media_asset_id],
         )?;
         Ok(deleted as u32)
+    }
+
+    pub fn presentation_page(
+        &self,
+        image: &str,
+        index: u32,
+    ) -> Result<Option<(u32, Option<f64>, Option<f64>)>> {
+        self.conn.lock().query_row(
+            "SELECT a.page_count,p.width_points,p.height_points FROM media_assets a JOIN pdf_pages p ON p.media_asset_id=a.id WHERE a.primary_image_id=?1 AND p.page_index=?2",
+            params![image,index], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?))
+        ).optional()
     }
 
     pub fn list_pdf_pages(&self, media_asset_id: &str) -> Result<Vec<PdfPage>> {

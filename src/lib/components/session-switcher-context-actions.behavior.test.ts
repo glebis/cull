@@ -80,7 +80,8 @@ describe('SessionSwitcher context action behavior', () => {
         cleanup();
         render(SessionSwitcher);
         await waitFor(() => expect(apiMocks.listSessions).toHaveBeenCalledTimes(3));
-        await user.click(screen.getByRole('button', { name: /All Images/ }));
+        await user.click(screen.getByRole('button', { name: /Sessions/, expanded: false }));
+        expect(screen.getByRole('button', { name: 'All Images' })).toBeVisible();
         expect(screen.queryByRole('button', { name: /Review/ })).not.toBeInTheDocument();
     });
 
@@ -105,7 +106,8 @@ describe('SessionSwitcher context action behavior', () => {
         cleanup();
         render(SessionSwitcher);
         await waitFor(() => expect(apiMocks.listSessions).toHaveBeenCalledTimes(3));
-        await user.click(screen.getByRole('button', { name: /All Images/ }));
+        await user.click(screen.getByRole('button', { name: /Sessions/, expanded: false }));
+        expect(screen.getByRole('button', { name: 'All Images' })).toBeVisible();
         expect(screen.queryByRole('button', { name: /Review/ })).not.toBeInTheDocument();
     });
 

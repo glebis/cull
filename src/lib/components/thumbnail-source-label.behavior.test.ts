@@ -4,7 +4,8 @@ import '@testing-library/jest-dom/vitest';
 import { cleanup, render, screen } from '@testing-library/svelte';
 
 vi.mock('@tauri-apps/api/core', () => ({ convertFileSrc: (path: string) => `asset://${path}` }));
-vi.mock('$lib/api', () => ({
+vi.mock('$lib/api', async (importOriginal) => ({
+    isRawFormat: (await importOriginal<typeof import('$lib/api')>()).isRawFormat,
     getMediaAssetForImage: vi.fn().mockResolvedValue(null),
     regenerateSingleThumbnail: vi.fn(),
 }));

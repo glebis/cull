@@ -204,17 +204,48 @@ fn dedupe_preserving_order(image_ids: &[String]) -> Vec<String> {
 }
 
 pub struct ActionManager {
-    // cursor_seq tracks where we are in the stack.
-    // None means we're at the top of the stack (no undone actions).
-    // Some(seq) means the record at seq was the last undone action.
-    cursor_seq: Mutex<Option<i64>>,
+    pub(super) operation: Mutex<()>,
     max_depth: usize,
+}
+
+// The cursor is the first undone sequence, or NULL at the top. Always
+// read it from SQLite, including after a restart or another manager's write.
+pub(super) fn position(conn: &Connection) -> Result<Option<i64>, String> {
+    conn.query_row(
+        "SELECT next_redo FROM undo_position WHERE singleton=1",
+        [],
+        |row| row.get(0),
+    )
+    .map_err(|e| e.to_string())
+}
+
+pub(super) fn move_to(conn: &Connection, next: Option<i64>) -> Result<(), String> {
+    if conn
+        .execute(
+            "UPDATE undo_position SET next_redo=?1 WHERE singleton=1",
+            [next],
+        )
+        .map_err(|e| e.to_string())?
+        != 1
+    {
+        return Err("Missing undo position".into());
+    }
+    Ok(())
+}
+
+pub(super) fn truncate_redo(conn: &Connection) -> Result<(), String> {
+    if let Some(seq) = position(conn)? {
+        move_to(conn, None)?;
+        conn.execute("DELETE FROM undo_records WHERE seq >= ?1", [seq])
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 impl ActionManager {
     pub fn new() -> Self {
         Self {
-            cursor_seq: Mutex::new(None),
+            operation: Mutex::new(()),
             max_depth: 200,
         }
     }
@@ -264,19 +295,13 @@ impl ActionManager {
         };
 
         // 2. Lock cursor position, then perform mutation + undo record insert in one transaction
-        let mut cursor = self.cursor_seq.lock().unwrap();
+        let _operation = self.operation.lock().unwrap();
 
         let mut conn = db.conn.lock();
         let tx = conn.savepoint().map_err(|e| e.to_string())?;
 
         // Clear redo branch if cursor is pointing to an undone record
-        if let Some(cur_seq) = *cursor {
-            tx.execute(
-                "DELETE FROM undo_records WHERE seq >= ?1",
-                rusqlite::params![cur_seq],
-            )
-            .map_err(|e| e.to_string())?;
-        }
+        truncate_redo(&tx)?;
 
         // Perform the actual mutation
         match &action {
@@ -317,9 +342,6 @@ impl ActionManager {
         .map_err(|e| e.to_string())?;
 
         tx.commit().map_err(|e| e.to_string())?;
-
-        // Move cursor back to top of stack
-        *cursor = None;
 
         // Release conn lock before pruning (prune_oldest_undo_records takes its own lock)
         drop(conn);
@@ -369,7 +391,7 @@ impl ActionManager {
         }
         let requested = dedupe_preserving_order(&requested);
 
-        let mut cursor = self.cursor_seq.lock().unwrap();
+        let _operation = self.operation.lock().unwrap();
         let mut conn = db.conn.lock();
         let tx = conn.savepoint().map_err(|e| e.to_string())?;
 
@@ -475,13 +497,7 @@ impl ActionManager {
         };
 
         // Clear redo branch only now that we know the group is effective.
-        if let Some(cur_seq) = *cursor {
-            tx.execute(
-                "DELETE FROM undo_records WHERE seq >= ?1",
-                rusqlite::params![cur_seq],
-            )
-            .map_err(|e| e.to_string())?;
-        }
+        truncate_redo(&tx)?;
 
         let record_id = Uuid::new_v4().to_string();
         let now = Utc::now().to_rfc3339();
@@ -498,7 +514,7 @@ impl ActionManager {
         extra(&tx, changed_count)?;
 
         tx.commit().map_err(|e| e.to_string())?;
-        *cursor = None;
+
         drop(conn);
         let _ = db.prune_oldest_undo_records(self.max_depth);
 
@@ -516,10 +532,11 @@ impl ActionManager {
     /// Like `undo`, but returns the full undone record so callers can react
     /// (for example emitting `selection-run:updated` for shortlist actions).
     pub fn undo_record(&self, db: &Database) -> Result<Option<UndoRecord>, String> {
-        let mut cursor = self.cursor_seq.lock().unwrap();
+        let _operation = self.operation.lock().unwrap();
 
+        let cursor = position(&db.conn.lock())?;
         // Find the record to undo
-        let target_seq = match *cursor {
+        let target_seq = match cursor {
             None => {
                 // At top of stack — undo the most recent record
                 db.get_max_undo_seq().map_err(|e| e.to_string())?
@@ -552,22 +569,13 @@ impl ActionManager {
             None => return Ok(None),
         };
 
-        // Apply the before state
-        self.apply_state(
-            db,
-            &record.action_type,
-            &record.before_json,
-            &record.after_json,
-        )?;
-
-        // Move cursor to target (the record we just undid)
-        *cursor = Some(target_seq);
-
+        self.replay(db, &record, cursor, Some(target_seq), false)?;
         Ok(Some(record))
     }
 
     pub fn undoable_count(&self, db: &Database) -> Result<u32, String> {
-        let cursor = *self.cursor_seq.lock().unwrap();
+        let _operation = self.operation.lock().unwrap();
+        let cursor = position(&db.conn.lock())?;
         let conn = db.conn.lock();
         let count: i64 = match cursor {
             None => conn.query_row("SELECT COUNT(*) FROM undo_records", [], |row| row.get(0)),
@@ -621,9 +629,10 @@ impl ActionManager {
 
     /// Like `redo`, but returns the full redone record for event emission.
     pub fn redo_record(&self, db: &Database) -> Result<Option<UndoRecord>, String> {
-        let mut cursor = self.cursor_seq.lock().unwrap();
+        let _operation = self.operation.lock().unwrap();
 
-        let cur_seq = match *cursor {
+        let cursor = position(&db.conn.lock())?;
+        let cur_seq = match cursor {
             None => return Ok(None), // Already at top, nothing to redo
             Some(s) => s,
         };
@@ -637,14 +646,6 @@ impl ActionManager {
             None => return Ok(None),
         };
 
-        // Apply the after state
-        self.apply_state(
-            db,
-            &record.action_type,
-            &record.after_json,
-            &record.before_json,
-        )?;
-
         // Move cursor up — find next record above current, or go to None (top)
         let conn = db.conn.lock();
         let next_seq: Option<i64> = conn
@@ -656,20 +657,41 @@ impl ActionManager {
             .map_err(|e| e.to_string())?;
         drop(conn);
 
-        match next_seq {
-            Some(ns) => *cursor = Some(ns),
-            None => *cursor = None,
-        }
-
+        self.replay(db, &record, cursor, next_seq, true)?;
         Ok(Some(record))
     }
 
+    fn replay(
+        &self,
+        db: &Database,
+        record: &UndoRecord,
+        cursor: Option<i64>,
+        next: Option<i64>,
+        redo: bool,
+    ) -> Result<(), String> {
+        if record.action_type == "locate_folder" {
+            return super::folder_recovery::replay(db, record, cursor, next, redo);
+        }
+        let (target, expected) = if redo {
+            (&record.after_json, &record.before_json)
+        } else {
+            (&record.before_json, &record.after_json)
+        };
+        self.apply_state(db, &record.action_type, target, expected)?;
+        move_to(&db.conn.lock(), next)
+    }
+
+    pub(super) fn depth_limit(&self) -> usize {
+        self.max_depth
+    }
+
     pub fn status(&self, db: &Database) -> UndoStatus {
-        let cursor = self.cursor_seq.lock().unwrap();
+        let _operation = self.operation.lock().unwrap();
+        let cursor = position(&db.conn.lock()).unwrap_or(None);
         let total = db.count_undo_records().unwrap_or(0);
         let max_seq = db.get_max_undo_seq().ok().flatten();
 
-        let (can_undo, undo_label) = match *cursor {
+        let (can_undo, undo_label) = match cursor {
             None => {
                 // At top — can undo if there are records
                 if let Some(ms) = max_seq {
@@ -707,7 +729,7 @@ impl ActionManager {
             }
         };
 
-        let (can_redo, redo_label) = match *cursor {
+        let (can_redo, redo_label) = match cursor {
             None => (false, None),
             Some(cur) => {
                 let label = db
@@ -738,17 +760,11 @@ impl ActionManager {
         affected_ids: String,
         has_file_backup: bool,
     ) -> Result<ActionResult, String> {
-        let mut cursor = self.cursor_seq.lock().unwrap();
+        let _operation = self.operation.lock().unwrap();
         let mut conn = db.conn.lock();
         let tx = conn.savepoint().map_err(|e| e.to_string())?;
 
-        if let Some(cur_seq) = *cursor {
-            tx.execute(
-                "DELETE FROM undo_records WHERE seq >= ?1",
-                rusqlite::params![cur_seq],
-            )
-            .map_err(|e| e.to_string())?;
-        }
+        truncate_redo(&tx)?;
 
         let record_id = Uuid::new_v4().to_string();
         let now = Utc::now().to_rfc3339();
@@ -761,7 +777,7 @@ impl ActionManager {
         .map_err(|e| e.to_string())?;
 
         tx.commit().map_err(|e| e.to_string())?;
-        *cursor = None;
+
         drop(conn);
 
         let _ = db.prune_oldest_undo_records(self.max_depth);

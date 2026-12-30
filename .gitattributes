@@ -1,3 +1,5 @@
 
 # Use bd merge for beads JSONL files
 .beads/issues.jsonl merge=beads
+
+src-tauri/tests/fixtures/pdf/*.pdf binary

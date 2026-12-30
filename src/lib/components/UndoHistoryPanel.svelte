@@ -41,19 +41,23 @@
         selectedCount = selectedCount === index + 1 ? 0 : index + 1;
     }
     function closeHistory() { undoHistoryOpen.set(false); }
+    let requestId = 0;
     async function loadHistory() {
+        const current = ++requestId;
         loading = true; error = null;
         try {
             const [rows, activity] = await Promise.all([listUndoHistory(40), getActivityContext(null, 40)]);
+            if (requestId !== current) return;
+            if (undoHistory[0]?.record.id !== rows[0]?.record.id) selectedCount = 0;
             undoHistory = rows;
             selectedCount = Math.min(selectedCount, selectableCount());
             const undoRows = rows.map(entry => entry.record);
             activityEvents = filterUndoBackedActivity(activity.recent_events, undoRows);
-        } catch (e) { error = String(e); } finally { loading = false; }
+        } catch (e) { if (current === requestId) error = String(e); } finally { if (current === requestId) loading = false; }
     }
     async function performUndo() {
         const count = selectedCount || 1;
-        if (working || !undoHistory[0]?.can_undo) return;
+        if (working || loading || error || !undoHistory[0]?.can_undo) return;
         working = true;
         try {
             const result = await undoMany(count);
@@ -63,7 +67,7 @@
         } catch (e) { showToast('Undo failed', { detail: String(e), type: 'error', duration: 6000 }); } finally { working = false; }
     }
     async function performRedo() {
-        if (working) return; working = true;
+        if (working || loading || error) return; working = true;
         try { const label = await redo(); if (label) { showToast(`Redone: ${label}`, { type: 'info' }); await loadHistory(); window.dispatchEvent(new CustomEvent('reload-images')); } }
         catch (e) { showToast('Redo failed', { detail: String(e), type: 'error' }); } finally { working = false; }
     }
@@ -75,7 +79,7 @@
 <div class="history-backdrop" role="dialog" aria-modal="true" aria-label="Action history" tabindex="-1" onclick={closeHistory} onkeydown={(e) => e.key === 'Escape' && closeHistory()}>
 <section class="history-panel" role="presentation" onclick={(e) => e.stopPropagation()}>
     <header class="history-head"><div><h2>Action History</h2><p>Choose one or more recent actions to undo</p></div><div class="head-actions"><button onclick={loadHistory} disabled={loading}>Refresh</button><button onclick={closeHistory} aria-label="Close history">×</button></div></header>
-    <div class="history-toolbar"><button class="undo" onclick={performUndo} disabled={working || !undoHistory[0]?.can_undo}>{selectedCount ? `Undo ${selectedCount} actions` : 'Undo latest'}</button><button class="redo" onclick={performRedo} disabled={working}>Redo</button><span>{selectedCount ? `${selectedCount} newest actions selected` : 'Select a row to undo through it'}</span></div>
+    <div class="history-toolbar"><button class="undo" onclick={performUndo} disabled={working || loading || !!error || !undoHistory[0]?.can_undo}>{selectedCount ? `Undo ${selectedCount} actions` : 'Undo latest'}</button><button class="redo" onclick={performRedo} disabled={working || loading || !!error}>Redo</button><span>{selectedCount ? `${selectedCount} newest actions selected` : 'Select a row to undo through it'}</span></div>
     {#if loading}<p class="history-state">Loading history…</p>
     {:else if error}<p class="history-state error">Failed to load history: {error}</p>
     {:else if undoHistory.length === 0 && activityEvents.length === 0}<div class="history-empty" role="status"><svg class="history-empty-image" viewBox="0 0 160 112" role="img" aria-label="Empty action timeline"><rect x="18" y="18" width="124" height="76" rx="4"/><path d="M46 36h68M46 56h48M46 76h58"/></svg><h3>No undoable actions yet</h3><p>Recorded actions will appear here.</p></div>

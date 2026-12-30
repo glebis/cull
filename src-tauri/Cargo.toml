@@ -18,6 +18,13 @@ codegen-units = 1
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
+# Keep sensor decoding and display encoding practical in local debug builds.
+[profile.dev.package.image]
+opt-level = 3
+
+[profile.dev.package.rsraw-sys]
+opt-level = 3
+
 [lib]
 # The `_lib` suffix may seem redundant but it is necessary
 # to make the lib name unique and wouldn't conflict with the bin name.
@@ -31,14 +38,17 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 test-support = []
 
 [build-dependencies]
+cc = "1"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+quick-xml = { version = "0.39", features = ["serialize"] }
+tiff = { version = "0.11.3", default-features = false }
 tauri = { version = "2", features = ["protocol-asset", "tray-icon"] }
 tauri-plugin-opener = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-rusqlite = { version = "0.40", features = ["bundled"] }
+rusqlite = { version = "0.41", features = ["bundled"] }
 sha2 = "0.11"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif", "bmp", "tiff", "ico"] }
 walkdir = "2"
@@ -51,9 +61,9 @@ ndarray = "0.17"
 reqwest = { version = "0.13", features = ["stream", "json"] }
 futures-util = "0.3"
 base64 = "0.23"
-tokio = { version = "1", features = ["time", "net", "io-util", "io-std", "rt", "rt-multi-thread", "macros", "process"] }
+tokio = { version = "1", features = ["time", "net", "io-util", "io-std", "rt", "rt-multi-thread", "macros", "process", "sync"] }
 tauri-plugin-single-instance = "2"
-tauri-plugin-updater = "2"
+tauri-plugin-updater = "2.14.1"
 tauri-plugin-process = "2"
 regex = "1"
 keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service"] }
@@ -93,7 +103,7 @@ core-foundation = "0.10"
 objc2 = { version = "0.6", features = ["exception"] }
 objc2-app-kit = { version = "0.3", features = ["NSApplication", "NSImage", "NSPasteboard", "NSPasteboardItem", "NSResponder", "NSSharingService", "NSView", "NSWindow", "NSWorkspace"] }
 objc2-foundation = { version = "0.3", features = ["NSArray", "NSError", "NSFileManager", "NSGeometry", "NSLocale", "NSObject", "NSString", "NSProcessInfo", "NSThread", "NSURL", "NSValue", "block2"] }
-objc2-vision = { version = "0.3.2", default-features = false, features = ["std", "VNObservation", "VNRecognizeTextRequest", "VNRequest", "VNRequestHandler", "VNTypes"] }
+objc2-vision = { version = "0.3.2", default-features = false, features = ["std", "VNDetectFaceLandmarksRequest", "VNFaceLandmarks", "objc2-core-foundation", "VNObservation", "VNRecognizeTextRequest", "VNRequest", "VNRequestHandler", "VNTypes"] }
 objc2-speech = "0.3"
 objc2-avf-audio = "0.3"
 block2 = "0.6"

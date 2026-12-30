@@ -192,9 +192,9 @@ pub enum CliCommand {
     },
 }
 
-pub fn run_headless_if_requested(args: &CliArgs) -> Option<i32> {
+pub fn run_headless_if_requested(args: &CliArgs, identifier: &str) -> Option<i32> {
     args.command.as_ref()?;
-    Some(match execute_headless(args) {
+    Some(match execute_headless(args, identifier) {
         Ok(value) => {
             output::print_success(args.json, &value);
             0
@@ -206,8 +206,8 @@ pub fn run_headless_if_requested(args: &CliArgs) -> Option<i32> {
     })
 }
 
-fn execute_headless(args: &CliArgs) -> Result<Value, String> {
-    let ctx = HeadlessContext::from_args(args)?;
+fn execute_headless(args: &CliArgs, identifier: &str) -> Result<Value, String> {
+    let ctx = HeadlessContext::from_args(args, identifier)?;
 
     match args.command.as_ref().expect("checked by caller") {
         CliCommand::CallTool {
@@ -657,7 +657,7 @@ mod tests {
         ])
         .unwrap();
 
-        let result = execute_headless(&args).unwrap();
+        let result = execute_headless(&args, "test.cull").unwrap();
         let matches = result.as_array().unwrap();
         assert_eq!(matches.len(), 2);
         assert_eq!(matches[0]["image_id"], "near");
@@ -712,7 +712,7 @@ mod tests {
         ])
         .unwrap();
 
-        let result = execute_headless(&args).unwrap();
+        let result = execute_headless(&args, "test.cull").unwrap();
         let matches = result.as_array().unwrap();
         assert_eq!(matches.len(), 1);
         assert_eq!(matches[0]["image_id"], "img1");
@@ -745,7 +745,7 @@ mod tests {
         ])
         .unwrap();
 
-        let result = execute_headless(&args).unwrap();
+        let result = execute_headless(&args, "test.cull").unwrap();
         assert_eq!(result["image_id"], "img1");
         assert_eq!(result["rating"], 5);
         let db = crate::db_core::db::Database::open(&db_path).unwrap();

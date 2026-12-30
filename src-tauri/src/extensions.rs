@@ -33,6 +33,13 @@ pub fn is_raw_extension(ext: &str) -> bool {
 }
 
 pub fn is_image_path(path: &Path, module_raw: bool) -> bool {
+    if path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.starts_with("._"))
+    {
+        return false;
+    }
     path.extension()
         .and_then(|ext| ext.to_str())
         .map(|ext| {
@@ -133,6 +140,12 @@ mod tests {
         assert!(is_image_path(Path::new("photo.raf"), true));
         assert!(is_image_path(Path::new("photo.RAF"), true));
         assert!(!is_image_path(Path::new("doc.txt"), true));
+    }
+
+    #[test]
+    fn is_image_path_rejects_appledouble_companion_files() {
+        assert!(!is_image_path(Path::new("._photo.JPG"), false));
+        assert!(!is_image_path(Path::new("DCIM/._photo.RAF"), true));
     }
 
     #[test]

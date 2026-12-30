@@ -26,6 +26,11 @@ unused-ignored-advisory = "warn"
 # Cargo.lock, so the shared audit script forwards this same ignore list to
 # cargo-audit. Review before enabling Linux release targets.
 ignore = [
+    # Maintenance notice only. No patched chrono release exists. Cull uses it
+    # directly and through pdfium-render, rmcp, rsraw and schemars. Revisit
+    # when migrating timestamps and those dependency paths (imageview-mf8i). Other chrono
+    # advisories remain enforced.
+    "RUSTSEC-2026-0543", # chrono
     # Linux-only GTK3 stack pulled by Tauri/wry. Cull ships macOS bundles only;
     # accepted until Linux release work replaces or scopes these dependencies.
     "RUSTSEC-2024-0411", # gdkwayland-sys

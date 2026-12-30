@@ -7,10 +7,11 @@ const apiSource = readFileSync(join(process.cwd(), 'src/lib/api.ts'), 'utf8');
 
 describe('sidebar detected-object filters', () => {
     it('keeps detected classes under Filters after removing the AI Models block', () => {
-        const filters = source.indexOf('<div class="section-header">FILTERS</div>');
-        const detected = source.indexOf('DETECTED OBJECTS', filters);
+        const filters = source.indexOf('<summary>Filters');
+        const detected = source.indexOf('Detected objects', filters);
         expect(filters).toBeGreaterThan(-1);
         expect(detected).toBeGreaterThan(filters);
+        expect(detected).toBeLessThan(source.indexOf('</details>', filters));
         expect(source).not.toContain('AI MODELS');
         expect(source).toContain("window.addEventListener('detected-classes-changed'");
     });

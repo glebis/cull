@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
     clampFocusIndex,
+    loupeStep,
     clampThumbnailSize,
     nextComparePairIndex,
     prevComparePairIndex,
@@ -152,5 +153,13 @@ describe('computeColumnCount', () => {
     it('handles negative containerWidth', () => {
         // floor((-100+10)/(100+10)) = floor(-90/110) = floor(-0.818) = -1 → max(1, -1) = 1
         expect(computeColumnCount(-100, 100, 10)).toBe(1);
+    });
+});
+
+describe('Loupe and Today navigation', () => {
+    it('uses the same directions for arrows and letter shortcuts', () => {
+        expect(['ArrowLeft','ArrowUp','h','k'].map(loupeStep)).toEqual([-1,-1,-1,-1]);
+        expect(['ArrowRight','ArrowDown','l','j'].map(loupeStep)).toEqual([1,1,1,1]);
+        expect(loupeStep(' ')).toBe(0);
     });
 });

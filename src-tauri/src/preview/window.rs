@@ -54,3 +54,40 @@ fn slugify_monitor_name(name: &str) -> String {
     }
     slug.trim_matches('-').to_string()
 }
+
+/// Tauri provides names and physical geometry but no persistent hardware UUID.
+/// Accept a new geometry only for a unique named display.
+pub fn resolve_preview_monitor(
+    saved: &str,
+    candidates: &[(String, Option<String>)],
+) -> Option<usize> {
+    let mut exact = candidates
+        .iter()
+        .enumerate()
+        .filter(|(_, (key, _))| key == saved);
+    if let Some((index, _)) = exact.next() {
+        return exact.next().is_none().then_some(index);
+    }
+    let mut matching = candidates.iter().enumerate().filter(|(_, (_, name))| {
+        let Some(name) = name.as_deref() else {
+            return false;
+        };
+        let slug = slugify_monitor_name(name);
+        if slug.is_empty() {
+            return false;
+        }
+        let Some(rest) = saved.strip_prefix(&format!("{slug}-")) else {
+            return false;
+        };
+        let Some((pos, size)) = rest.rsplit_once('-') else {
+            return false;
+        };
+        let pair = |s: &str| {
+            s.split_once('x')
+                .is_some_and(|(x, y)| x.parse::<i32>().is_ok() && y.parse::<i32>().is_ok())
+        };
+        pair(pos) && pair(size)
+    });
+    let (index, _) = matching.next()?;
+    matching.next().is_none().then_some(index)
+}
