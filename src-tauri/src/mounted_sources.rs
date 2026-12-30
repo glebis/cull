@@ -2,7 +2,6 @@ use crate::db_core::db::Database;
 use crate::db_core::models::{ReferencedSource, ReferencedSourceKind};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -41,39 +40,108 @@ pub struct MountedSourceRefresh {
     pub offline_ids: Vec<String>,
 }
 
+// A path or label can be reused by an unrelated card. Never pick a winner
+// among clones, even when one happens to occupy the remembered path.
+fn unique_mount(mount: &MountedSource, all: &[MountedSource]) -> bool {
+    let Some(id) = mount.platform_volume_id.as_deref() else {
+        return false;
+    };
+    !id.trim().is_empty()
+        && id.trim() == id
+        && mount.mount_path.is_absolute()
+        && mount.mount_path.to_str().is_some()
+        && all
+            .iter()
+            .filter(|other| {
+                other
+                    .platform_volume_id
+                    .as_deref()
+                    .is_some_and(|other_id| other_id.trim().eq_ignore_ascii_case(id))
+            })
+            .count()
+            == 1
+        && all
+            .iter()
+            .filter(|other| other.mount_path == mount.mount_path)
+            .count()
+            == 1
+}
+
 pub fn refresh_mounted_sources(
     db: &Database,
     provider: &dyn MountedSourceProvider,
 ) -> Result<MountedSourceRefresh, String> {
     let discovered = provider.list_mounted_sources()?;
-    let remembered = db
+    let mut remembered = db
         .list_referenced_sources()
         .map_err(|err| err.to_string())?;
     let now = Utc::now().to_rfc3339();
     let mut online = Vec::with_capacity(discovered.len());
-    let mut observed_ids = HashSet::new();
-
-    for mounted in discovered {
-        let existing = mounted
-            .platform_volume_id
-            .as_deref()
-            .and_then(|volume_id| {
-                remembered
-                    .iter()
-                    .find(|source| source.platform_volume_id.as_deref() == Some(volume_id))
+    let mut mounts = Vec::new();
+    for mounted in discovered
+        .iter()
+        .filter(|mount| unique_mount(mount, &discovered))
+    {
+        let volume_id = mounted.platform_volume_id.as_deref().unwrap();
+        let mut matches = remembered.iter().enumerate().filter(|(_, source)| {
+            source
+                .platform_volume_id
+                .as_deref()
+                .is_some_and(|id| id.trim().eq_ignore_ascii_case(volume_id))
+        });
+        let existing = matches.next().map(|(index, _)| index);
+        if matches.next().is_some()
+            || existing.is_some_and(|index| {
+                let source = &remembered[index];
+                source.source_kind == ReferencedSourceKind::Folder
+                    || source
+                        .capacity_bytes
+                        .zip(mounted.capacity_bytes)
+                        .is_some_and(|(old, new)| old != new)
             })
-            .or_else(|| {
-                if mounted.platform_volume_id.is_some() {
-                    return None;
-                }
-                remembered.iter().find(|source| {
-                    source.platform_volume_id.is_none()
-                        && source.source_kind == mounted.kind
-                        && source.last_mount_path.as_deref()
-                            == Some(mounted.mount_path.to_string_lossy().as_ref())
-                })
-            });
+        {
+            continue;
+        }
+        mounts.push((mounted, existing));
+    }
 
+    // Retire stale paths before a replacement is published, even if a later
+    // reconnect fails or spends a long time verifying removable media.
+    let mut offline_ids = Vec::new();
+    for (index, source) in remembered.iter_mut().enumerate() {
+        let mut next = source.clone();
+        let available = if source.source_kind == ReferencedSourceKind::Folder {
+            let present = source
+                .last_mount_path
+                .as_deref()
+                .is_some_and(|path| std::path::Path::new(path).is_dir());
+            if present && source.offline_at.is_some() {
+                next.offline_at = None;
+                next.last_seen_at = now.clone();
+            }
+            present
+        } else {
+            let matched = mounts.iter().find(|(_, id)| *id == Some(index));
+            if matched.is_some_and(|(mount, _)| {
+                mount.mount_path.to_str() != source.last_mount_path.as_deref()
+            }) {
+                next.offline_at.get_or_insert_with(|| now.clone());
+            }
+            matched.is_some()
+        };
+        if !available {
+            next.offline_at.get_or_insert_with(|| now.clone());
+            offline_ids.push(source.id.clone());
+        }
+        if next != *source {
+            db.update_observed_source(source, &next)
+                .map_err(|err| err.to_string())?;
+            *source = next;
+        }
+    }
+
+    for (mounted, index) in mounts {
+        let existing = index.map(|index| &remembered[index]);
         let mut source = existing.cloned().unwrap_or_else(|| ReferencedSource {
             id: Uuid::new_v4().to_string(),
             platform_volume_id: mounted.platform_volume_id.clone(),
@@ -95,64 +163,34 @@ pub fn refresh_mounted_sources(
                 || source.offline_at.is_some());
         let metadata_changed = source.display_name != mounted.display_name
             || source.source_kind != mounted.kind
-            || source.capacity_bytes != mounted.capacity_bytes
+            || mounted.capacity_bytes.is_some() && source.capacity_bytes != mounted.capacity_bytes
             || source.settings_json != settings_json;
-        if needs_reconnect {
-            db.reconnect_referenced_source(
-                &source.id,
-                mounted.platform_volume_id.as_deref(),
-                &mounted.mount_path,
-                &now,
-            )
-            .map_err(|err| err.to_string())?;
-        }
         if is_new || needs_reconnect || metadata_changed {
-            source.display_name = mounted.display_name;
+            source.display_name = mounted.display_name.clone();
             source.last_mount_path = Some(mount_path);
-            source.source_kind = mounted.kind;
-            source.capacity_bytes = mounted.capacity_bytes;
+            source.source_kind = mounted.kind.clone();
+            source.capacity_bytes = mounted.capacity_bytes.or(source.capacity_bytes);
             source.settings_json = settings_json;
             source.last_seen_at = now.clone();
             source.offline_at = None;
-            db.upsert_referenced_source(&source)
+            if needs_reconnect {
+                db.reconnect_referenced_source(existing.unwrap(), &source, || {
+                    provider.list_mounted_sources().is_ok_and(|current| {
+                        current.contains(mounted) && unique_mount(mounted, &current)
+                    })
+                })
                 .map_err(|err| err.to_string())?;
+            } else if let Some(previous) = existing {
+                db.update_observed_source(previous, &source)
+                    .map_err(|err| err.to_string())?;
+            } else {
+                db.upsert_referenced_source(&source)
+                    .map_err(|err| err.to_string())?;
+            }
         }
-        observed_ids.insert(source.id.clone());
         online.push(source);
     }
 
-    let mut offline_ids = Vec::new();
-    for mut source in remembered {
-        if source.source_kind == ReferencedSourceKind::Folder {
-            let available = source
-                .last_mount_path
-                .as_deref()
-                .is_some_and(|path| std::path::Path::new(path).is_dir());
-            if available && source.offline_at.is_some() {
-                source.offline_at = None;
-                source.last_seen_at = now.clone();
-                db.upsert_referenced_source(&source)
-                    .map_err(|err| err.to_string())?;
-            } else if !available {
-                if source.offline_at.is_none() {
-                    source.offline_at = Some(now.clone());
-                    db.upsert_referenced_source(&source)
-                        .map_err(|err| err.to_string())?;
-                }
-                offline_ids.push(source.id);
-            }
-            continue;
-        }
-        if observed_ids.contains(&source.id) {
-            continue;
-        }
-        if source.offline_at.is_none() {
-            source.offline_at = Some(now.clone());
-            db.upsert_referenced_source(&source)
-                .map_err(|err| err.to_string())?;
-        }
-        offline_ids.push(source.id);
-    }
     online.sort_by(|a, b| {
         a.display_name
             .to_lowercase()
@@ -430,5 +468,85 @@ mod tests {
         let second = refresh_mounted_sources(&db, &fake).unwrap();
         assert_ne!(second.online[0].id, first.online[0].id);
         assert_eq!(second.offline_ids, vec![first.online[0].id.clone()]);
+    }
+    #[test]
+    fn ambiguous_or_unknown_mounts_never_reuse_the_remembered_card() {
+        let dir = tempdir().unwrap();
+        let db = Database::open(&dir.path().join("cull.db")).unwrap();
+        let fake = FakeProvider::default();
+        let card = mounted("vol", "/Volumes/CARD");
+        fake.set(vec![card.clone()]);
+        let first = refresh_mounted_sources(&db, &fake)
+            .unwrap()
+            .online
+            .remove(0);
+        let mut anonymous = card.clone();
+        anonymous.platform_volume_id = None;
+        let mut replacement = card.clone();
+        replacement.capacity_bytes = Some(42);
+        for mounts in [
+            vec![card.clone(), mounted("VOL", "/Volumes/CARD 1")],
+            vec![card.clone(), mounted("other", "/Volumes/CARD")],
+            vec![anonymous],
+            vec![mounted(" ", "/Volumes/CARD")],
+            vec![replacement],
+        ] {
+            fake.set(mounts);
+            let result = refresh_mounted_sources(&db, &fake).unwrap();
+            assert!(result.online.is_empty());
+            assert_eq!(result.offline_ids, vec![first.id.clone()]);
+            assert_eq!(db.list_referenced_sources().unwrap().len(), 1);
+        }
+        fake.set(vec![card]);
+        assert_eq!(
+            refresh_mounted_sources(&db, &fake).unwrap().online[0].id,
+            first.id
+        );
+    }
+
+    #[test]
+    fn anonymous_remembered_card_stays_offline_at_same_path() {
+        let dir = tempdir().unwrap();
+        let db = Database::open(&dir.path().join("cull.db")).unwrap();
+        let fake = FakeProvider::default();
+        let mut card = mounted("vol", "/Volumes/CARD");
+        fake.set(vec![card.clone()]);
+        let mut source = refresh_mounted_sources(&db, &fake)
+            .unwrap()
+            .online
+            .remove(0);
+        source.platform_volume_id = None;
+        db.upsert_referenced_source(&source).unwrap();
+        card.platform_volume_id = None;
+        fake.set(vec![card]);
+        let result = refresh_mounted_sources(&db, &fake).unwrap();
+        assert!(result.online.is_empty());
+        assert_eq!(result.offline_ids, vec![source.id]);
+    }
+    #[test]
+    fn clone_appearing_during_reconnect_leaves_old_path_offline() {
+        struct ChangingProvider(AtomicBool);
+        impl MountedSourceProvider for ChangingProvider {
+            fn list_mounted_sources(&self) -> Result<Vec<MountedSource>, String> {
+                let mut mounts = vec![mounted("vol", "/Volumes/NEW")];
+                if self.0.swap(true, Ordering::Relaxed) {
+                    mounts.push(mounted("vol", "/Volumes/OLD"));
+                }
+                Ok(mounts)
+            }
+        }
+        let dir = tempdir().unwrap();
+        let db = Database::open(&dir.path().join("cull.db")).unwrap();
+        let fake = FakeProvider::default();
+        fake.set(vec![mounted("vol", "/Volumes/OLD")]);
+        let old = refresh_mounted_sources(&db, &fake)
+            .unwrap()
+            .online
+            .remove(0);
+        assert!(refresh_mounted_sources(&db, &ChangingProvider(AtomicBool::new(false))).is_err());
+        let stored = db.list_referenced_sources().unwrap().remove(0);
+        assert_eq!(stored.id, old.id);
+        assert_eq!(stored.last_mount_path, old.last_mount_path);
+        assert!(stored.offline_at.is_some());
     }
 }
