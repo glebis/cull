@@ -56,6 +56,9 @@ describe('CI quality gate contract', () => {
     expect(ciWorkflow).toContain('packaged-interaction-smoke:');
     expect(ciWorkflow).toContain('bash tests/native/run-packaged-interaction-smoke.sh');
     expect(ciWorkflow).toContain('CULL_NATIVE_SMOKE_SHOTS: ${{ runner.temp }}/cull-native-interaction-smoke');
+    const smoke = read('tests/native/run-packaged-interaction-smoke.sh');
+    expect(smoke).toContain('CULL_NATIVE_INTERACTION_SMOKE=1');
+    expect(smoke).toContain('python3 "$repo_root/tests/native/recovery-disconnect.py" "$app_binary"');
     expect(ciWorkflow).toContain('if: always()');
     expect(ciWorkflow).toContain('name: packaged-interaction-smoke-${{ github.run_id }}');
   });

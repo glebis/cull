@@ -585,6 +585,8 @@ fn commit_plan(
     let record_id = uuid::Uuid::new_v4().to_string();
     tx.execute("INSERT INTO undo_records(id,action_type,label,before_json,after_json,affected_image_ids,created_at)
         VALUES(?1,'locate_folder',?2,?3,?4,?5,?6)",params![record_id,format!("Locate folder ({count} files)"),serde_json::to_string(&p.before).map_err(err)?,serde_json::to_string(&p.after).map_err(err)?,ids,now]).map_err(err)?;
+    #[cfg(cull_native_smoke)]
+    crate::recovery_smoke::before_commit("apply")?;
     tx.commit().map_err(err)?;
     drop(c);
     let _ = db.prune_oldest_undo_records(manager.depth_limit());
@@ -709,6 +711,8 @@ pub(super) fn replay(
     }
     write(&tx, target)?;
     undo::move_to(&tx, next)?;
+    #[cfg(cull_native_smoke)]
+    crate::recovery_smoke::before_commit("undo")?;
     tx.commit().map_err(err)
 }
 

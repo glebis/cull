@@ -71,6 +71,12 @@ impl Primary {
         } else {
             PathBuf::from(ENDPOINT)
         };
+        #[cfg(cull_native_smoke)]
+        let path = if crate::recovery_smoke::active() {
+            crate::recovery_smoke::profile(identifier)?.join("instance.sock")
+        } else {
+            path
+        };
         let cwd = std::env::current_dir()?.to_string_lossy().into_owned();
         let args = std::env::args().collect::<Vec<_>>();
         let request = format!("{cwd}\0\0{}", args.join("\0"));

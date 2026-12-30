@@ -267,6 +267,10 @@ pub struct PlatformMountedSourceProvider;
 #[cfg(target_os = "macos")]
 impl MountedSourceProvider for PlatformMountedSourceProvider {
     fn list_mounted_sources(&self) -> Result<Vec<MountedSource>, String> {
+        #[cfg(cull_native_smoke)]
+        if crate::recovery_smoke::active() {
+            return Ok(vec![]);
+        }
         use objc2::runtime::AnyObject;
         use objc2_foundation::{
             NSFileManager, NSNumber, NSString, NSURLVolumeIsBrowsableKey,
