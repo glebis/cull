@@ -19,7 +19,7 @@ concurrency:
 jobs:
   gate:
     name: Release gate
-    runs-on: macos-14
+    runs-on: macos-15
     outputs:
       version: ${{ steps.release_gate.outputs.version }}
       tag: ${{ steps.release_gate.outputs.tag }}
@@ -138,7 +138,7 @@ jobs:
   signed-build:
     name: Signed build without publication
     needs: gate
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
       - name: Assert non-publishing canary evidence
         env:
@@ -263,7 +263,7 @@ jobs:
   verify:
     name: Exact artifact verification
     needs: [gate, signed-build]
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
       - name: Checkout gate-approved verifier
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
