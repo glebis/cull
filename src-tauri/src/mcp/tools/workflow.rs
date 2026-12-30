@@ -170,7 +170,7 @@ impl CullMcp {
             tauri::ipc::Channel::new(|_| Ok(())),
         )
         .await?;
-        let _ = self.app_handle.emit("collections-changed", ());
+        let _ = self.app_handle.emit("capture-one:catalog-changed", ());
         Ok(json!(receipt).to_string())
     }
     #[tool(

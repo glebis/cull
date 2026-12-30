@@ -3,10 +3,20 @@
 export type Film='off'|'mono'|'colour';
 export type Linear={width:number;height:number;data:Float32Array};
 export function linearPacket(buffer:ArrayBuffer):Linear{
+    if(buffer.byteLength<16)throw Error('Invalid linear RAW buffer');
     const header=new DataView(buffer),width=header.getUint32(4,true),height=header.getUint32(8,true);
     if(!width||!height||width>1024||height>1024||buffer.byteLength!==16+width*height*16)
         throw Error('Invalid linear RAW buffer');
-    return {width,height,data:new Float32Array(buffer,16)};
+    const data=new Float32Array(buffer,16);
+    // A renderer can leave a zero-filled or partial RGBA buffer. Never
+    // invert transparent black into a plausible white positive. Real scene
+    // values outside 0..1 stay intact for the clipping warnings.
+    for(let i=0;i<data.length;i+=4){
+        if(!Number.isFinite(data[i])||!Number.isFinite(data[i+1])||
+           !Number.isFinite(data[i+2])||!(Math.abs(data[i+3]-1)<.001))
+            throw Error('Incomplete linear RAW preview');
+    }
+    return {width,height,data};
 }
 export function sampleBorder(src:Linear,x:number,y:number){
     const {width:w,height:h,data}=src;

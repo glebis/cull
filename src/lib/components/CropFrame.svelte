@@ -1,29 +1,31 @@
 <script lang="ts">
     import {drawCrop,resizeCrop} from '$lib/crop-frame';
-    let {width,height,crop,ratio,change,commit,leveling}:{
-        leveling:boolean;width:number;height:number;crop:number[];ratio:number;
+    let {viewW,viewH,crop,ratio,change,commit,leveling}:{
+        leveling:boolean;viewW:number;viewH:number;crop:number[];ratio:number;
         change:(v:number[],record:boolean)=>void;commit:()=>void
     }=$props();
     const full=$derived(crop.every(v=>v===0));
-    let drag:{left:number;top:number;id:number;x:number;y:number;start:number[];handle:string}|null=null;
+    let drag:{left:number;top:number;width:number;height:number;id:number;x:number;y:number;start:number[];handle:string}|null=null;
     function cancelDrag(){
         if(!drag)return;
         const {start}=drag;
         drag=null;
         change(start,false);
     }
+    let bounds:HTMLDivElement;
     function pointer(e:PointerEvent){
         const el=e.currentTarget as HTMLDivElement;
         if(e.type==='pointerdown'){
-            if(e.button!==0||!e.isPrimary)return;
+            if(e.button!==0||!e.isPrimary||e.ctrlKey)return;
+            const {left,top,width,height}=bounds.getBoundingClientRect();
+            if(!width||!height)return;
             // A new press can reuse the mouse ID after a missed release.
             if(drag){
                 if(drag.id!==e.pointerId)return;
                 cancelDrag();
             }
             e.preventDefault();el.focus({preventScroll:true});el.setPointerCapture(e.pointerId);
-            const {left,top}=el.getBoundingClientRect();
-            drag={left,top,id:e.pointerId,x:e.clientX,y:e.clientY,start:[...crop],handle:(e.target as HTMLElement).dataset.handle||(full?'draw':'move')};
+            drag={left,top,width,height,id:e.pointerId,x:e.clientX,y:e.clientY,start:[...crop],handle:(e.target as HTMLElement).dataset.handle||(full?'draw':'move')};
             return;
         }
         if(!drag||drag.id!==e.pointerId)return;
@@ -31,7 +33,7 @@
            (e.type==='pointermove' && !(e.buttons&1))){
             cancelDrag();return;
         }
-        const {start,handle,x,y}=drag;
+        const {start,handle,x,y,width,height}=drag;
         const lock=ratio||(e.shiftKey?(100-start[0]-start[2])/(100-start[1]-start[3]):0);
         const next=handle==='draw'?drawCrop((x-drag.left)*100/width,(y-drag.top)*100/height,
             (e.clientX-drag.left)*100/width,(e.clientY-drag.top)*100/height,lock):resizeCrop(start,handle,(e.clientX-x)*100/width,(e.clientY-y)*100/height,lock);
@@ -43,18 +45,21 @@
         if(e.key==="Enter"||e.key===" "){e.preventDefault();e.stopPropagation();commit();return}
         const k=e.shiftKey?10:1;
         if(!e.key.startsWith('Arrow'))return;
+        const {width,height}=bounds.getBoundingClientRect();
+        if(!width||!height)return;
         e.preventDefault();
         change(resizeCrop(crop,'move',k*100/width*(+(e.key==='ArrowRight')-+(e.key==='ArrowLeft')),
             k*100/height*(+(e.key==='ArrowDown')-+(e.key==='ArrowUp'))),true);
     }
 </script>
-<svelte:window onblur={cancelDrag}/>
-<div class="bounds" class:leveling inert={leveling} style:width={width+'px'} style:height={height+'px'}>
+<svelte:window onblur={cancelDrag} onresize={cancelDrag}/>
+<div class="bounds" class:leveling inert={leveling} bind:this={bounds}
+    style:--view-width={viewW+'px'} style:--view-height={viewH+'px'}>
     <div class="shade"><div style:inset={[crop[1],crop[2],crop[3],crop[0]].map(x=>x+'%').join(' ')}></div></div>
     <div class="frame" class:full role="button" aria-label="Crop frame" tabindex="0"
         style:inset={[crop[1],crop[2],crop[3],crop[0]].map(x=>x+'%').join(' ')}
         onpointerdown={pointer} onpointermove={pointer} onpointerup={pointer}
-        onpointercancel={pointer} onlostpointercapture={pointer} onkeydown={key} ondblclick={commit}>
+        onpointercancel={pointer} onlostpointercapture={pointer} onkeydown={key} ondblclick={e=>{if(e.button===0&&!e.ctrlKey)commit()}}>
         {#each ['nw','n','ne','e','se','s','sw','w'] as h}
             <i data-handle={h} style:left={h.includes('w')?'0%':h.includes('e')?'100%':'50%'}
                 style:top={h.includes('n')?'0%':h.includes('s')?'100%':'50%'} style:cursor={h+'-resize'}></i>
@@ -62,7 +67,12 @@
     </div>
 </div>
 <style>
-.bounds{grid-area:1/1;position:relative;pointer-events:none}
+.bounds{grid-area:1/1;position:relative;pointer-events:none;width:var(--view-width);height:var(--view-height)}
+/* Older WebKit falls back to the canvas observation. Modern WebKit fits both
+   surfaces in the same layout pass, before a freshly opened crop is clickable. */
+@supports (width:1cqw){
+    .bounds{width:min(100cqw,var(--photo-width),calc(100cqh * var(--photo-ratio)));height:auto;aspect-ratio:var(--photo-ratio)}
+}
 .leveling .frame{pointer-events:none}
 .leveling .shade{opacity:.5}
 .leveling .frame::after,.leveling i{display:none}

@@ -1,4 +1,5 @@
 <script lang="ts">
+    import './develop-range.css';
     import {afterExposure,decodePreview,paintedHighlights,type PreviewSource} from '$lib/capture-highlights';
     import RetouchEditor from './RetouchEditor.svelte';
     import {emptyWork,hasWork,paintedSource,projection,type LocalEdits} from '$lib/retouch';
@@ -9,7 +10,7 @@
     import {levels} from '$lib/levels';
     import {defaults,savedPatterns,resolveNames,type Naming} from '$lib/output-name';
     import CropFrame from './CropFrame.svelte';
-    import {centered} from '$lib/crop-frame';
+    import {centered,cropPixels,cropRatios,lockedFrame} from '$lib/crop-frame';
     import {cameraFilm,filmGroups,filters,filterFamily,shotId,type Look} from '$lib/fuji-look';
     import { EditHistory } from '$lib/develop-history';
     import { sizes, aspect, place } from '$lib/export-sizes';
@@ -61,7 +62,8 @@
         const next={...pattern,title};
         if(storeNaming([...custom,next])){pattern=next;presetName='';editingName=false}
     }
-    let delivery=$state(false),importing=$state(false);
+    let delivery=$state(false),importing=$state(false),cubeError=$state('');
+    let cubeRequest=0;
     function showDelivery(open:boolean){
         if(open&&localError){message=localError;return}
         if(open)date=new Date().toLocaleDateString('sv-SE');
@@ -123,6 +125,7 @@
             recipe.look='off';
         }else{
             delete recipe.fujiLut;
+            if(!recipe.lut)recipe.amount=100;
             recipe.look=id as Look;
         }
         before=false;message='';save();
@@ -130,26 +133,52 @@
     let sampling=$state(false);
     let scan=$state.raw<Linear|null>(null);
     let picking=$state(false),guard=$state('');
-    function renderScan(source:Linear){
-        const rawView=picking||(recipe.film==='colour'&&!recipe.mask);
-        const {pixels,warnings}=convertFilm(source,rawView?'off':recipe.film,recipe.mask);
+    function renderScan(source:Linear,mode=recipe.film){
+        const rawView=mode==='colour'&&(picking||!recipe.mask);
+        const {pixels,warnings}=convertFilm(source,rawView?'off':mode,recipe.mask);
         const c=document.createElement('canvas');c.width=source.width;c.height=source.height;
         c.getContext('2d',{willReadFrequently:true})!.putImageData(new ImageData(pixels,source.width,source.height),0,0);
         guard=warnings+' pixels outside open (0,1) in linear RGB · not sensor clipping';
         return c;
     }
-    function filmMode(mode:Film){
-        sampling=false;
-        const old=recipe.film;
+    let filmError=$state(''),pendingFilm=$state<Film|null>(null);
+    function installLinear(packet:ArrayBuffer,mode:Film){
+        const source=linearPacket(packet),flags=new Uint8Array(packet);
+        const control=!!flags[0],enabled=!!flags[1];
+        // Construct the new preview before replacing either the working grade
+        // or its renderer. A failed probe must not enter history or storage.
+        const image=renderScan(source,mode);
+        scan=source;highlights=undefined;supported=control;
+        effective='apple';base=image;warning='';
+        actual='Linear Apple RAW · lens '+(control?(enabled?'on':'off'):'unavailable');
+    }
+    async function filmMode(mode:Film){
+        if(busy||mode===recipe.film)return;
+        sampling=false;message='';filmError='';
+        if(mode!=='off'&&!scan){
+            const ticket=++token;
+            busy=true;pendingFilm=mode;
+            try{
+                const packet=await invoke<ArrayBuffer>('develop_source',{imageId:id,route:'linear',lens});
+                if(token!==ticket)return;
+                installLinear(packet,mode);
+            }catch(e){
+                if(token===ticket)filmError='Negative requires linear RAW · '+String(e);
+                return;
+            }finally{
+                if(token===ticket){busy=false;pendingFilm=null;}
+            }
+        }else if(mode!=='off'&&scan){
+            base=renderScan(scan,mode);
+        }
         recipe.film=mode;tool=null;line=null;before=false;
         if(mode==='off')recipe.mask=null;
         picking=mode==='colour'&&!recipe.mask;
         save();
-        if(mode==='off'||old==='off'||!scan)void load('apple',false);
-        else base=renderScan(scan);
+        if(mode==='off')void load(route,false);
     }
     function pick(e:PointerEvent){
-        if(!scan||!picking||!ready)return;
+        if(!scan||!picking||!ready||busy)return;
         const b=canvas.getBoundingClientRect();
         try{
             recipe.mask=sampleBorder(scan,Math.floor((e.clientX-b.left)*scan.width/b.width),Math.floor((e.clientY-b.top)*scan.height/b.height));
@@ -171,7 +200,9 @@
         if(!frame||!ready||picking)return;
         sampling=false;
         tool='trim';line=null;before=false;message='';
-        draft=[...recipe.crop];aspectLock=recipe.cropAspect??0;draftAngle=recipe.angle;leveling=draw;
+        draft=lockedFrame(sourceAspect,1,recipe);
+        aspectLock=recipe.cropOriginal?-1:recipe.cropAspect??0;
+        draftAngle=recipe.angle;leveling=draw;
         boxes=new EditHistory(geometry(),same);
         canvas.focus({preventScroll:true});
         updateButtons();
@@ -186,12 +217,14 @@
         const a=value===-1?w/h:value;
         if(a&&Math.min(a*h/w,w/(a*h))<.05){message='Aspect too narrow for this frame';return}
         aspectLock=value;message='';
-        changeCrop(value?centered(w,h,a):[...draft],true);
+        changeCrop(value?centered(w,h,a,draft):[...draft],true);
     }
     function finishCrop(apply:boolean){
         tool=null;line=null;leveling=false;message='';
         if(apply){
             recipe.crop=[...draft];recipe.angle=draftAngle;
+            if(aspectLock===-1)recipe.cropOriginal=true;
+            else delete recipe.cropOriginal;
             if(aspectLock>0)recipe.cropAspect=aspectLock;
             else delete recipe.cropAspect;
             save();
@@ -243,7 +276,7 @@
             recipe=structuredClone(r);before=false;tool=null;line=null;sampling=false;
             picking=r.film==='colour'&&!r.mask;
             persist();
-            if(reload)void load('apple',false);
+            if(reload)void load(route,false);
             else if(changeRaw)void load(route,false);
         }
         message='';updateButtons();
@@ -289,10 +322,8 @@
     function paintLocal(out:HTMLCanvasElement,edits:LocalEdits){
         if(!base) throw Error('Wait for the source.');
         const c=oriented(workSource(base,edits.work),recipe.angle);
-        const [l,t,right,bottom]=recipe.crop;
-        const x=Math.round(c.width*l/100), y=Math.round(c.height*t/100);
-        out.width=Math.max(1,c.width-x-Math.round(c.width*right/100));
-        out.height=Math.max(1,c.height-y-Math.round(c.height*bottom/100));
+        const {x,y,w,h}=cropPixels(c.width,c.height,recipe);
+        out.width=w;out.height=h;
         const pixels=c.getContext('2d')!.getImageData(x,y,out.width,out.height);
         grade(pixels.data,highlights?afterExposure(recipe):recipe,lut,allowLook);
         vignette(pixels.data,out.width,out.height,recipe.adjust);
@@ -325,10 +356,13 @@
         const [l,t,r,b]=recipe.crop;recipe.crop=dir===1?[b,l,t,r]:[t,r,b,l];save();
     }
     function pointer(e:PointerEvent){
-        if(sampling&&tool!=='trim'&&!delivery&&!picking&&frame&&ready&&!busy&&e.type==='pointerdown'&&e.button===0){
+        // Neither a secondary click nor macOS Control-click samples the photo.
+        if(e.type==='pointerdown'&&(e.button!==0||e.ctrlKey||!e.isPrimary||busy))return;
+        if(sampling&&tool!=='trim'&&!delivery&&!picking&&frame&&ready&&e.type==='pointerdown'){
             const rect=canvas.getBoundingClientRect();
-            const x=Math.round(frame.width*recipe.crop[0]/100)+Math.floor((e.clientX-rect.left)*canvas.width/rect.width);
-            const y=Math.round(frame.height*recipe.crop[1]/100)+Math.floor((e.clientY-rect.top)*canvas.height/rect.height);
+            const origin=cropPixels(frame.width,frame.height,recipe);
+            const x=origin.x+Math.floor((e.clientX-rect.left)*canvas.width/rect.width);
+            const y=origin.y+Math.floor((e.clientY-rect.top)*canvas.height/rect.height);
             const px=frame.getContext('2d')!.getImageData(Math.max(0,Math.min(frame.width-5,x-2)),Math.max(0,Math.min(frame.height-5,y-2)),5,5).data;
             const sum=[0,0,0];
             for(let i=0;i<100;i+=4)for(let k=0;k<3;k++)sum[k]+=px[i+k]/25;
@@ -344,7 +378,7 @@
         const b=canvas.getBoundingClientRect();
         const x=Math.max(b.left,Math.min(b.right,e.clientX)),y=Math.max(b.top,Math.min(b.bottom,e.clientY));
         if(e.type==='pointerdown'){
-            if(e.button!==0||!e.isPrimary||(line&&line.id!==e.pointerId))return;
+            if(line&&line.id!==e.pointerId)return;
             e.preventDefault();canvas.focus({preventScroll:true});
             message='';canvas.setPointerCapture(e.pointerId);line={id:e.pointerId,x,y,u:x,v:y};return;
         }
@@ -432,7 +466,7 @@
                 lens=pref.lens!==false;
             }
         }catch{saved='Unreadable saved state · reset to replace';}
-        if(raf&&recipe.film!=='off'){route='apple';picking=recipe.film==='colour'&&!recipe.mask;}
+        if(raf)picking=recipe.film==='colour'&&!recipe.mask;
         edits=new EditHistory($state.snapshot(recipe),same);
         window.addEventListener('keydown',shortcut,true);
         window.addEventListener('develop-history',nativeHistory);
@@ -450,7 +484,7 @@
         try{localStorage.setItem(key,JSON.stringify(recipe));knownStorage=storageSnapshot();saved='Saved locally';}
         catch{saved='Local storage full · edits unsaved';}
     }
-    function reset(){sampling=false;const reload=recipe.film!=='off';picking=false;tool=null;line=null;canSave=true;const protect=recipe.libRawHighlights;recipe=fresh();if(protect!==undefined)recipe.libRawHighlights=protect;before=false;message='';save();if(reload)void load('apple',false);}
+    function reset(){showPicker(false);filmError='';sampling=false;const reload=recipe.film!=='off';picking=false;tool=null;line=null;canSave=true;const protect=recipe.libRawHighlights;recipe=fresh();if(protect!==undefined)recipe.libRawHighlights=protect;before=false;message='';save();if(reload)void load(route,false);}
     function protectHighlights(enabled:boolean) {
         if(busy||effective!=='compat'||recipe.film!=='off')return;
         recipe.libRawHighlights=enabled;
@@ -493,6 +527,7 @@
     }
     async function load(next:Route,remember=true,prepared?:ArrayBuffer){
         const ticket=++token; tool=null;line=null;
+        filmError='';pendingFilm=null;
         route=next;scan=null;highlights=undefined;guard='';ready=false;busy=true;base=null;actual='';warning='';message='';supported=false;
         if(remember&&raf&&next!=='camera'){
             try{localStorage.setItem(preference,JSON.stringify({route:next,lens}));}catch{saved='Renderer preference unsaved';}
@@ -501,10 +536,8 @@
             try{
                 const packet=prepared??await invoke<ArrayBuffer>('develop_source',{imageId:id,route:'linear',lens});
                 if(token!==ticket)return;
-                const flags=new Uint8Array(packet);supported=!!flags[0];
-                effective="apple";scan=linearPacket(packet);base=renderScan(scan);
-                actual='Linear Apple RAW · lens '+(supported?(flags[1]?'on':'off'):'unavailable');
-            }catch(e){warning='No linear RAW · '+String(e);}
+                installLinear(packet,recipe.film);
+            }catch(e){if(token===ticket)warning='No linear RAW · '+String(e);}
             finally{if(token===ticket)busy=false;}
             return;
         }
@@ -525,9 +558,7 @@
     $effect(()=>{
         const c=frame,r=recipe,original=before,look=lut;
         if(!c)return;
-        const [l,t,right,bottom]=picking||tool==='trim'?[0,0,0,0]:r.crop;
-        const x=Math.round(c.width*l/100), y=Math.round(c.height*t/100);
-        const w=Math.max(1,c.width-x-Math.round(c.width*right/100)),h=Math.max(1,c.height-y-Math.round(c.height*bottom/100));
+        const {x,y,w,h}=picking||tool==='trim'?{x:0,y:0,w:c.width,h:c.height}:cropPixels(c.width,c.height,r);
         // Keep framing and CSS dimensions fixed during a gesture. A full-size
         // preview always replaces the draft on release, blur or cancellation.
         const quick=scrubbing&&!delivery&&!tool&&!original&&!picking&&Math.max(w,h)>800;
@@ -557,17 +588,43 @@
         }
         dims=w+' × '+h;hasImage=true;ready=true;untrack(layout);
     });
+    function showPicker(open:boolean){
+        ++cubeRequest;
+        importing=open;
+        cubeError='';
+        message='';
+    }
+    function clearCustomLut(){
+        showPicker(false);
+        recipe.lut='';recipe.label='';recipe.amount=100;
+        before=false;
+        save();
+    }
+    function mixLut(value:number){
+        recipe.amount=value;
+        before=false;
+        save();
+    }
     async function openCube(el:HTMLInputElement){
         const file=el.files?.[0];el.value='';
         if(!file)return;
+        const request=++cubeRequest;
+        cubeError='';
         try{
             if(!/\.cube$/i.test(file.name)||file.size>2_000_000)throw Error('Choose a .cube file up to 2 MB');
             const text=await file.text();
+            if(request!==cubeRequest||!importing||!el.isConnected)return;
             if(/f[-_ ]?log/i.test(file.name)||/^\s*TITLE.*f[-_ ]?log/im.test(text))throw Error('F-Log needs a matching video input. Use an sRGB photo LUT.');
             parseCube(text);
-            if(recipe.fujiLut){delete recipe.fujiLut;recipe.amount=100;}
-            delete recipe.asShot;recipe.lut=text;recipe.label=file.name;importing=false;message='';save();
-        }catch(e){message=String(e);}
+            delete recipe.fujiLut;delete recipe.asShot;
+            recipe.amount=100;recipe.lut=text;recipe.label=file.name;
+            showPicker(false);
+            before=false;
+            save();
+        }catch(e){
+            if(request===cubeRequest&&importing&&el.isConnected)
+                cubeError=e instanceof Error?e.message:String(e);
+        }
     }
     import { workflowOwner, versionToken, type DevelopRequest } from '$lib/workflow-mcp';
     import { tick } from 'svelte';
@@ -661,7 +718,7 @@
                 <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M16 8H8a5 5 0 0 0 0 10h3M12 3l5 5-5 5"/></svg>
             </button>
 {/snippet}
-<svelte:window onkeydown={keys} onpointerdowncapture={startGesture} onpointerup={finishGesture} onpointercancel={finishGesture} onblur={()=>{line=null;finishGesture()}}/>
+<svelte:window onkeydown={keys} onresize={()=>line=null} onpointerdowncapture={startGesture} onpointerup={finishGesture} onpointercancel={finishGesture} onblur={()=>{line=null;finishGesture()}}/>
 <dialog bind:this={modal} data-develop aria-label="Develop" oncancel={e=>{e.preventDefault();if(editingLocal)return;if(tool==='trim')finishCrop(false);else if(!exporting)close();}}>
     <header role="toolbar" tabindex="-1" aria-label="Develop tools" data-tauri-drag-region class:shipping={delivery} onmouseup={releaseHeader} oncontextmenu={headerMenu}>
         {#if delivery}
@@ -712,14 +769,17 @@
                     <select aria-label="Crop aspect" onchange={e=>{aspectCrop(+e.currentTarget.value);setGuide(false)}}
                         value={aspectLock}>
                         <option value={0}>Freeform</option><option value={-1}>Original</option>
-                        {#each [[1,1],[4,5],[3,4],[4,3],[3,2],[2,3],[16,9],[9,16]] as a}
+                        {#each cropRatios as a}
                             <option value={a[0]/a[1]}>{a[0]}:{a[1]}</option>
                         {/each}
+                        {#if aspectLock>0 && !cropRatios.some(([w,h])=>w/h===aspectLock)}
+                            <option value={aspectLock}>{+aspectLock.toFixed(4)}:1</option>
+                        {/if}
                     </select>
                 </label>
                     <button onclick={()=>{aspectLock=0;changeCrop([0,0,0,0],true)}}>Reset frame</button>
                 {:else}
-                    <button disabled={!ready} onclick={()=>startCrop()} title="Crop (C) or draw a horizon (H)" aria-keyshortcuts="c">
+                    <button disabled={!ready||busy} onclick={()=>startCrop()} title="Crop (C) or draw a horizon (H)" aria-keyshortcuts="c">
                         <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 1v14h14M1 5h14v14"/></svg>Crop &amp; straighten</button>
                     <button disabled={!ready||busy||exporting} onclick={()=>{sampling=false;before=false;finishGesture();editingLocal=true}}
                         title="Paint an exposure mask or heal a spot">
@@ -727,7 +787,7 @@
                     </button>
                     {#each [-1,1] as dir}
                         {@const label=dir===-1?'Rotate left':'Rotate right'}
-                        <button class="turn" aria-label={label} title={label+' 90°'} disabled={!ready} onclick={()=>rotate(dir)}>
+                        <button class="turn" aria-label={label} title={label+' 90°'} disabled={!ready||busy} onclick={()=>rotate(dir)}>
                             <svg viewBox="0 0 24 24" aria-hidden="true">
                                 <g transform={dir===1?'translate(24 0) scale(-1 1)':undefined}>
                                     <rect x="3" y="10" width="13" height="11" rx="1.5"/>
@@ -740,16 +800,18 @@
                 {/if}
             </div>
             {/if}
-            <div class="stage" aria-busy={busy}>
+            <div class="stage" aria-busy={busy}
+                style:--photo-width={tool==='trim'&&frame?frame.width+'px':null}
+                style:--photo-ratio={tool==='trim'&&frame?frame.width/frame.height:null}>
                 <canvas bind:this={loupe} style:grid-area="1/1" hidden={!showingLoupe} aria-hidden="true"></canvas>
                 <canvas bind:clientWidth={viewW} bind:clientHeight={viewH} style:grid-area="1/1" bind:this={canvas} tabindex="-1" class:aim={leveling||picking||sampling} onpointerdown={pointer} onpointermove={pointer} onpointerup={pointer} onpointercancel={pointer} onlostpointercapture={pointer} hidden={showingLoupe||!hasImage||(delivery&&!!target&&!invalid)} aria-label="Edited preview"></canvas>
                 {#if tool==='trim'}
-                    <CropFrame {leveling} width={viewW} height={viewH} crop={draft} {ratio} change={changeCrop} commit={()=>finishCrop(true)}/>
+                    <CropFrame {leveling} {viewW} {viewH} crop={draft} {ratio} change={changeCrop} commit={()=>finishCrop(true)}/>
                 {/if}
                 {#if delivery&&target&&!invalid}
                     <canvas class="delivery" bind:this={preview} aria-label="Output framing"></canvas>
                 {/if}
-                {#if !ready}
+                {#if !ready||busy}
                     <div class="render-notice" style:margin-top={hasImage?Math.max(0,viewH-80)+'px':'0'} role="status">
                         {#if busy}Rendering…
                         {:else}{hasImage?'Render failed · Previous preview':'Source unavailable'}
@@ -784,11 +846,11 @@
         {#if tool!=='trim'}
         <aside class:shipping={delivery}>
             <div hidden={delivery}>
-            {#if warning}<p class="warning">{warning}</p>{/if}
+            {#if warning}<p class="warning renderer-warning">{warning}</p>{/if}
             <ToneTools bind:recipe {histogram} armed={sampling} commit={()=>{before=false;save()}}
                 pick={()=>{sampling=!sampling;before=false;message=''}} {raf} {allowLook} {busy}
                 clearLook={()=>chooseLook('off')} clearFilm={()=>filmMode('off')}
-                clearLut={()=>{recipe.lut='';recipe.label='';importing=false;message='';save()}}>
+                clearLut={clearCustomLut}>
                 {#snippet lookPanel()}
                     <!-- WebKit otherwise remembers the selection from before an undo
                          and can suppress change when that same item is picked again. -->
@@ -818,11 +880,11 @@
                         {#if recipe.lut}<p>Remove the custom LUT to unlock all looks</p>{/if}
                     {/key}
                     {#if recipe.fujiLut}
-                        <label>Mix<input aria-label="Fuji LUT mix" type="range" min="0" max="100" value={recipe.amount} oninput={e=>{recipe.amount=+e.currentTarget.value;save();}}/>{recipe.amount}</label>
+                        <label>Mix<input aria-label="Fuji LUT mix" class="develop-range" type="range" min="0" max="100" aria-valuetext={recipe.amount+'%'} value={recipe.amount} oninput={e=>mixLut(e.currentTarget.valueAsNumber)}/>{recipe.amount}</label>
                     {/if}
                 {/snippet}
                 {#snippet rawPanel()}
-                <select aria-label="RAW renderer" value={route} onchange={e=>load(e.currentTarget.value as Route)} disabled={busy||recipe.film!=='off'}>
+                <select aria-label="RAW renderer" value={recipe.film==='off'?route:'apple'} onchange={e=>load(e.currentTarget.value as Route)} disabled={busy||recipe.film!=='off'}>
                     <option value="apple">Apple Core Image</option><option value="compat">Compatibility · LibRaw</option>
                     <option value="camera">Fuji · camera JPEG</option>
                 </select>
@@ -830,18 +892,19 @@
                     <label class="lens"><input type="checkbox" checked={!!recipe.libRawHighlights}
                         disabled={busy} onchange={e=>protectHighlights(e.currentTarget.checked)}/>Protect highlights</label>
                 {/if}
-                {#if route==='apple' && supported}
-                    <label class="lens"><input type="checkbox" checked={lens} onchange={e=>{lens=e.currentTarget.checked;void load('apple');}}/>Lens correction</label>
+                {#if (route==='apple'||recipe.film!=='off') && supported}
+                    <label class="lens"><input type="checkbox" checked={lens} disabled={busy} onchange={e=>{lens=e.currentTarget.checked;void load(route,recipe.film==='off');}}/>Lens correction</label>
                 {/if}
                 {/snippet}
                 {#snippet filmPanel()}
-                <select aria-label="Film mode" value={recipe.film} disabled={busy} onchange={e=>filmMode(e.currentTarget.value as Film)}>
+                <select aria-label="Film mode" value={pendingFilm??recipe.film} disabled={busy} onchange={e=>void filmMode(e.currentTarget.value as Film)}>
                     <option value="off">Off</option><option value="mono">B&amp;W negative</option><option value="colour">Colour negative</option>
                 </select>
+                {#if filmError}<p class="warning" role="alert">{filmError}</p>{/if}
                 {#if recipe.film!=='off'}
                     <p>Apple linear · 1024 px · approximate inversion. {guard}</p>
                     {#if recipe.film==='colour'&&scan}
-                        <button onclick={()=>{picking=true;tool=null;before=false;if(scan)base=renderScan(scan);}}>Pick film base</button>
+                        <button onclick={()=>{picking=true;tool=null;before=false;message='';if(scan)base=renderScan(scan);}}>Pick film base</button>
                         <p>{picking?'Click a clean unexposed border.':recipe.mask?.map(v=>v.toFixed(3)).join(' / ')}</p>
                         {#if picking&&recipe.mask}<button onclick={()=>{picking=false;if(scan)base=renderScan(scan);}}>Cancel pick</button>{/if}
                         {#if picking&&message}<p class="warning">{message}</p>{/if}
@@ -852,13 +915,14 @@
             <div class="lut-tools">
                 {#if recipe.lut}
                     <h3><span>{recipe.label}</span></h3>
-                    <label>Mix<input aria-label="Mix" type="range" value={recipe.amount} oninput={e=>{recipe.amount=+e.currentTarget.value;save();}}/>{recipe.amount}</label>
+                    <label>Mix<input aria-label="Mix" class="develop-range" type="range" aria-valuetext={recipe.amount+'%'} value={recipe.amount} oninput={e=>mixLut(e.currentTarget.valueAsNumber)}/>{recipe.amount}</label>
                 {/if}
-                <button class="link" aria-expanded={importing} onclick={()=>{importing=!importing;message='';}}>
+                <button class="link" aria-expanded={importing} onclick={()=>showPicker(!importing)}>
                     {importing?'Cancel':recipe.fujiLut?'Replace Fuji look with LUT…':recipe.lut?'Replace LUT…':'Import LUT…'}
                 </button>
                 {#if importing}
                     <input type="file" accept=".cube" aria-label="Load LUT" title="Display sRGB · .cube" onchange={e=>openCube(e.currentTarget)}/>
+                    {#if cubeError}<p class="warning" role="alert">{cubeError}</p>{/if}
                 {/if}
             </div>
                 {/snippet}
@@ -880,7 +944,7 @@
                     {#if effective==='camera'}<p>Choose a RAW renderer for full resolution.</p>{/if}
                 {:else}
                     {#if format==='jpg'}
-                        <label class="slider">Quality<input aria-label="JPEG quality" type="range" min="1" max="100" value={quality} oninput={e=>{quality=+e.currentTarget.value;outputEdit()}}/>{quality}</label>
+                        <label class="slider">Quality<input aria-label="JPEG quality" class="develop-range" type="range" min="1" max="100" value={quality} oninput={e=>{quality=+e.currentTarget.value;outputEdit()}}/>{quality}</label>
                     {/if}
                     <p>{format==='jpg'?'8-bit JPEG':'Uncompressed RGB'} · embedded sRGB</p>
                     {#if effective==='compat'&&!highlights}<p>LibRaw tone may differ from preview.</p>{/if}
@@ -912,9 +976,9 @@
                                 <button aria-pressed={fill} class:active={fill} onclick={()=>{fill=true;outputEdit()}}>Fill · crop</button>
                             </div>
                             {#if placement==='horizontal'}
-                                <label class="slider">Left ↔<input type="range" aria-label="Horizontal placement" value={posX} oninput={e=>{posX=+e.currentTarget.value;outputEdit()}}/>{posX}</label>
+                                <label class="slider">Left ↔<input class="develop-range" type="range" aria-label="Horizontal placement" aria-valuetext={posX+'%'} value={posX} oninput={e=>{posX=+e.currentTarget.value;outputEdit()}}/>{posX}</label>
                             {:else if placement==='vertical'}
-                                <label class="slider">Top ↕<input type="range" aria-label="Vertical placement" value={posY} oninput={e=>{posY=+e.currentTarget.value;outputEdit()}}/>{posY}</label>
+                                <label class="slider">Top ↕<input class="develop-range" type="range" aria-label="Vertical placement" aria-valuetext={posY+'%'} value={posY} oninput={e=>{posY=+e.currentTarget.value;outputEdit()}}/>{posY}</label>
                             {/if}
                             <label class="lens"><input type="checkbox" checked={upscale} onchange={e=>{upscale=e.currentTarget.checked;outputEdit()}}/> Allow enlargement</label>
                         {/if}
@@ -975,7 +1039,7 @@
  header{height:56px;padding:0 18px;border-bottom:1px solid #373839}header span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}small{margin-left:auto;color:#bbc1c7}strong{font-size:16px;margin-right:15px}
  main{display:grid;grid-template-columns:minmax(0,1fr) 306px;height:calc(100% - 57px)}
  section{display:flex;flex-direction:column;background:#0d0e0f;min-height:0}
- .stage{flex:1;min-height:0;display:grid;place-items:center;grid-template:100%/100%;padding:16px}
+ .stage{flex:1;min-height:0;display:grid;place-items:center;grid-template:100%/100%;padding:16px;container-type:size}
  .guide{position:fixed;inset:0;width:100vw;height:100vh;z-index:2;pointer-events:none}
  .aim{cursor:crosshair;touch-action:none;outline:1px solid #ebc383}
  .aspect{grid-template-columns:55px 1fr}
@@ -995,13 +1059,14 @@
  footer{font-size:12px;text-align:center;padding:0 8px}
  @media(max-width:850px){header small,header span{display:none}header strong{margin-right:auto}}
  canvas{max-width:100%;max-height:100%;object-fit:contain}
- footer{justify-content:center;height:36px;color:#b7bec3}
+ footer{justify-content:center;height:36px;flex-shrink:0;color:#b7bec3}
  aside{padding:0 18px 18px;overflow:auto}
+ .renderer-warning{margin:12px 0 3px}
  button,input,select{color:inherit;font:inherit;accent-color:#bad7dc;box-sizing:border-box}
  button,select,input[type=text],input[type=number]{border-radius:5px;background:#292d30;border:1px solid #44484a;padding:5px 8px}
  button{cursor:pointer;white-space:nowrap}button:hover,.active{background:#394749;border-color:#9eb3ba}button:disabled{opacity:.5}
  h3{margin:17px 0 9px;justify-content:space-between;font-size:13px}
- input[type=range]{width:100%}label{display:grid;grid-template-columns:45px 1fr 25px;margin:5px 0;font-variant-numeric:tabular-nums}
+ label{display:grid;grid-template-columns:45px 1fr 25px;margin:5px 0;font-variant-numeric:tabular-nums}
  .lens{display:flex;margin-top:10px}.tabs button,.nodes input{flex:1;min-width:0;padding:4px}
  svg{width:100%;height:100%;overflow:visible;pointer-events:none}
  select,input[type=file],input[type=text],.export{width:100%}.export{background:#bfdbda;color:#122324;font-weight:600;padding:9px}
@@ -1025,7 +1090,7 @@
  header span{min-width:0;color:#c3c8cc}
  header button,header strong{flex:none;white-space:nowrap}
  header:not(.shipping) button:not(.primary){background:transparent;border-color:transparent}
- header:not(.shipping) button:is(:hover,.active):enabled{background:#303639}
+ header:not(.shipping) button:not(.primary):is(:hover,.active):enabled{background:#303639}
  header .compare{margin-inline:6px}
  header .edit-actions{display:flex;align-items:center;gap:6px;font-size:15px;font-weight:600;padding-inline:5px;margin-left:-5px}
  .edit-actions svg{width:12px;height:12px;fill:none;stroke:#b7bec3;stroke-width:1.6}
@@ -1036,9 +1101,10 @@
  .render-notice{grid-area:1/1;z-index:1;align-self:center;margin:0;display:flex;align-items:center;gap:10px;background:#141719eb;color:#f6f7f8;border:1px solid #ffffff30;border-radius:9px;padding:7px 12px;font-size:13px;box-shadow:0 2px 8px #0004}
  .stage[aria-busy=true] canvas{pointer-events:none}
  main{height:calc(100% - 56px)}
- .cropping .photo-tools{padding:10px 16px 0;gap:8px}
- .cropping .stage{padding:16px 20px 8px}
- .cropping footer{height:38px;flex-shrink:0}
+ /* Keep the top tools, stage and footer on their current baselines when
+    entering crop. Only the available horizontal space should change. */
+ .cropping .photo-tools{padding-inline:16px;gap:8px}
+ .cropping .stage{padding-inline:20px}
  .cropping .photo-tools select,.cropping .degrees input{height:28px}
  @media(max-width:980px){header{gap:5px;padding-inline:80px 12px}header small{font-size:0}}
  @media(max-width:740px){header strong{display:none}header:not(.shipping) .round:first-of-type{margin-left:auto}header .edit-actions{margin-right:auto}}
@@ -1059,11 +1125,6 @@
  .settings h3{margin:0 0 16px;font-size:16px}
  .settings .field,.slider{grid-template-columns:58px minmax(0,1fr);margin:10px 0;gap:8px}
  .settings .slider{grid-template-columns:58px minmax(0,1fr) 25px}
- .settings .slider input{min-width:0;appearance:none;background:transparent;height:22px;margin:0}
- .slider input::-webkit-slider-runnable-track{height:4px;background:#576064;border-radius:2px}
- .slider input::-webkit-slider-thumb{appearance:none;width:14px;height:14px;border-radius:50%;background:#c9e5e0;margin-top:-5px}
- .slider input::-moz-range-track{height:4px;background:#576064}
- .slider input::-moz-range-thumb{width:14px;height:14px;border-radius:50%;background:#c9e5e0}
  .settings select,.settings input[type=text]{min-width:0;margin:0;height:30px;text-overflow:ellipsis}
  .settings p{margin:6px 0 0;color:#aeb8bf}
  .settings .warning{color:#ffd089}

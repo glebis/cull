@@ -61,6 +61,7 @@ function updateWork(current:Retouch|undefined,patch:Manual,asset:Asset,edge:numb
     if (!Object.keys(patch).length) throw Error('Specify a retouch change.');
     const work={...current??emptyWork(),...patch};
     checkWork(work);
+    if (patch.strokes?.length&&!patch.strokes.some(s=>s.add)) throw Error('Paint an area before subtracting.');
     if (patch.ev!==undefined&&!work.strokes.length) throw Error('Light needs exposure strokes.');
     if (work.heals.length) {
         const {width,height}=asset;
@@ -97,8 +98,15 @@ export function editRecipe(current:Recipe, p:Patch, asset:Asset, shot='') {
     if (p.crop_aspect!==undefined && !p.crop)throw Error('Supply a crop for its aspect ratio.');
     if (p.crop) {
         r.crop=p.crop;
-        if (p.crop_aspect) r.cropAspect=p.crop_aspect;
-        else delete r.cropAspect;
+        delete r.cropOriginal;
+        if (p.crop_aspect!==undefined && p.crop_aspect!==0) {
+            const [w,h]=r.turns%2?[asset.height,asset.width]:[asset.width,asset.height];
+            const ratio=p.crop_aspect*h/w;
+            const [l,t,right,b]=p.crop;
+            if(!(Math.min(100-l-right,(100-t-b)*ratio,100-t-b,(100-l-right)/ratio)>=5-1e-5))
+                throw Error('The aspect must fit the crop with at least 5% of each side visible.');
+            r.cropAspect=p.crop_aspect;
+        } else delete r.cropAspect;
     }
     if(p.protect_highlights!==undefined)r.libRawHighlights=p.protect_highlights;
     knobs.forEach((k,i)=>{if(p[k]!==undefined)r.adjust.basic[i]=p[k];});
@@ -178,6 +186,7 @@ export function editSession(current:CaptureDraft,p:SessionPatch,asset:Asset,m:Lo
             if(layer.texture)edit.enamelDetail=layer.texture;else delete edit.enamelDetail;
         }
         if(layer.cuts){
+            if(layer.cuts.length&&!layer.cuts.some(s=>!s.add))throw Error('Subtract an area before restoring it.');
             if(layer.cuts.length)edit.cuts=layer.cuts;else delete edit.cuts;
         }
     }

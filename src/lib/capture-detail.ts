@@ -6,6 +6,21 @@ export function activeCrop(w: number, h: number, [l, t, r, b]: number[]): Area {
         Math.round(w*(1-(l+r)/100)), Math.round(h*(1-(t+b)/100))];
 }
 
+// Convert a click on a fitted canvas to active-area coordinates. The
+// displayed crop can be either the mask area or the entire current frame.
+// Padding is never part of the photo. Keyboard invocation uses its center.
+export function inspectAt(box: Area, raster: [number,number], frame: Area,
+    sensor: [number,number], point?: [number,number]) {
+    const [left,top,w,h]=box, [pw,ph]=raster;
+    const [x,y,fw,fh]=frame, [sw,sh]=sensor;
+    if (![w,h,pw,ph,fw,fh,sw,sh].every(v=>Number.isFinite(v)&&v>0)) return null;
+    const scale=Math.min(w/pw,h/ph);
+    const u=point ? (point[0]-left-w/2)/(pw*scale)+.5 : .5;
+    const v=point ? (point[1]-top-h/2)/(ph*scale)+.5 : .5;
+    if (!(u>=0 && v>=0 && u<=1 && v<=1)) return null;
+    return {x:(x+u*fw)/sw, y:(y+v*fh)/sh, scale:0};
+}
+
 // At high display scales request only a bounded window. The canvas is
 // sized to the returned raster, never stretched to fill a larger slot.
 export function detailArea(w: number, h: number, current: number[], original: number[],
