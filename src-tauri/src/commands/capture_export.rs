@@ -72,18 +72,41 @@ fn original(
     Ok((v, path, hash))
 }
 
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Inspection {
+    recipe: String,
+    area: [u32; 4],
+}
+
 #[tauri::command]
 pub async fn capture_sensor(
     state: tauri::State<'_, crate::AppState>,
     collection: String,
     image_id: String,
     protect_highlights: Option<bool>,
+    inspection: Option<Inspection>,
 ) -> Result<tauri::ipc::Response, String> {
     let db = state.db.clone();
     let _slot = SENSOR_RENDER_SLOT.lock().await;
     tauri::async_runtime::spawn_blocking(move || -> Result<_> {
-        let (_, path, hash) = original(&db, &collection, &image_id)?;
-        let sensor = Sensor::read_for(&path, &hash, protect_highlights.unwrap_or(false))?;
+        let (versions, path, hash) = original(&db, &collection, &image_id)?;
+        let protected = protect_highlights.unwrap_or(false);
+        if let Some(view) = inspection {
+            let recipe = Recipe::read(&view.recipe)?;
+            ensure!(protected == recipe.protected(), "RAW setting changed");
+            let sensor = Sensor::read_for(&path, &hash, protected)?;
+            let local = super::capture_masks::prepare(&versions, &recipe, sensor.frame)?;
+            let result = sensor.detail(
+                &recipe,
+                local
+                    .as_ref()
+                    .map(|x| x as &dyn super::capture_pixels::Layer),
+                view.area,
+            )?;
+            return Ok(tauri::ipc::Response::new(result));
+        }
+        let sensor = Sensor::read_for(&path, &hash, protected)?;
         Ok(tauri::ipc::Response::new(sensor.preview()?))
     })
     .await
@@ -307,6 +330,73 @@ mod tests {
             .contains("exists"));
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
         println!("{}", result);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "isolated Session backup, matching exported TIFF and active-area rectangle"]
+    fn saved_master_inspection() {
+        let fixture = PathBuf::from(std::env::var_os("CULL_RETOUCH_BACKUP").unwrap())
+            .canonicalize()
+            .unwrap();
+        let scratch = tempfile::tempdir().unwrap();
+        let staged = scratch.path().join("validation.db");
+        fs::copy(fixture, &staged).unwrap();
+        let db = Database::open(&staged).unwrap();
+        let (collection, id, text): (String, String, String) = {
+            let conn = db.conn.lock();
+            conn.query_row("SELECT source, image_id, value FROM image_metadata WHERE key='c1.draft' AND json_type(value,'$.retouch')='object' LIMIT 1",[], |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap()
+        };
+        let started = std::time::Instant::now();
+        let (v, path, hash) = original(&db, &collection, &id).unwrap();
+        let r = Recipe::read(&text).unwrap();
+        let sensor = Sensor::read_for(&path, &hash, r.protected()).unwrap();
+        let local = super::super::capture_masks::prepare(&v, &r, sensor.frame).unwrap();
+        let area: [u32; 4] =
+            serde_json::from_str(&std::env::var("CULL_DETAIL_AREA").unwrap()).unwrap();
+        let f = sensor.frame.crop(r.crop).unwrap();
+        let dx = f.left - sensor.frame.left;
+        let dy = f.top - sensor.frame.top;
+        let packet = sensor
+            .detail(
+                &r,
+                local
+                    .as_ref()
+                    .map(|x| x as &dyn super::super::capture_pixels::Layer),
+                area,
+            )
+            .unwrap();
+        let millis = started.elapsed().as_millis();
+        drop(sensor);
+        let mut reader = image::ImageReader::open(std::env::var_os("CULL_TEST_TIFF").unwrap())
+            .unwrap()
+            .with_guessed_format()
+            .unwrap();
+        let mut limits = image::Limits::default();
+        limits.max_alloc = Some(2 * 1024 * 1024 * 1024);
+        reader.limits(limits);
+        let file = reader.decode().unwrap().into_rgb16();
+        assert_eq!(file.dimensions(), (f.width as u32, f.height as u32));
+        assert_eq!(&packet[..4], b"CDT1");
+        for (i, n) in area.iter().enumerate() {
+            assert_eq!(n.to_le_bytes(), packet[4 + i * 4..8 + i * 4]);
+        }
+        let [x, y, w, h] = area;
+        let expected =
+            image::imageops::crop_imm(&file, x - dx as u32, y - dy as u32, w, h).to_image();
+        let data = expected.as_raw();
+        assert_eq!(packet.len(), 20 + data.len() * 2);
+        let master = &packet[20 + data.len()..];
+        let n = data
+            .iter()
+            .zip(master)
+            .filter(|(p, d)| ((**p as u32 + 128) / 257) as u8 != **d)
+            .count();
+        println!(
+            "master inspection {area:?}, {} channels, {n} mismatches, {millis} ms",
+            data.len()
+        );
+        assert_eq!(n, 0);
     }
 
     #[test]

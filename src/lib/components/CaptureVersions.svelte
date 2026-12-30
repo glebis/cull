@@ -8,6 +8,7 @@
     import { emptyWork, hasWork, paintedSource, projection, unit, type LocalEdits } from '$lib/retouch';
     import { afterExposure, decodePreview, exposedCanvas, paintedHighlights, type PreviewSource } from '$lib/capture-highlights';
     import { checkedMasks, inspectionWindow, paintRetouch, type LocalMasks } from '$lib/capture-retouch';
+    import { activeCrop, detailArea, detailPair, type Area } from '$lib/capture-detail';
     import { paintColor } from '$lib/capture-color';
     import { fromCos } from '$lib/capture-draft';
     import {
@@ -75,10 +76,74 @@
         };
     }
 
+    let actual=$state.raw<{area:Area;ratio:number;pixels:ReturnType<typeof detailPair>}>();
+    let pendingDetail=$state(false), stopped=$state(false), detailError=$state('');
+    let detailRequest=0;
+
+    function clearActual(){
+        detailRequest++;
+        if(pendingDetail) stopped=true;
+        actual=undefined;
+        detailError='';
+        for(const c of [start,proof,closeup]) if(c) {
+            c.style.removeProperty('width');
+            c.style.removeProperty('height');
+        }
+    }
+
+    async function readActual() {
+        if (actual || (pendingDetail && !stopped)) { clearActual();magnify();return; }
+        if (!detail || !focus || !ready || !start.parentElement || pendingDetail ||
+            busy || discard || overlay || renderingBlocked()) return;
+        const id=++detailRequest, generation=session;
+        const ratio=window.devicePixelRatio || 1;
+        const parent=start.parentElement;
+        detailError='';
+        pendingDetail=true;
+        stopped=false;
+        try {
+            const area=detailArea(width,height,recipe.crop,initial.crop,focus,
+                [parent.clientWidth*ratio,parent.clientHeight*ratio]);
+            const data=await captureSensor(args,recipe.captureBase==='srgb16-highlight-v2',
+                {recipe:JSON.stringify(recipe),area});
+            if(id!==detailRequest || session!==generation) return;
+            actual={area,ratio,pixels:detailPair(data,area)};
+            magnify();
+        } catch(e) {
+            if(id===detailRequest && session===generation){
+                clearActual();detailError=String(e);magnify();
+            }
+        } finally {
+            if(session===generation)pendingDetail=false;
+        }
+    }
+    function renderingBlocked(){return !!(maskError||renderError||proposal||publishing||editingLocal);}
+    function drawActual(view:NonNullable<typeof actual>) {
+        const {area:[x,y,w,h],ratio,pixels}=view;
+        function canvas(c:HTMLCanvasElement) {
+            c.width=w;c.height=h;
+            c.style.width=(w/ratio)+'px';c.style.height=(h/ratio)+'px';
+            return c.getContext('2d',{colorSpace:'srgb'})!;
+        }
+        canvas(start).putImageData(new ImageData(pixels.original,w,h),0,0);
+        canvas(closeup).putImageData(new ImageData(pixels.edited,w,h),0,0);
+        if(jpeg){
+            const [l,t,cw,ch]=activeCrop(width,height,initial.crop);
+            const sx=jpeg.naturalWidth/cw,sy=jpeg.naturalHeight/ch;
+            const ctx=canvas(proof);
+            ctx.imageSmoothingQuality='high';
+            ctx.drawImage(jpeg,(x-l)*sx,(y-t)*sy,w*sx,h*sy,0,0,w,h);
+        }
+    }
+    function resizeDetail(){
+        if(actual || (pendingDetail&&!stopped)) {clearActual();magnify();}
+    }
+
     // Magnify the same normalized local area in all three images. This is
     // a preview, not registered sensor data or a claim of 1:1 inspection.
     function magnify(){
         if(!focus || !detail || !closeup || !ready)return;
+        if(actual) {drawActual(actual);return;}
         const f=frame(), x=focus.x*original.width, y=focus.y*original.height;
         const k=focus.scale*original.width;
         function detailOf(canvas:HTMLCanvasElement,img:HTMLImageElement|HTMLCanvasElement,ox:number,oy:number,sx:number,sy:number){
@@ -148,6 +213,7 @@
 
     function render() {
         if (!ready) return;
+        clearActual();
         cancelAnimationFrame(raf);
         raf = requestAnimationFrame(() => {
             try {
@@ -278,6 +344,7 @@
     }
 
     function clearReference() {
+        clearActual();
         jpeg = undefined;
         if (proof) proof.width=1;
         if (ref) URL.revokeObjectURL(ref);
@@ -290,6 +357,7 @@
         const id = ++request;
         index = i;
         clearReference();
+        magnify();
         try {
             const data = await captureReference(args,item.id);
             if (id === request) ref = URL.createObjectURL(new Blob([data], {type:'image/jpeg'}));
@@ -302,7 +370,10 @@
         if(editingLocal)return;
         if (e.key === 'Escape') {
             e.preventDefault();
-            if (!e.repeat) closeView();
+            if (!e.repeat) {
+                if (actual || (pendingDetail&&!stopped)) resizeDetail();
+                else closeView();
+            }
         } else if (!publishing && !(e.target instanceof HTMLInputElement && e.target.type==='text') && (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
             e.preventDefault();
             if (history && history.undone === e.shiftKey) toggleMatch();
@@ -316,7 +387,7 @@
         cancelAnimationFrame(raf);
         window.removeEventListener('keydown', keys, true);
         clearReference();
-        ready = false;
+        ready = pendingDetail = false;
         proposal = history = undefined;
         textureStart=undefined;
         masks=undefined;
@@ -462,6 +533,7 @@
     }
 </script>
 
+<svelte:window onresize={resizeDetail}/>
 {#if /\.raf$/i.test(name)}
     <div class="entry"><span>{name}</span><button onclick={open}>Compare versions</button></div>
 {/if}
@@ -489,10 +561,27 @@
                 <canvas bind:this={start} hidden={!ready||!detail} aria-label="RAF detail"></canvas>
                 {#if !ready}<span>{problem ? 'RAF unavailable' : 'Decoding RAF…'}</span>{/if}
             </div>
-            {ready ? (detail && focus ? 'Preview · '+(1/focus.scale).toFixed(1)+'× fit' : width+' × '+height+' · LibRaw') : 'RAF'}
+            {#if ready && detail && focus}
+                <div class="detail-zoom">
+                    <span>{actual ? '1:1' : 'Preview · '+(1/focus.scale).toFixed(1)+'×'}</span>
+                    {#if !overlay && !proposal && !publishing}
+                        <button aria-pressed={!!actual} disabled={busy || discard || !!maskError || !!renderError || (pendingDetail && stopped)}
+                            title="Compare the same crop through the full-resolution export renderer"
+                            onclick={readActual}>{actual?'Back to area':pendingDetail&&!stopped?'Cancel view':'Actual pixels'}</button>
+                    {/if}
+                </div>
+            {:else}
+                {ready ? width+' × '+height+' · LibRaw' : 'RAF'}
+            {/if}
         </section>
         <section>
             <strong>Capture One</strong>
+            {#if actual && jpeg}
+                {@const common=activeCrop(width,height,initial.crop)}
+                {#if jpeg.naturalWidth!==common[2] || jpeg.naturalHeight!==common[3]}
+                    <span class="scaled"> · Scaled JPEG</span>
+                {/if}
+            {/if}
             <div class="photo">
                 {#if ref}
                     {#key ref}
@@ -524,6 +613,9 @@
             <div class="photo">
                 <canvas bind:this={result} hidden={!ready||detail} aria-label="Editable Cull preview"></canvas>
                 <canvas bind:this={closeup} hidden={!ready||!detail} aria-label="Retouch detail"></canvas>
+                {#if pendingDetail && !stopped}
+                    <span class="render-wait" role="status">Rendering detail…</span>
+                {/if}
                 {#if !ready}<span>{problem ? 'Preview unavailable' : 'Waiting for RAF…'}</span>{/if}
             </div>
             {#if proposal}
@@ -538,6 +630,7 @@
             {/if}
         </section>
     </main>
+    {#if detailError}<p role="alert">{detailError}</p>{/if}
     {#if problem || renderError || matchError || maskError}
         <p role="alert">{problem || renderError || matchError || maskError}
             {#if maskError}<button disabled={busy} onclick={() => toggleRetouch(false)}>Remove unavailable retouch</button>{/if}
@@ -739,6 +832,11 @@
     .output { padding:18px 0 }
     .output input[type=text] {width:clamp(130px,18vw,250px); cursor:text}
     .photo [hidden] {display:none}
+    .photo {position:relative}
+    .scaled {white-space:nowrap; font-size:12px}
+    .detail-zoom {display:flex;gap:10px;justify-content:center;align-items:center;flex-wrap:wrap}
+    .render-wait {position:absolute;bottom:10px;background:#141617ed;color:#f4f4f4;font-size:13px;
+        padding:6px 12px;border-radius:8px;pointer-events:none}
     button,select,input[type=text] {
         background:var(--surface); color:var(--text); border:1px solid var(--border);
         border-radius:6px; padding:6px 10px; max-width:100%; white-space:nowrap; cursor:pointer;

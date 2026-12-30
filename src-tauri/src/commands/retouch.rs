@@ -454,7 +454,7 @@ mod tests {
         assert!(check_strokes(&[Stroke {
             add: true,
             radius: 1000,
-            points: vec![pin(1, 1), pin(250, 250)].repeat(60)
+            points: [pin(1, 1), pin(250, 250)].repeat(60)
         }])
         .is_err());
         assert!(serde_json::from_value::<Retouch>(
