@@ -1,4 +1,7 @@
 <script lang="ts">
+    import {afterExposure,decodePreview,paintedHighlights,type PreviewSource} from '$lib/capture-highlights';
+    import RetouchEditor from './RetouchEditor.svelte';
+    import {emptyWork,hasWork,paintedSource,projection,type LocalEdits} from '$lib/retouch';
     import {fujiLuts,fujiCube,isFujiLut} from '$lib/fuji-luts';
     import ToneTools from './ToneTools.svelte';
     import {transfer,neutral,vignette} from '../adjustments';
@@ -21,21 +24,25 @@
     type Route='apple'|'compat'|'camera'|'jpeg';
     let modal:HTMLDialogElement,canvas:HTMLCanvasElement;
     let recipe=$state<Recipe>(fresh());
+    let editingLocal=$state(false);
     let route=$state<Route>(untrack(()=>raf?'apple':'jpeg')),lens=$state(true),supported=$state(false);
     let actual=$state(''),warning=$state(''),message=$state(''),saved=$state(''),canSave=false;
     let busy=$state(false),exporting=$state(false),before=$state(false),ready=$state(false),dims=$state('');
     let hasImage=$state(false);
     let actions=$state<HTMLDivElement>();
-    // Keep Loupe pixels display-only. The first grade replaces this bitmap and
-    // resets canvas origin state before preview capture or export is enabled.
+    // A Loupe asset may have a different origin. WKWebView can still reject
+    // PNG encoding on a reused bitmap even after its dimensions are reset.
+    // Keep the handoff entirely separate from the edited/exportable canvas.
+    let loupe:HTMLCanvasElement;
+    let showingLoupe=$state(false);
     function showInitial(img?:HTMLImageElement){
         if(!img?.complete||!img.naturalWidth||!img.naturalHeight)return;
         const k=Math.min(1,2048/Math.max(img.naturalWidth,img.naturalHeight));
         try{
-            canvas.width=Math.max(1,Math.round(img.naturalWidth*k));
-            canvas.height=Math.max(1,Math.round(img.naturalHeight*k));
-            canvas.getContext('2d')!.drawImage(img,0,0,canvas.width,canvas.height);
-            hasImage=true;
+            loupe.width=Math.max(1,Math.round(img.naturalWidth*k));
+            loupe.height=Math.max(1,Math.round(img.naturalHeight*k));
+            loupe.getContext('2d')!.drawImage(img,0,0,loupe.width,loupe.height);
+            showingLoupe=hasImage=true;
         }catch{/* An unavailable Loupe preview must never block the real render. */}
     }
     let histogram=$state.raw<ReturnType<typeof levels>|null>(null);
@@ -55,6 +62,7 @@
     }
     let delivery=$state(false),importing=$state(false);
     function showDelivery(open:boolean){
+        if(open&&localError){message=localError;return}
         if(open)date=new Date().toLocaleDateString('sv-SE');
         sampling=false;delivery=open;undoneEdits=0;frames=new EditHistory(framing(),same);updateButtons();before=false;tool=null;line=null;message='';
         requestAnimationFrame(()=>{const el=modal?.querySelector('aside');if(el)el.scrollTop=0;});
@@ -94,6 +102,7 @@
     }
     $effect(()=>{if(preview)layout();});
     let base=$state.raw<HTMLCanvasElement|null>(null),token=0;
+    let highlights=$state.raw<PreviewSource>();
     let lut=$derived(recipe.fujiLut && allowLook ? fujiCube(recipe.fujiLut) : recipe.lut?parseCube(recipe.lut):null);
     let cameraName=$state('');
     const shot=$derived(shotId(cameraName));
@@ -197,6 +206,7 @@
     let scrubbing=$state(false);
     let scratch:HTMLCanvasElement|undefined;
     function startGesture(e:PointerEvent){
+        if(editingLocal)return;
         if(e.target instanceof HTMLInputElement&&e.target.type==='range'){
             gesture=++serial;
             scrubbing=!delivery&&tool!=='trim'&&!!e.target.closest('aside');
@@ -228,10 +238,12 @@
             if(!r)return;
             if(delivery)undoneEdits=Math.max(0,undoneEdits+(redo?-1:1));
             const reload=r.film!==recipe.film||!same(r.mask,recipe.mask);
+            const changeRaw=effective==='compat' && !!r.libRawHighlights!==!!recipe.libRawHighlights;
             recipe=structuredClone(r);before=false;tool=null;line=null;sampling=false;
             picking=r.film==='colour'&&!r.mask;
             persist();
             if(reload)void load('apple',false);
+            else if(changeRaw)void load(route,false);
         }
         message='';updateButtons();
     }
@@ -239,27 +251,60 @@
         return document.activeElement?.matches('input[type=text],textarea,[contenteditable=true]');
     }
     function nativeHistory(e:Event){
+        if(editingLocal)return;
         const action=(e as CustomEvent).detail;
         if(textFocus())document.execCommand(action);
         else step(action==='redo');
     }
     function shortcut(e:KeyboardEvent){
+        if(editingLocal)return;
         if(!(e.ctrlKey||e.metaKey)||e.altKey||e.isComposing||
             (e.code!=='KeyZ'&&e.key.toLowerCase()!=='z'))return;
         e.stopImmediatePropagation();
         if(textFocus())return;
         e.preventDefault();step(e.shiftKey);
     }
-    const frame=$derived.by(()=>{
-        const c=base;
-        const degrees=tool==='trim'?draftAngle:recipe.angle;
-        if(picking||!c || (!recipe.turns&&!degrees))return c;
+    function oriented(c:HTMLCanvasElement,degrees:number) {
+        if(!recipe.turns&&!degrees)return c;
         const b=rotatedBounds(c.width,c.height,recipe.turns,degrees);
         const out=document.createElement('canvas');out.width=b.width;out.height=b.height;
         const ctx=out.getContext('2d',{willReadFrequently:true})!;
         ctx.translate(b.width/2,b.height/2);ctx.rotate(b.radians);ctx.drawImage(c,-c.width/2,-c.height/2);
         return out;
+    }
+    function workSource(src:HTMLCanvasElement,work?:Recipe['retouch']){
+        return highlights?paintedHighlights(highlights,recipe.adjust.basic[2],work):paintedSource(src,work);
+    }
+    const localSource=$derived.by(()=>{
+        if(!base||before||picking)return {c:base,issue:''};
+        try{return {c:workSource(base,recipe.retouch),issue:''}}
+        catch(e){return {c:base,issue:String(e)}}
     });
+    const localError=$derived(localSource.issue);
+    const frame=$derived.by(()=>{
+        const c=localSource.c;
+        return picking||!c?c:oriented(c,tool==='trim'?draftAngle:recipe.angle);
+    });
+    function paintLocal(out:HTMLCanvasElement,edits:LocalEdits){
+        if(!base) throw Error('Wait for the source.');
+        const c=oriented(workSource(base,edits.work),recipe.angle);
+        const [l,t,right,bottom]=recipe.crop;
+        const x=Math.round(c.width*l/100), y=Math.round(c.height*t/100);
+        out.width=Math.max(1,c.width-x-Math.round(c.width*right/100));
+        out.height=Math.max(1,c.height-y-Math.round(c.height*bottom/100));
+        const pixels=c.getContext('2d')!.getImageData(x,y,out.width,out.height);
+        grade(pixels.data,highlights?afterExposure(recipe):recipe,lut,allowLook);
+        vignette(pixels.data,out.width,out.height,recipe.adjust);
+        out.getContext('2d',{willReadFrequently:true})!.putImageData(pixels,0,0);
+        return projection(base.width,base.height,c.width/2-x,c.height/2-y,
+            recipe.turns*Math.PI/2+recipe.angle*Math.PI/180);
+    }
+    function applyRetouch({work}:LocalEdits){
+        if(hasWork(work))recipe.retouch=work;
+        else delete recipe.retouch;
+        editingLocal=false;before=false;message='';
+        save();
+    }
     function angle(value:number){
         if(!Number.isFinite(value))return;
         const degrees=Math.round(Math.max(-45,Math.min(45,value))*100)/100;
@@ -337,6 +382,7 @@
         });
     }
     function keys(e:KeyboardEvent){
+        if(editingLocal)return;
         if(actions?.matches(':popover-open')){
             if(e.key==='Escape'){e.preventDefault();actions.hidePopover()}
             return;
@@ -373,7 +419,11 @@
             .then(data=>{cameraName=cameraFilm(new Uint8Array(data));})
             .catch(()=>{cameraName='';});
         try{
-            recipe=restore(localStorage.getItem(key));
+            const stored=localStorage.getItem(key);
+            recipe=restore(stored);
+            // Old recipes keep their approved LibRaw rendering. The new
+            // default only affects newly opened RAWs in this editor.
+            if(!stored && raf)recipe.libRawHighlights=true;
             canSave=true;
             if(raf){
                 const pref=JSON.parse(localStorage.getItem(preference)||'{}');
@@ -399,10 +449,21 @@
         try{localStorage.setItem(key,JSON.stringify(recipe));saved='Saved locally';}
         catch{saved='Local storage full · edits unsaved';}
     }
-    function reset(){sampling=false;const reload=recipe.film!=='off';picking=false;tool=null;line=null;canSave=true;recipe=fresh();before=false;message='';save();if(reload)void load('apple',false);}
+    function reset(){sampling=false;const reload=recipe.film!=='off';picking=false;tool=null;line=null;canSave=true;const protect=recipe.libRawHighlights;recipe=fresh();if(protect!==undefined)recipe.libRawHighlights=protect;before=false;message='';save();if(reload)void load('apple',false);}
+    function protectHighlights(enabled:boolean) {
+        if(busy||effective!=='compat'||recipe.film!=='off')return;
+        recipe.libRawHighlights=enabled;
+        before=false;save();
+        void load(route,false);
+    }
     async function decode(target:Route){
         let blob:Blob,label='',control=false;
         if(target==='compat'){
+            if(recipe.libRawHighlights) {
+                const bytes=await invoke<ArrayBuffer>('develop_source',{imageId:id,route:'libraw-highlights',lens:false});
+                const high=await decodePreview(bytes,true);
+                return {c:high.image,label:'LibRaw · highlights protected · lens fixed',control,high};
+            }
             const raw=parseRafSensorPreview(await getRafSensorPreview(id));
             blob=raw.image;label='LibRaw · sensor preview · lens fixed';
         }else{
@@ -426,12 +487,12 @@
             const ctx=c.getContext('2d',{willReadFrequently:true})!;
             ctx.imageSmoothingQuality='high';ctx.drawImage(img,0,0,c.width,c.height);
             img.src='';
-            return {c,label,control};
+            return {c,label,control,high:undefined};
         }finally{URL.revokeObjectURL(url);}
     }
     async function load(next:Route,remember=true){
         const ticket=++token; tool=null;line=null;
-        route=next;scan=null;guard='';ready=false;busy=true;base=null;actual='';warning='';message='';supported=false;
+        route=next;scan=null;highlights=undefined;guard='';ready=false;busy=true;base=null;actual='';warning='';message='';supported=false;
         if(remember&&raf&&next!=='camera'){
             try{localStorage.setItem(preference,JSON.stringify({route:next,lens}));}catch{saved='Renderer preference unsaved';}
         }
@@ -448,9 +509,9 @@
         }
         for(const target of (next==='apple'?['apple','compat'] as Route[]:[next])){
             try{
-                const {c,label,control}=await decode(target);
+                const {c,label,control,high}=await decode(target);
                 if(token!==ticket)return;
-                effective=target;
+                effective=target;highlights=high;
                 if(target==='camera'||(target==='jpeg'&&format==='tif'))format='png';
                 base=c;actual=label;supported=control;busy=false;return;
             }catch(e){
@@ -480,7 +541,7 @@
         }else px=c.getContext('2d')!.getImageData(x,y,w,h);
         if(!original&&!picking){
             const snapshot=$state.snapshot(r);
-            grade(px.data,snapshot,look,allowLook);
+            grade(px.data,highlights?afterExposure(snapshot):snapshot,look,allowLook);
             vignette(px.data,px.width,px.height,snapshot.adjust);
         }
         if(!delivery&&tool!=='trim'&&!quick)histogram=levels(px.data);
@@ -489,6 +550,10 @@
             scratch.getContext('2d')!.putImageData(px,0,0);
             canvas.getContext('2d')!.drawImage(scratch,0,0,w,h);
         }else canvas.getContext('2d')!.putImageData(px,0,0);
+        if(untrack(()=>showingLoupe)){
+            showingLoupe=false;
+            loupe.width=loupe.height=1;
+        }
         dims=w+' × '+h;hasImage=true;ready=true;untrack(layout);
     });
     async function openCube(el:HTMLInputElement){
@@ -504,12 +569,14 @@
         }catch(e){message=String(e);}
     }
     async function write(){
-        if(scrubbing||!ready||before||busy||exporting||picking||output.error||invalid)return;
+        if(scrubbing||!ready||before||busy||exporting||picking||output.error||invalid||localError)return;
         exporting=true;message='';
         try{
             if(format!=='png'){
-                const {film,mask,turns,angle,crop,curves,amount}=restore(JSON.stringify(recipe));
-                const job={crop_aspect:recipe.cropAspect,vignette:recipe.adjust.vignette??0,circular:!!recipe.adjust.circular,transfer:Array.from(transfer(recipe.adjust,curves)),look:looks[allowLook?recipe.look:'off'],route:effective,lens,film,mask,turns,angle,crop,curves,amount,
+                const {film,mask,turns,angle,crop,curves,amount,retouch}=restore(JSON.stringify(recipe));
+                const layers=highlights?afterExposure(recipe):recipe;
+                const job={crop_aspect:recipe.cropAspect,retouch,highlightEv:highlights?recipe.adjust.basic[2]:undefined,
+                    vignette:recipe.adjust.vignette??0,circular:!!recipe.adjust.circular,transfer:Array.from(transfer(layers.adjust,curves)),look:looks[allowLook?recipe.look:'off'],route:effective,lens,film,mask,turns,angle,crop,curves,amount,
                     size:lut?.size??0,values:lut?Array.from(lut.values):[],format,quality,target,fill,
                     position:[posX,posY],upscale,print:paper};
                 const result=await invoke<string>('develop_master',{imageId:id,name:output.file,folder:output.folder,destination,job});
@@ -534,7 +601,7 @@
             </button>
 {/snippet}
 <svelte:window onkeydown={keys} onpointerdowncapture={startGesture} onpointerup={finishGesture} onpointercancel={finishGesture} onblur={()=>{line=null;finishGesture()}}/>
-<dialog bind:this={modal} data-develop aria-label="Develop" oncancel={e=>{e.preventDefault();if(tool==='trim')finishCrop(false);else if(!exporting)close();}}>
+<dialog bind:this={modal} data-develop aria-label="Develop" oncancel={e=>{e.preventDefault();if(editingLocal)return;if(tool==='trim')finishCrop(false);else if(!exporting)close();}}>
     <header role="toolbar" tabindex="-1" aria-label="Develop tools" data-tauri-drag-region class:shipping={delivery} onmouseup={releaseHeader} oncontextmenu={headerMenu}>
         {#if delivery}
             <button class="back" disabled={exporting} onclick={()=>showDelivery(false)}>
@@ -593,6 +660,10 @@
                 {:else}
                     <button disabled={!ready} onclick={()=>startCrop()} title="Crop (C) or draw a horizon (H)" aria-keyshortcuts="c">
                         <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 1v14h14M1 5h14v14"/></svg>Crop &amp; straighten</button>
+                    <button disabled={!ready||busy||exporting} onclick={()=>{sampling=false;before=false;finishGesture();editingLocal=true}}
+                        title="Paint an exposure mask or heal a spot">
+                        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7 12 16 2q2-1 2 1L10 14M10 14c-1 4-5 4-8 3 3-1 1-6 6-5Z"/></svg>Retouch{hasWork(recipe.retouch)?' · Edited':''}
+                    </button>
                     {#each [-1,1] as dir}
                         {@const label=dir===-1?'Rotate left':'Rotate right'}
                         <button class="turn" aria-label={label} title={label+' 90°'} disabled={!ready} onclick={()=>rotate(dir)}>
@@ -609,7 +680,8 @@
             </div>
             {/if}
             <div class="stage" aria-busy={busy}>
-                <canvas bind:clientWidth={viewW} bind:clientHeight={viewH} style:grid-area="1/1" bind:this={canvas} tabindex="-1" class:aim={leveling||picking||sampling} onpointerdown={pointer} onpointermove={pointer} onpointerup={pointer} onpointercancel={pointer} onlostpointercapture={pointer} hidden={!hasImage||(delivery&&!!target&&!invalid)} aria-label="Edited preview"></canvas>
+                <canvas bind:this={loupe} style:grid-area="1/1" hidden={!showingLoupe} aria-hidden="true"></canvas>
+                <canvas bind:clientWidth={viewW} bind:clientHeight={viewH} style:grid-area="1/1" bind:this={canvas} tabindex="-1" class:aim={leveling||picking||sampling} onpointerdown={pointer} onpointermove={pointer} onpointerup={pointer} onpointercancel={pointer} onlostpointercapture={pointer} hidden={showingLoupe||!hasImage||(delivery&&!!target&&!invalid)} aria-label="Edited preview"></canvas>
                 {#if tool==='trim'}
                     <CropFrame {leveling} width={viewW} height={viewH} crop={draft} {ratio} change={changeCrop} commit={()=>finishCrop(true)}/>
                 {/if}
@@ -644,7 +716,7 @@
                 {:else if format==='png'}Preview · {dims} px
                 {:else if !target}Full resolution after crop{:else}Check the output dimensions{/if}
             {:else if !ready}
-                {busy&&hasImage?'Showing previous preview':warning}
+                {localError || (busy&&hasImage?'Showing previous preview':warning)}
             {:else}
             {recipe.film==='off'?'':recipe.film==='colour'?'Colour negative · ':'B&W negative · '}{picking?'Click unexposed film · ':''}{sampling?message||'Pick a neutral midtone':actual} {ready?' · Preview '+dims:''} {before?' · tonal and colour edits bypassed':''}{/if}</footer>
         </section>
@@ -693,6 +765,10 @@
                     <option value="apple">Apple Core Image</option><option value="compat">Compatibility · LibRaw</option>
                     <option value="camera">Fuji · camera JPEG</option>
                 </select>
+                {#if effective==='compat' && recipe.film==='off'}
+                    <label class="lens"><input type="checkbox" checked={!!recipe.libRawHighlights}
+                        disabled={busy} onchange={e=>protectHighlights(e.currentTarget.checked)}/>Protect highlights</label>
+                {/if}
                 {#if route==='apple' && supported}
                     <label class="lens"><input type="checkbox" checked={lens} onchange={e=>{lens=e.currentTarget.checked;void load('apple');}}/>Lens correction</label>
                 {/if}
@@ -746,7 +822,7 @@
                         <label class="slider">Quality<input aria-label="JPEG quality" type="range" min="1" max="100" value={quality} oninput={e=>{quality=+e.currentTarget.value;outputEdit()}}/>{quality}</label>
                     {/if}
                     <p>{format==='jpg'?'8-bit JPEG':'Uncompressed RGB'} · embedded sRGB</p>
-                    {#if effective==='compat'}<p>LibRaw tone may differ from preview.</p>{/if}
+                    {#if effective==='compat'&&!highlights}<p>LibRaw tone may differ from preview.</p>{/if}
                     <div class="divider"></div>
                     {#key preset}
                     <label class="field">Size
@@ -818,7 +894,7 @@
                     <p class:warning={!!output.error} aria-live="polite" title="Existing files won’t be overwritten">{output.error||[format==='png'?'Downloads':destination,output.folder,output.file+'.'+format].filter(Boolean).join(' / ')}</p>
                 {/if}
                 <p role="status" class:success={message.startsWith('Saved ')}>{message}</p>
-                <button class="export" disabled={!ready||before||busy||picking||exporting||!!output.error||invalid} onclick={write}>
+                <button class="export" disabled={!ready||before||busy||picking||exporting||!!output.error||invalid||!!localError} onclick={write}>
                     <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 13V2m-4 4 4-4 4 4M3 11v6h14v-6"/></svg>
                     {exporting?'Saving…':format==='png'?'Export PNG copy':format==='jpg'?'Export JPEG copy':'Export TIFF copy'}
                 </button>
@@ -827,6 +903,10 @@
         </aside>
         {/if}
     </main>
+    {#if editingLocal}
+        <RetouchEditor label={filename} initial={{work:recipe.retouch??emptyWork(),cuts:[]}}
+            paint={paintLocal} commit={applyRetouch} dismiss={()=>editingLocal=false}/>
+    {/if}
 </dialog>
 <style>
  dialog{background:#17191b;color:#eee;border:0;border-radius:0;padding:0;margin:0;inset:0;width:100vw;height:100vh;max-width:none;max-height:none;font:13px -apple-system,BlinkMacSystemFont,system-ui;overflow:hidden}

@@ -36,6 +36,7 @@ pub mod preview;
 pub mod privacy;
 pub mod quality;
 pub mod raw;
+mod retouch;
 pub mod referenced_sources;
 pub mod selection;
 pub mod selection_run;

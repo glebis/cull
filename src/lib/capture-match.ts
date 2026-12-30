@@ -1,28 +1,60 @@
+import { checkStrokes, hasWork, type Retouch, type Stroke } from './retouch';
+import { afterExposure, exposeSamples } from './capture-highlights';
 import { checkColor, fitColor, held, type CaptureColor } from './capture-color';
 import { flat, vignette, type Point } from './adjustments';
 import { grade, identity, restore, type Recipe } from './develop';
 
 export type CaptureDraft = Recipe & {
-    captureBase?: 'srgb16-v1';
+    captureBase?: 'srgb16-v1' | 'srgb16-highlight-v2';
     captureReferenceId?: string;
     captureColor?: CaptureColor;
-    captureRetouch?: { source: string; amounts: number[]; protectLips?: boolean };
+    captureBrushGuard?: boolean;
+    captureRetouch?: { source: string; amounts: number[]; protectLips?: boolean; enamelDetail?: number; disabled?: boolean; cuts?: Stroke[] };
 };
 
 export function restoreCapture(text:string) {
     const draft:CaptureDraft = restore(text);
-    if (draft.captureBase!==undefined && draft.captureBase!=='srgb16-v1') throw Error('Unsupported render version.');
+    if (draft.captureBase!==undefined && draft.captureBase!=='srgb16-v1' && draft.captureBase!=='srgb16-highlight-v2') throw Error('Unsupported render version.');
+    if ((draft.captureBrushGuard!==undefined && typeof draft.captureBrushGuard!=='boolean') ||
+        (draft.captureBrushGuard && !draft.retouch?.strokes.length))
+        throw Error('Invalid local exposure guard.');
     checkColor(draft.captureColor);
     if (draft.captureColor && !draft.captureReferenceId) throw Error('Color match has no reference.');
     if (draft.captureRetouch) {
-        const {source, amounts, protectLips} = draft.captureRetouch;
-        if ((protectLips!==undefined && typeof protectLips!=='boolean') ||
+        const {source, amounts, protectLips, enamelDetail, cuts, disabled} = draft.captureRetouch;
+        if (cuts !== undefined) checkStrokes(cuts);
+        if ((disabled!==undefined && typeof disabled!=='boolean') ||
+            (protectLips!==undefined && typeof protectLips!=='boolean') ||
+            (enamelDetail!==undefined && (!Number.isFinite(enamelDetail)||enamelDetail<0||enamelDetail>100)) ||
             !/^[a-f0-9]{64}$/.test(source) || !Array.isArray(amounts) ||
             amounts.length!==4 || amounts.some(x=>!Number.isFinite(x)||x<0||x>100))
             throw Error('Invalid local adjustments.');
     }
     return draft;
 }
+// Preserve existing Session drafts byte-for-byte until the local light
+// itself is edited. Healing and mask exclusions must not upgrade it.
+export function setCaptureWork(draft: CaptureDraft, work: Retouch) {
+    if (!work.strokes.length) delete draft.captureBrushGuard;
+    else if (draft.retouch?.ev !== work.ev ||
+        JSON.stringify(draft.retouch.strokes) !== JSON.stringify(work.strokes)) {
+        draft.captureBrushGuard = true;
+    }
+    if (hasWork(work)) draft.retouch = work;
+    else delete draft.retouch;
+}
+
+// A color match may darken one channel when an iris is lifted. Compare
+// with the same crop and same repairs, before the exposure strokes, as
+// in capture_pixels.rs. The fourth channel is canvas alpha.
+export function guardLight(p: Uint8ClampedArray, base: Uint8ClampedArray, ev: number) {
+    if (p.length !== base.length || p.length%4) throw Error('Local exposure preview changed size.');
+    if (!ev) return;
+    for (let i=0; i<p.length; i+=4) {
+        for(let j=i; j<i+3; j++) p[j] = ev>0 ? Math.max(p[j],base[j]) : Math.min(p[j],base[j]);
+    }
+}
+
 export type Reference = { id: string; label: string };
 export type Sample = Pick<ImageData, 'data' | 'width' | 'height'>;
 export const MATCH_SIZE = 240;
@@ -83,10 +115,14 @@ function checkPair(source: Sample, target: Sample) {
 // The Session renderer already evaluates editable RGB points before vignette.
 // Estimate the curve there. Undo the vignette only on a temporary reference.
 // Reserve the same spatial blocks for checking this proposal and its color fit.
-function toneCurve(source: Sample, target: Sample, base: CaptureDraft): Point[] | null {
+function gradeSample(pixels: Uint8ClampedArray, recipe: Recipe, gain?: number) {
+    if (gain) exposeSamples(pixels, gain * 2 ** recipe.adjust.basic[2]);
+    grade(pixels, gain ? afterExposure(recipe) : recipe, null);
+}
+function toneCurve(source: Sample, target: Sample, base: CaptureDraft, gain?: number): Point[] | null {
     const { width, height } = source;
     const a=source.data.slice(), b=target.data.slice();
-    grade(a,base,null);
+    gradeSample(a,base,gain);
     vignette(b,width,height,{...base.adjust,vignette:-(base.adjust.vignette??0)});
     const src=new Uint32Array(256), dst=new Uint32Array(256);
     let count=0;
@@ -139,7 +175,7 @@ function heldLuma(source:Sample,target:Sample) {
 // The full image is decoded once by the viewer. Run the same grade + vignette
 // as its actual preview on the small, already cropped, ungraded source.
 export function matchCaptureExposure(
-    source: Sample, target: Sample, draft: CaptureDraft, importedEv: number, referenceId: string
+    source: Sample, target: Sample, draft: CaptureDraft, importedEv: number, referenceId: string, gain?: number
 ): CaptureDraft {
     checkPair(source, target);
     if (!referenceId || !Number.isFinite(importedEv) || Math.abs(importedEv) > 4)
@@ -154,7 +190,7 @@ export function matchCaptureExposure(
     const view={width:source.width,height:source.height,data:pixels};
     function residual(recipe: Recipe) {
         pixels.set(source.data);
-        grade(pixels, recipe, null);
+        gradeSample(pixels, recipe, gain);
         vignette(pixels, source.width, source.height, recipe.adjust);
         const q = distribution(pixels);
         let signed = 0, absolute = 0;
@@ -195,7 +231,7 @@ export function matchCaptureExposure(
         residual(next);
     }
     const baseError = heldLuma(view,target);
-    const points = toneCurve(source,target,next);
+    const points = toneCurve(source,target,next,gain);
     let accepted = false;
     if (points && Math.abs(after.signed) / goal.length <= 10) {
         next.adjust.points[0]=points;

@@ -2,7 +2,7 @@
 //! Only spatial anchors are sampled. No Capture One retouch algorithm is used.
 //! Unsupported masks leave the source and the rendered reference alone.
 use super::{
-    capture_pixels::{Frame, Layer, Recipe},
+    capture_pixels::{FieldBias, Frame, Layer, Recipe, FIELD_EDGE},
     capture_versions::Versions,
 };
 use anyhow::{bail, ensure, Context, Result};
@@ -14,7 +14,7 @@ use std::path::Path;
 
 const W: usize = 11648;
 const H: usize = 8736;
-const TILE: usize = 64;
+const TILE: usize = FIELD_EDGE;
 const NX: usize = W.div_ceil(TILE);
 const NY: usize = H.div_ceil(TILE);
 const LIMIT: u64 = 24 * 1024 * 1024;
@@ -248,6 +248,8 @@ pub(super) struct Adjustment {
     masks: Masks,
     amounts: [f32; 4],
     protect_lips: bool,
+    enamel_detail: f32,
+    cuts: Vec<super::retouch::Stroke>,
 }
 
 pub(super) fn prepare(v: &Versions, r: &Recipe, frame: Frame) -> Result<Option<Adjustment>> {
@@ -266,7 +268,10 @@ pub(super) fn prepare(v: &Versions, r: &Recipe, frame: Frame) -> Result<Option<A
         t.validate()?;
     } else {
         ensure!(
-            edit.amounts[0] == 0. && edit.amounts[1] == 0. && !edit.protect_lips,
+            edit.amounts[0] == 0.
+                && edit.amounts[1] == 0.
+                && !edit.protect_lips
+                && edit.enamel_detail == 0.,
             "No teeth mask"
         );
     }
@@ -277,24 +282,31 @@ pub(super) fn prepare(v: &Versions, r: &Recipe, frame: Frame) -> Result<Option<A
     }
     Ok(Some(Adjustment {
         masks: masks.clone(),
-        amounts: edit.amounts,
+        amounts: if edit.disabled { [0.; 4] } else { edit.amounts },
         protect_lips: edit.protect_lips,
+        enamel_detail: edit.enamel_detail * 0.01,
+        cuts: edit.cuts.clone(),
     }))
 }
 // Low-frequency light correction in the crop, never a blur of the final image.
 // A small tone field keeps the original high-frequency detail and limits memory.
-fn skin_deltas(src: &[u16], w: usize, h: usize) -> (Vec<f32>, usize, usize) {
+fn skin_deltas(src: &[u16], w: usize, h: usize, bias: &[FieldBias]) -> (Vec<f32>, usize, usize) {
     let (nx, ny) = (w.div_ceil(TILE), h.div_ceil(TILE));
     let mut luma = vec![0.; nx * ny];
     for y in 0..ny {
         for x in 0..nx {
             let (x0, x1, y0, y1) = (x * w / nx, (x + 1) * w / nx, y * h / ny, (y + 1) * h / ny);
-            let mut s = [0u64; 3];
+            let mut s = [0i64; 3];
             for j in y0..y1 {
                 for p in src[(j * w + x0) * 3..(j * w + x1) * 3].chunks_exact(3) {
-                    s[0] += p[0] as u64;
-                    s[1] += p[1] as u64;
-                    s[2] += p[2] as u64;
+                    s[0] += p[0] as i64;
+                    s[1] += p[1] as i64;
+                    s[2] += p[2] as i64;
+                }
+            }
+            for cells in bias {
+                for (v, change) in s.iter_mut().zip(cells.at(y * nx + x)) {
+                    *v += change;
                 }
             }
             luma[y * nx + x] = (0.2126 * s[0] as f32 + 0.7152 * s[1] as f32 + 0.0722 * s[2] as f32)
@@ -333,14 +345,87 @@ fn correction((z, nx, ny): &(Vec<f32>, usize, usize), u: f32, v: f32) -> f32 {
     let row = |r: usize| z[r * nx + i] * (1. - fx) + z[r * nx + (i + 1).min(nx - 1)] * fx;
     row(j) * (1. - fy) + row((j + 1).min(ny - 1)) * fy
 }
+// The masked grade has a compressed white shoulder. Expand its existing
+// gradations around a near-white pivot in encoded sRGB, without adding
+// grain or transferring reference pixels. See capture-retouch.ts.
+fn smooth(lo: f32, hi: f32, v: f32) -> f32 {
+    let x = ((v - lo) / (hi - lo)).clamp(0., 1.);
+    x * x * (3. - 2. * x)
+}
+
+fn enamel_weight(p: &[u16], lum: f32, coverage: f32) -> f32 {
+    // Check color *before* whitening. Otherwise desaturation could turn a
+    // pink mask fringe into an apparent tooth. Soften weak mask anchors.
+    let red = (p[0] as f32 - p[1] as f32) / 65535.;
+    let span = (p[0].max(p[1]).max(p[2]) - p[0].min(p[1]).min(p[2])) as f32 / 65535.;
+    smooth(0., 0.35, coverage)
+        * smooth(0.69, 0.85, lum / 65535.)
+        * (1. - smooth(0.05, 0.12, red))
+        * (1. - smooth(0.10, 0.19, span))
+}
+
+// The preview already integrates about 7x7 sensor samples per displayed
+// pixel. For a full-size master estimate the signal under that footprint
+// from the *unpainted* grade. Only the added offset follows this estimate.
+// A brush or a healed spot cannot propagate through the neighborhood.
+// Reject edges so gum lines don't modulate the enamel beside them.
+fn guided_offset(
+    crop: Frame,
+    x: usize,
+    y: usize,
+    center: f32,
+    light: &dyn Fn(usize, usize) -> f32,
+) -> f32 {
+    const NEIGHBORS: [(isize, isize); 12] = [
+        (-1, -1),
+        (-1, 1),
+        (1, -1),
+        (1, 1),
+        (-2, -2),
+        (-2, 2),
+        (2, -2),
+        (2, 2),
+        (-3, 0),
+        (3, 0),
+        (0, -3),
+        (0, 3),
+    ];
+    let mut sum = 0.;
+    let mut total = 1.;
+    for (dx, dy) in NEIGHBORS {
+        let i = x.wrapping_add_signed(dx);
+        let j = y.wrapping_add_signed(dy);
+        if i >= crop.width || j >= crop.height {
+            continue;
+        }
+        let diff = light(i, j) - center;
+        let weight = 1. - smooth(0., 0.055, diff.abs());
+        sum += diff * weight;
+        total += weight;
+    }
+    sum / total
+}
+
+fn enamel_contrast(p: &mut [u16], amount: f32, offset: f32) {
+    let y = (0.2126 * p[0] as f32 + 0.7152 * p[1] as f32 + 0.0722 * p[2] as f32) / 65535.;
+    let delta = 0.55 * (y + offset - 0.972);
+    // Soft-limit the change to 4% and leave at least half the headroom.
+    // Use one integer offset so neither chroma differences nor precision
+    // depend on a channel's rounding direction.
+    let shift = 65535. * delta / (1. + (delta / 0.04).powi(2)).sqrt();
+    let low = p[0].min(p[1]).min(p[2]) as f32;
+    let high = p[0].max(p[1]).max(p[2]) as f32;
+    let step = (amount * shift.clamp(-(low * 0.5).floor(), ((65535. - high) * 0.5).floor())).round()
+        as i32;
+    for c in p {
+        *c = (*c as i32 + step) as u16;
+    }
+}
+
 // Use the encoded color under the mask, not the reference JPEG. Mask anchors
 // straddling a boundary can span the lips. Favor warm enamel over reds and
 // magentas without giving a nearly neutral highlight a new color cast.
 fn enamel(p: &[u16]) -> (f32, f32) {
-    let smooth = |lo: f32, hi: f32, v: f32| {
-        let x = ((v - lo) / (hi - lo)).clamp(0., 1.);
-        x * x * (3. - 2. * x)
-    };
     let yellow = (p[1] as f32 - p[2] as f32) / 65535.;
     let red = (p[0] as f32 - p[1] as f32) / 65535. - 1.5 * yellow;
     (
@@ -350,13 +435,21 @@ fn enamel(p: &[u16]) -> (f32, f32) {
 }
 
 impl Layer for Adjustment {
-    fn paint(&self, crop: Frame, dst: &mut [u16]) {
+    fn paint(
+        &self,
+        crop: Frame,
+        dst: &mut [u16],
+        bias: &[FieldBias],
+        light: &dyn Fn(usize, usize) -> f32,
+    ) {
         let [desat, bright, skin, opacity] = self.amounts.map(|x| x * 0.01);
         if opacity == 0. {
             return;
         }
         let (w, h) = (crop.width, crop.height);
-        let field = (skin > 0. && self.masks.skin.is_some()).then(|| skin_deltas(dst, w, h));
+        let coverage =
+            (!self.cuts.is_empty()).then(|| super::retouch::Mask::make(W, H, &self.cuts, true));
+        let field = (skin > 0. && self.masks.skin.is_some()).then(|| skin_deltas(dst, w, h, bias));
         for (t, grid) in [(true, &self.masks.teeth), (false, &self.masks.skin)] {
             let Some(mask) = grid else { continue };
             let [l, top, dx, dy] = mask.rect;
@@ -371,7 +464,10 @@ impl Layer for Adjustment {
                     .enumerate()
                 {
                     let x = x0 + i;
-                    let mut a = opacity * mask.sample(x + crop.left, y + crop.top);
+                    let (sx, sy) = (x + crop.left, y + crop.top);
+                    let anchor = mask.sample(sx, sy);
+                    let brush = coverage.as_ref().map_or(1., |c| c.at(sx, sy) as f32 / 255.);
+                    let mut a = opacity * anchor * brush;
                     if a == 0. {
                         continue;
                     }
@@ -402,9 +498,26 @@ impl Layer for Adjustment {
                     } else {
                         continue;
                     };
-                    for c in p {
+                    let texture = if t
+                        && self.enamel_detail > 0.
+                        && a > 0.
+                        && !self
+                            .masks
+                            .skin
+                            .as_ref()
+                            .is_some_and(|s| s.sample(sx, sy) > 0.)
+                    {
+                        self.enamel_detail * a * enamel_weight(p, lum, anchor * brush)
+                    } else {
+                        0.
+                    };
+                    for c in p.iter_mut() {
                         let value = *c as f32;
                         *c = (value + fade * (lum - value) + lift + 0.5).clamp(0., 65535.) as u16;
+                    }
+                    if texture > 0. {
+                        let offset = guided_offset(crop, x, y, lum / 65535., light);
+                        enamel_contrast(p, texture, offset);
                     }
                 }
             }
@@ -415,6 +528,132 @@ impl Layer for Adjustment {
 #[cfg(test)]
 mod tests {
     use super::*;
+    impl Adjustment {
+        fn paint_fixture(&self, frame: Frame, out: &mut [u16], bias: &[FieldBias]) {
+            let base = out.to_vec();
+            self.paint(frame, out, bias, &|x, y| {
+                let p = &base[(y * frame.width + x) * 3..];
+                (0.2126 * p[0] as f32 + 0.7152 * p[1] as f32 + 0.0722 * p[2] as f32) / 65535.
+            });
+        }
+    }
+
+    #[test]
+    fn texture_uses_the_light_field_without_blurring_pixels_or_crossing_edges() {
+        let center = 0.93;
+        let f = Frame::camera(7, 7, false);
+        let across = guided_offset(f, 3, 3, center, &|_, _| 0.51);
+        assert_eq!(across, 0.);
+        let near = guided_offset(f, 3, 3, center, &|_, _| center + 0.01);
+        assert!(near > 0.008 && near < 0.01);
+        let mut layer = texture_layer();
+        layer.enamel_detail = 1.;
+        let mut out = vec![235 * 257; 49 * 3];
+        let k = 24 * 3;
+        out[k..k + 3].fill(235 * 257 + 400);
+        let guide = |_: usize, _: usize| 235. / 255.;
+        layer.paint(f, &mut out, &[], &guide);
+        // Keep the original fluctuation, with minimal additional noise gain.
+        let contrast = out[k] - out[0];
+        assert!((400..=425).contains(&contrast), "{contrast}");
+        assert_eq!(out[0], out[3]);
+        assert_eq!(out[3], out[k - 3]);
+    }
+
+    fn texture_layer() -> Adjustment {
+        Adjustment {
+            masks: Masks {
+                source: "a".repeat(64),
+                skin: None,
+                teeth: Some(Grid {
+                    rect: [0, 0, 128, 64],
+                    alpha: vec![255; NX * NY],
+                }),
+                amounts: [0.; 4],
+            },
+            amounts: [0., 0., 0., 100.],
+            protect_lips: true,
+            enamel_detail: 0.9,
+            cuts: vec![],
+        }
+    }
+
+    #[test]
+    fn texture_preserves_lips_skin_cuts_and_original_coordinates() {
+        let mut layer = texture_layer();
+        let data = [
+            234, 232, 228, 251, 250, 249, 255, 203, 209, 250, 217, 192, 154, 150, 149, 255, 255,
+            255,
+        ]
+        .map(|v: u16| v * 257);
+        let mut out = data;
+        layer.paint_fixture(Frame::camera(6, 1, false), &mut out, &[]);
+        assert!(out[0] < data[0] && out[3] > data[3]);
+        assert_eq!(&out[6..], &data[6..]);
+        for i in [0, 3] {
+            for j in 1..=2 {
+                assert_eq!(
+                    out[i] as i32 - out[i + j] as i32,
+                    data[i] as i32 - data[i + j] as i32
+                );
+            }
+        }
+        let base = vec![235 * 257; 192 * 3];
+        let render = |layer: &Adjustment| {
+            let mut out = base.clone();
+            layer.paint_fixture(Frame::camera(192, 1, false), &mut out, &[]);
+            out
+        };
+        layer.masks.skin = Some(Grid {
+            rect: [70, 0, 12, 1],
+            alpha: vec![255; NX * NY],
+        });
+        layer.cuts =
+            serde_json::from_str(r#"[{"add":false,"radius":8,"points":[[180,0]]}]"#).unwrap();
+        let all = render(&layer);
+        assert!(all[0] < base[0]);
+        assert_eq!(all[32 * 3], base[32 * 3]); // hand exclusion
+        assert_eq!(&all[70 * 3..82 * 3], &base[70 * 3..82 * 3]); // overlapping skin
+        assert_eq!(&all[128 * 3..], &base[128 * 3..]); // outside teeth
+        let mut crop = base[..3 * 64].to_vec();
+        layer.paint_fixture(
+            Frame {
+                left: 64,
+                top: 0,
+                width: 64,
+                height: 1,
+            },
+            &mut crop,
+            &[],
+        );
+        assert_eq!(&crop[..], &all[64 * 3..128 * 3]);
+        layer.amounts[3] = 0.;
+        assert_eq!(render(&layer), base);
+        layer.amounts[3] = 100.;
+        layer.enamel_detail = 0.;
+        assert_eq!(render(&layer), base);
+    }
+
+    #[test]
+    fn texture_is_monotone_on_a_full_16_bit_ramp_and_adds_no_clipping() {
+        let mut layer = texture_layer();
+        layer.enamel_detail = 1.;
+        let mut previous = 0;
+        for i in 0..=u16::MAX {
+            let mut rgb = [i; 3];
+            layer.paint_fixture(Frame::camera(1, 1, false), &mut rgb, &[]);
+            assert_eq!(rgb, [rgb[0]; 3]);
+            assert!(rgb[0] >= previous, "reversed at {i}");
+            if i < 45000 || i == u16::MAX {
+                assert_eq!(rgb[0], i);
+            }
+            if i < u16::MAX {
+                assert_ne!(rgb[0], u16::MAX);
+            }
+            previous = rgb[0];
+        }
+    }
+
     #[test]
     fn guarded_mask_spares_lips_at_full_precision() {
         let mut layer = Adjustment {
@@ -429,11 +668,13 @@ mod tests {
             },
             amounts: [100., 0., 0., 100.],
             protect_lips: true,
+            enamel_detail: 0.,
+            cuts: vec![],
         };
         let base =
             [205, 115, 130, 184, 100, 147, 220, 220, 220, 205, 177, 150].map(|c: u16| c * 257);
         let mut out = base;
-        layer.paint(Frame::camera(4, 1, false), &mut out);
+        layer.paint_fixture(Frame::camera(4, 1, false), &mut out, &[]);
         assert_eq!(&out[..9], &base[..9]);
         assert_eq!(out[9], out[10]);
         assert_eq!(out[9], out[11]);
@@ -441,12 +682,12 @@ mod tests {
         assert_ne!(out[9] % 257, 0);
         layer.amounts[1] = 100.;
         let mut brighter = base;
-        layer.paint(Frame::camera(4, 1, false), &mut brighter);
+        layer.paint_fixture(Frame::camera(4, 1, false), &mut brighter, &[]);
         assert_eq!(&brighter[..6], &base[..6]);
         assert!(brighter[9] > out[9]);
         layer.protect_lips = false;
         let mut legacy = base;
-        layer.paint(Frame::camera(4, 1, false), &mut legacy);
+        layer.paint_fixture(Frame::camera(4, 1, false), &mut legacy, &[]);
         assert_ne!(&legacy[..6], &base[..6]);
     }
     #[test]
@@ -469,14 +710,16 @@ mod tests {
             },
             amounts: [100., 0., 0., 100.],
             protect_lips: false,
+            enamel_detail: 0.,
+            cuts: vec![],
         };
         let full = Frame::camera(128, 64, false);
         let mut all = [52000u16, 42000, 28000].repeat(128 * 64);
-        layer.paint(full, &mut all);
+        layer.paint_fixture(full, &mut all, &[]);
         assert_eq!(&all[..3], &[52000, 42000, 28000]);
         assert!(all[192] < 52000 && all[194] > 28000);
         let mut cropped = [52000u16, 42000, 28000].repeat(64 * 64);
-        layer.paint(
+        layer.paint_fixture(
             Frame {
                 left: 64,
                 top: 0,
@@ -484,19 +727,45 @@ mod tests {
                 height: 64,
             },
             &mut cropped,
+            &[],
         );
         assert_eq!(&cropped[..192], &all[192..384]);
         layer.amounts[3] = 0.;
         let old = cropped.clone();
-        layer.paint(Frame::camera(64, 64, false), &mut cropped);
+        layer.paint_fixture(Frame::camera(64, 64, false), &mut cropped, &[]);
         assert_eq!(cropped, old);
+    }
+    #[test]
+    fn skin_ignores_manual_spots_even_across_partial_cell_boundaries() {
+        let (w, h) = (257, 149);
+        let f = Frame::camera(w, h, false);
+        let unpainted = [30000u16, 29000, 27000].repeat(w * h);
+        let mut painted = unpainted.clone();
+        let mut shifts = [FieldBias::new(w, h), FieldBias::new(w, h)];
+        for y in 35..71 {
+            for x in 44..61 {
+                let k = (y * w + x) * 3;
+                let before = [30000, 29000, 27000];
+                let after = [10001, 23000, 25999];
+                painted[k..k + 3].copy_from_slice(&after);
+                shifts[y % 2].record(f, x, y, before, after);
+            }
+        }
+        assert_ne!(
+            skin_deltas(&unpainted, w, h, &[]),
+            skin_deltas(&painted, w, h, &[])
+        );
+        assert_eq!(
+            skin_deltas(&unpainted, w, h, &[]),
+            skin_deltas(&painted, w, h, &shifts)
+        );
     }
     #[test]
     fn evenness_keeps_flat_texture_and_detail() {
         let flat = [32123u16, 40000, 48000].repeat(256 * 192);
-        let (q, _, _) = skin_deltas(&flat, 256, 192);
+        let (q, _, _) = skin_deltas(&flat, 256, 192, &[]);
         assert!(q.into_iter().all(|v| v.abs() < 1e-5));
-        let offset = skin_deltas(&[13579; 3], 1, 1);
+        let offset = skin_deltas(&[13579; 3], 1, 1, &[]);
         assert_eq!(correction(&offset, 0., 0.), 0.);
     }
     fn size(mut x: usize) -> Vec<u8> {

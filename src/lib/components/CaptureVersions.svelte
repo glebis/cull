@@ -4,11 +4,14 @@
         captureReference, captureSensor, captureVersions, exportCaptureDraft, saveCaptureDraft,
         type CaptureOutput, type CaptureReceipt as Receipt, type CaptureVersionInfo as Info,
     } from '$lib/api';
+    import RetouchEditor from './RetouchEditor.svelte';
+    import { emptyWork, hasWork, paintedSource, projection, unit, type LocalEdits } from '$lib/retouch';
+    import { afterExposure, decodePreview, exposedCanvas, paintedHighlights, type PreviewSource } from '$lib/capture-highlights';
     import { checkedMasks, inspectionWindow, paintRetouch, type LocalMasks } from '$lib/capture-retouch';
     import { paintColor } from '$lib/capture-color';
     import { fromCos } from '$lib/capture-draft';
     import {
-        checkFraming, matchCaptureExposure, MATCH_SIZE, preferredReference, restoreCapture,
+        checkFraming, guardLight, matchCaptureExposure, MATCH_SIZE, preferredReference, restoreCapture, setCaptureWork,
         type CaptureDraft, type Reference
     } from '$lib/capture-match';
     import { fresh, grade } from '$lib/develop';
@@ -29,13 +32,20 @@
     let format=$state<CaptureOutput['format']>('tif'), quality=$state(95);
     let destination=$state<CaptureOutput['destination']>('choose');
     let receipt=$state<Receipt>(), exportError=$state(''), overlay=$state(false);
-    let busy=$derived(saving||exporting);
+    let switching = $state(false);
+    let busy=$derived(saving||exporting||switching);
+    let source: PreviewSource | undefined;
+    const sources = new Map<boolean, PreviewSource>();
+    let editingLocal=$state(false), renderError=$state('');
+    let exposed: { ev:number; image:HTMLCanvasElement; work?:string } | undefined;
+    let baseSkin: { key:string; data:Uint8ClampedArray } | undefined;
+    let baseLight: typeof baseSkin;
     let legacy=$state(false);
     let initial = $state<CaptureDraft>(fresh()), recipe = $state<CaptureDraft>(fresh()), baseline = $state('');
     let proposal = $state.raw<CaptureDraft>(), showBefore = $state(false), matchError = $state('');
     let outputWidth = $derived(Math.round(width * (1-(recipe.crop[0]+recipe.crop[2])/100)));
     let outputHeight = $derived(Math.round(height * (1-(recipe.crop[1]+recipe.crop[3])/100)));
-    let history = $state<{before: string; after: string; undone: boolean}>();
+    let history = $state<{before: string; after: string; undone: boolean; label:'match'|'retouch'|'texture'}>();
     let dirty = $derived(JSON.stringify(recipe) !== baseline);
     let selected = $derived(info?.exports[index]);
     let matched = $derived(info?.exports.find(x => x.id === recipe.captureReferenceId));
@@ -83,23 +93,87 @@
         }
     }
 
+    function gradedCrop(canvas:HTMLCanvasElement,draft:CaptureDraft,pass:'all'|'plain'|'heals'='all') {
+        const {x,y,w,h}=frame(draft);
+        const ev=draft.adjust.basic[2];
+        const work=pass==='plain'?undefined:pass==='heals' && draft.retouch?{...draft.retouch,strokes:[]}:draft.retouch;
+        let input=original;
+        if(source?.pixels) {
+            if(pass!=='all') input=paintedHighlights(source,ev,work);
+            else {
+                const key=JSON.stringify(work);
+                if(exposed?.ev!==ev || exposed.work!==key)
+                    exposed={ev,work:key,image:paintedHighlights(source,ev,work)};
+                input=exposed.image;
+            }
+        } else input=paintedSource(original,work);
+        canvas.width=w;canvas.height=h;
+        const ctx=canvas.getContext('2d',{willReadFrequently:true})!;
+        ctx.drawImage(input,x,y,w,h,0,0,w,h);
+        const pixels=ctx.getImageData(0,0,w,h);
+        grade(pixels.data,source?.pixels?afterExposure(draft):draft,null);
+        vignette(pixels.data,w,h,draft.adjust);
+        paintColor(pixels.data,draft.captureColor);
+        return pixels;
+    }
+
+    function paintPreview(canvas:HTMLCanvasElement,draft:CaptureDraft,showMask:boolean) {
+        const {x,y,w,h}=frame(draft);
+        const pixels=gradedCrop(canvas,draft);
+        const work=draft.retouch;
+        if (draft.captureBrushGuard && work?.ev && work.strokes.length && draft.captureColor?.mix) {
+            const key=JSON.stringify([draft.crop,draft.adjust,draft.captureColor,work.heals]);
+            if (baseLight?.key!==key) {
+                const data=gradedCrop(document.createElement('canvas'),draft,'heals').data;
+                baseLight={key,data};
+            }
+            guardLight(pixels.data,baseLight.data,work.ev);
+        }
+        let lighting:Uint8ClampedArray|undefined;
+        // Freeze skin lighting at the global grade. A spot must never change
+        // its sample, or any of the unpainted skin around it.
+        if(!showMask && masks?.skin && draft.captureRetouch?.amounts[2] &&
+            !draft.captureRetouch.disabled && hasWork(draft.retouch)) {
+            const key=JSON.stringify([draft.crop,draft.adjust,draft.captureColor]);
+            if (baseSkin?.key!==key) {
+                const data=gradedCrop(document.createElement('canvas'),draft,'plain').data;
+                baseSkin={key,data};
+            }
+            lighting=baseSkin.data;
+        }
+        if(!maskError) paintRetouch(pixels.data,w,h,draft,masks,showMask,lighting);
+        canvas.getContext('2d')!.putImageData(pixels,0,0);
+        return projection(original.width,original.height,original.width/2-x,original.height/2-y);
+    }
+
     function render() {
         if (!ready) return;
         cancelAnimationFrame(raf);
         raf = requestAnimationFrame(() => {
-            const { x, y, w, h } = frame();
-            result.width = w;
-            result.height = h;
-            const ctx = result.getContext('2d', { willReadFrequently: true })!;
-            ctx.drawImage(original, x, y, w, h, 0, 0, w, h);
-            const pixels = ctx.getImageData(0, 0, w, h);
-            grade(pixels.data, visible, null);
-            vignette(pixels.data, w, h, visible.adjust);
-            paintColor(pixels.data,visible.captureColor);
-            if(!maskError) paintRetouch(pixels.data,w,h,visible,masks,overlay&&!proposal&&!publishing);
-            ctx.putImageData(pixels, 0, 0);
-            magnify();
+            try {
+                paintPreview(result,visible,overlay&&!proposal&&!publishing);
+                renderError='';
+                magnify();
+            } catch(e) { renderError=String(e); }
         });
+    }
+
+    function withLocal(edits: LocalEdits) {
+        const draft:CaptureDraft=$state.snapshot(recipe);
+        setCaptureWork(draft,edits.work);
+        if(draft.captureRetouch && !draft.captureRetouch.disabled) {
+            if(edits.cuts.length) draft.captureRetouch.cuts=edits.cuts;
+            else delete draft.captureRetouch.cuts;
+        }
+        return draft;
+    }
+    function applyRetouch(edits:LocalEdits) {
+        const old=JSON.stringify(recipe);
+        recipe=withLocal(edits);
+        editingLocal=false;
+        overlay=false;
+        edited();
+        history={before:old,after:JSON.stringify(recipe),undone:false,label:'retouch'};
     }
 
     function previewMatch() {
@@ -110,18 +184,19 @@
             const { x, y, w, h } = frame();
             checkFraming(w, h, jpeg.naturalWidth, jpeg.naturalHeight);
             const canvas = document.createElement('canvas');
+            const thisSource = source;
             const scale = Math.min(1, MATCH_SIZE / Math.max(w, h));
             const width = canvas.width = Math.round(w * scale);
             const height = canvas.height = Math.round(h * scale);
             const ctx = canvas.getContext('2d', { willReadFrequently: true, colorSpace: 'srgb' })!;
             ctx.imageSmoothingQuality = 'high';
             // Sample the ungraded crop, never the already clipped result canvas.
-            ctx.drawImage(original, x, y, w, h, 0, 0, width, height);
-            const source = ctx.getImageData(0, 0, width, height);
+            ctx.drawImage(thisSource?.pixels ? exposedCanvas(thisSource, null) : original, x, y, w, h, 0, 0, width, height);
+            const sample = ctx.getImageData(0, 0, width, height);
             ctx.clearRect(0, 0, width, height);
             ctx.drawImage(jpeg, 0, 0, width, height);
-            proposal = matchCaptureExposure(source, ctx.getImageData(0, 0, width, height),
-                recipe, initial.adjust.basic[2], selected.id);
+            proposal = matchCaptureExposure(sample, ctx.getImageData(0, 0, width, height),
+                recipe, initial.adjust.basic[2], selected.id, thisSource?.gain);
             showBefore = false;
             void tick().then(() => beforeButton?.focus({preventScroll:true}));
             matchError = '';
@@ -134,7 +209,7 @@
     function finishMatch(apply: boolean) {
         if (!proposal) return;
         if (apply) {
-            history = { before: JSON.stringify(recipe), after: JSON.stringify(proposal), undone: false };
+            history = { before: JSON.stringify(recipe), after: JSON.stringify(proposal), undone: false, label:'match' };
             recipe = proposal;
             rememberCurve(recipe);
         }
@@ -148,6 +223,7 @@
         if (!history || proposal || busy || discard || publishing) return;
         recipe = restoreCapture(history.undone ? history.after : history.before);
         history.undone = !history.undone;
+        receipt=undefined;
         rememberCurve(recipe);
         matchError = '';
         render();
@@ -164,11 +240,29 @@
         }
     }
 
+    // Group one range gesture in the existing comparison undo slot. Zero
+    // removes the optional Cull field, preserving the original saved recipe.
+    let textureStart: string | undefined;
+    function setTexture(value:number) {
+        const layer=recipe.captureRetouch;
+        if(!masks?.teeth || !layer || layer.disabled) return;
+        textureStart??=JSON.stringify(recipe);
+        if(value) layer.enamelDetail=value;
+        else delete layer.enamelDetail;
+        overlay=false;
+        edited();
+        const after=JSON.stringify(recipe);
+        if(textureStart!==after) history={before:textureStart,after,undone:false,label:'texture'};
+    }
+
     function toggleRetouch(enabled:boolean) {
-        if (enabled && masks) recipe.captureRetouch={
+        if (maskError) delete recipe.captureRetouch;
+        else if (recipe.captureRetouch) {
+            if (enabled) delete recipe.captureRetouch.disabled;
+            else recipe.captureRetouch.disabled=true;
+        } else if (enabled && masks) recipe.captureRetouch={
             source:masks.source,amounts:[...masks.amounts],...(masks.teeth ? {protectLips:true} : {})
         };
-        else delete recipe.captureRetouch;
         maskError='';
         overlay=false;
         edited();
@@ -205,6 +299,7 @@
     }
 
     function keys(e: KeyboardEvent) {
+        if(editingLocal)return;
         if (e.key === 'Escape') {
             e.preventDefault();
             if (!e.repeat) closeView();
@@ -223,14 +318,19 @@
         clearReference();
         ready = false;
         proposal = history = undefined;
+        textureStart=undefined;
         masks=undefined;
+        sources.clear();
+        switching=editingLocal=false;
+        renderError='';
+        source=exposed=baseSkin=baseLight=undefined;
         if(original) original.width=result.width=1;
         if(start) start.width=proof.width=closeup.width=1;
     }
     onDestroy(release);
 
     function closeView() {
-        if (busy) return;
+        if (busy || editingLocal) return;
         if (publishing){ publishing=false;exportError='';return; }
         if (proposal) { finishMatch(false); return; }
         if (ready && dirty) { discard = !discard; return; }
@@ -240,6 +340,23 @@
     function closeDialog() {
         release();
         modal.close();
+    }
+
+    // Never show a preview from one render version while saving/exporting the other.
+    async function loadSource(protect: boolean, id: number) {
+        const image = sources.get(protect) ?? await decodePreview(await captureSensor(args, protect), protect);
+        if (id !== session) return false;
+        if (width && (width !== image.activeWidth || height !== image.activeHeight))
+            throw Error('Active frame changed. Reopen this photo.');
+        sources.set(protect, image);
+        source = image;
+        exposed = baseSkin = baseLight = undefined;
+        width = image.activeWidth;
+        height = image.activeHeight;
+        original.width = image.image.width;
+        original.height = image.image.height;
+        original.getContext('2d')!.drawImage(image.image, 0, 0);
+        return true;
     }
 
     async function open() {
@@ -263,48 +380,46 @@
             info = {...data,masks:null};
             const draft = fromCos(data.edits);
             if (draft.skipped.length) info.issues.push('Skipped · ' + draft.skipped.join(', '));
-            initial = {...draft.recipe,captureBase:'srgb16-v1'};
+            initial = {...draft.recipe,captureBase:'srgb16-highlight-v2'};
             const previous=restoreCapture(data.saved??JSON.stringify(initial));
             legacy=previous.captureBase===undefined;
-            previous.captureBase='srgb16-v1';
+            previous.captureBase??='srgb16-v1';
             recipe=previous;
             rememberCurve(recipe);
             baseline=JSON.stringify(previous);
             const preferred = preferredReference(recipe, data.exports);
             if (preferred >= 0) void reference(preferred);
             else if (recipe.captureReferenceId) refError = 'Saved reference unavailable';
-            const raw = await captureSensor(args);
-            if (session !== id) return;
-            const img = new Image();
-            const header=new DataView(raw);
-            if (raw.byteLength<16 || header.getUint32(8)!==0x89504e47) throw Error('Invalid RAF preview');
-            width=header.getUint32(0,true);
-            height=header.getUint32(4,true);
-            if(!width || !height || width*height>150000000) throw Error('Unexpected image dimensions');
+            if (!await loadSource(recipe.captureBase === 'srgb16-highlight-v2', id)) return;
             try { masks=checkedMasks(data.masks,width,height); checkedMasks(data.masks,width,height,recipe.captureRetouch); }
             catch(err) {
                 if(recipe.captureRetouch) maskError=String(err);
                 else info.issues.push('Local mask unavailable for the current render');
             }
-            img.src=URL.createObjectURL(new Blob([new Uint8Array(raw,8)],{type:'image/png'}));
-            try {
-                await img.decode();
-                if (session !== id) return;
-                original.width = img.naturalWidth;
-                original.height = Math.round(original.width * img.naturalHeight / img.naturalWidth);
-                original.getContext('2d')!.drawImage(img, 0, 0, original.width, original.height);
-                ready = true;
-                render();
-            } finally { URL.revokeObjectURL(img.src); }
+            ready = true;
+            render();
         } catch (e) {
             if (session === id) problem = String(e);
         }
     }
 
-    function rollBack(text:string){
-        recipe=restoreCapture(text);
+    async function rollBack(text:string, keepView=false){
+        if (busy) return;
+        const next=restoreCapture(text);
+        if (recipe.captureBase !== next.captureBase) {
+            const id = session;
+            switching = true;
+            try {
+                if (!await loadSource(next.captureBase === 'srgb16-highlight-v2', id)) return;
+                problem = '';
+            } catch (e) {
+                if (session === id) problem = String(e);
+                return;
+            } finally { if (session === id) switching=false; }
+        }
+        recipe=next;
         rememberCurve(recipe);
-        overlay=detail=false;
+        if (!keepView) overlay=detail=false;
         try { checkedMasks(masks??null,width,height,recipe.captureRetouch);maskError=''; }
         catch(err) {maskError=recipe.captureRetouch?String(err):'';}
         edited();
@@ -316,7 +431,7 @@
     }
 
     async function publish(){
-        if(!ready||busy||discard||proposal||maskError||!publishing)return;
+        if(!ready||busy||discard||proposal||maskError||renderError||!publishing)return;
         exporting=true;
         const id=session;
         receipt=undefined;exportError='';
@@ -334,7 +449,7 @@
     }
 
     async function save() {
-        if (!info || !ready || busy || proposal || discard || maskError) return;
+        if (!info || !ready || busy || proposal || discard || maskError || renderError) return;
         const value = JSON.stringify(recipe);
         saving = true;
         try {
@@ -354,11 +469,15 @@
     <header>
         <strong>{title}</strong>
         <span role="status">{!ready ? problem ? '' : 'Loading previews…' : proposal ? (showBefore ? 'Before match' : 'Match preview') :
-            exporting ? 'Rendering full resolution…' : publishing ? 'Export a copy' : saving ? 'Saving…' : dirty ? 'Unsaved changes' : info?.saved ? 'Saved in Cull' : 'Imported starting point'}</span>
+            switching ? 'Reprocessing highlights…' : exporting ? 'Rendering full resolution…' : publishing ? 'Export a copy' : saving ? 'Saving…' : dirty ? 'Unsaved changes' : info?.saved ? 'Saved in Cull' : 'Imported starting point'}</span>
         {#if discard}
             <button onclick={() => discard=false}>Keep editing</button>
             <button class="danger" onclick={closeDialog}>Discard changes</button>
         {:else if !proposal && !publishing}
+            {#if ready}
+                <button disabled={busy||!!maskError} onclick={()=>{overlay=false;editingLocal=true;render()}}
+                    title="Edit the mask or repair a spot">Retouch{hasWork(recipe.retouch)||recipe.captureRetouch?.cuts?.length?' · Edited':''}</button>
+            {/if}
             <button disabled={busy} onclick={closeView}>Close</button>
         {/if}
     </header>
@@ -419,8 +538,8 @@
             {/if}
         </section>
     </main>
-    {#if problem || matchError || maskError}
-        <p role="alert">{problem || matchError || maskError}
+    {#if problem || renderError || matchError || maskError}
+        <p role="alert">{problem || renderError || matchError || maskError}
             {#if maskError}<button disabled={busy} onclick={() => toggleRetouch(false)}>Remove unavailable retouch</button>{/if}
         </p>
     {/if}
@@ -484,6 +603,14 @@
                         </select>
                     </label>
                 {/if}
+                <label title="Roll off highlights after exposure. Saved drafts keep their original render until you change it.">
+                    <input type="checkbox" checked={recipe.captureBase==='srgb16-highlight-v2'}
+                        onchange={e=>{
+                            const protect=e.currentTarget.checked;
+                            e.currentTarget.checked=!protect;
+                            void rollBack(JSON.stringify({...recipe,captureBase:protect?'srgb16-highlight-v2':'srgb16-v1'}),true);
+                        }}/>Protect highlights
+                </label>
                 {#if initial.crop.some(Boolean)}
                     <label><input type="checkbox" checked={recipe.crop.some(Boolean)}
                         onchange={e => { recipe.crop=e.currentTarget.checked ? initial.crop.slice() : [0,0,0,0]; edited(); }}/>Crop</label>
@@ -492,24 +619,37 @@
             {#if masks && !maskError}
                 <fieldset class="retouch" disabled={busy || discard}>
                     <label title={masks.teeth ? (recipe.captureRetouch && !recipe.captureRetouch.protectLips ?
-                        'Legacy teeth adjustment. Toggle off and back on to start with lip protection.' :
-                        'Protects red and pink areas within the teeth mask. Inspect the mask before export.') : undefined}>
-                        <input type="checkbox" checked={!!recipe.captureRetouch}
+                        'Legacy teeth adjustment. Enable lip protection to spare red and pink areas.' :
+                        'Cull approximation with lip protection. Inspect the mask before export.') : undefined}>
+                        <input type="checkbox" checked={!!recipe.captureRetouch && !recipe.captureRetouch.disabled}
                         onchange={e => toggleRetouch(e.currentTarget.checked)}/>
-                        {masks.teeth ? 'Teeth' : 'Skin'} · Cull approximation
+                        {masks.teeth ? 'Teeth · Cull' : 'Skin · Cull approximation'}
                     </label>
-                    {#if recipe.captureRetouch}
+                    {#if recipe.captureRetouch && !recipe.captureRetouch.disabled}
                         {#if masks.teeth}
+                            {#if !recipe.captureRetouch.protectLips}
+                                <button onclick={()=>{recipe.captureRetouch!.protectLips=true;edited();}}>Protect lips</button>
+                            {/if}
                             <label>Desaturate <input type="range" min="0" max="100" step=".1" bind:value={recipe.captureRetouch.amounts[0]} oninput={edited}/>{recipe.captureRetouch.amounts[0].toFixed(1)}</label>
                             <label>Brighten <input type="range" min="0" max="100" step=".1" bind:value={recipe.captureRetouch.amounts[1]} oninput={edited}/>{recipe.captureRetouch.amounts[1].toFixed(1)}</label>
+                            <label title="Recover contrast within bright enamel. Zero keeps the original grade.">
+                                Texture
+                                <input aria-label="Teeth texture" type="range" min="0" max="100" step="1"
+                                    value={recipe.captureRetouch.enamelDetail??0}
+                                    oninput={e=>setTexture(e.currentTarget.valueAsNumber)}
+                                    onchange={()=>textureStart=undefined} onblur={()=>textureStart=undefined}/>
+                                <span class="texture-value">{recipe.captureRetouch.enamelDetail??0}</span>
+                            </label>
                         {/if}
                         {#if masks.skin}
                             <label>Evenness <input type="range" min="0" max="100" step=".1" bind:value={recipe.captureRetouch.amounts[2]} oninput={edited}/>{recipe.captureRetouch.amounts[2].toFixed(1)}</label>
                         {/if}
                         <label>Opacity <input type="range" min="0" max="100" step=".1" bind:value={recipe.captureRetouch.amounts[3]} oninput={edited}/>{recipe.captureRetouch.amounts[3].toFixed(1)}%</label>
                     {/if}
-                    <button aria-pressed={overlay} onclick={()=>{overlay=!overlay;render();}}>{overlay?'Hide mask':'Show mask'}</button>
-                    <button disabled={!focus} aria-pressed={detail} onclick={()=>{detail=!detail;render();}}>{detail?'Fit frame':'Inspect area'}</button>
+                    <div class="inspection">
+                        <button aria-pressed={overlay} onclick={()=>{overlay=!overlay;render();}}>{overlay?'Hide mask':'Show mask'}</button>
+                        <button disabled={!focus} aria-pressed={detail} onclick={()=>{detail=!detail;render();}}>{detail?'Fit frame':'Inspect area'}</button>
+                    </div>
                 </fieldset>
             {/if}
             {#if receipt}
@@ -539,14 +679,22 @@
                     {/if}
                 </div>
                 {#if history}
-                    <button disabled={busy || discard} onclick={toggleMatch}>{history.undone ? 'Redo match' : 'Undo match'}</button>
+                    <button disabled={busy || discard} onclick={toggleMatch}>{history.undone ? 'Redo' : 'Undo'} {history.label}</button>
                 {/if}
                 <button disabled={busy || discard} onclick={()=>rollBack(JSON.stringify(initial))}>Reset to import</button>
                 <button disabled={!dirty || busy || discard} onclick={()=>rollBack(baseline)}>Revert</button>
-                <button disabled={busy || discard || !!maskError || (!dirty && !!info?.saved && !legacy)} onclick={save}>Save draft</button>
-                <button class="primary" disabled={busy || discard || !!maskError} onclick={startExport}>Export copy…</button>
+                <button disabled={busy || discard || !!maskError || !!renderError || (!dirty && !!info?.saved && !legacy)} onclick={save}>Save draft</button>
+                <button class="primary" disabled={busy || discard || !!maskError || !!renderError} onclick={startExport}>Export copy…</button>
             {/if}
         </footer>
+    {/if}
+    {#if editingLocal}
+        <RetouchEditor label={title}
+            initial={{work:recipe.retouch??emptyWork(),cuts:recipe.captureRetouch?.cuts??[]}}
+            imported={recipe.captureRetouch && !recipe.captureRetouch.disabled?(masks?.teeth?'Teeth':'Skin'):undefined}
+            focus={focus?{center:[Math.round((focus.x+focus.scale/2)*unit),Math.round((focus.y+focus.scale/2)*unit)],zoom:1/focus.scale}:undefined}
+            paint={(canvas,edits,mask)=>paintPreview(canvas,withLocal(edits),mask)}
+            commit={applyRetouch} dismiss={()=>editingLocal=false}/>
     {/if}
 </dialog>
 
@@ -582,8 +730,12 @@
     .grade label:has(input[type=checkbox]) { justify-self:start }
     .meta details[open] { max-height:120px; overflow:auto }
     .meta details[open] summary { position:sticky; top:0; background:var(--surface); color:var(--text) }
-    .retouch { border-top:1px solid var(--border); gap:12px; padding:10px 0 }
-    .retouch input[type=range] { width:clamp(64px,6.6vw,120px) }
+    .retouch { border-top:1px solid var(--border); gap:10px; padding:10px 0 }
+    .retouch input[type=range] { width:clamp(64px,5.75vw,110px) }
+    .inspection { display:flex; gap:8px; margin-inline-start:auto; flex-wrap:wrap }
+    .inspection button:last-child { min-width:calc(12ch + 22px) }
+    .retouch label { white-space:nowrap }
+    .texture-value { min-width:3ch; text-align:right }
     .output { padding:18px 0 }
     .output input[type=text] {width:clamp(130px,18vw,250px); cursor:text}
     .photo [hidden] {display:none}

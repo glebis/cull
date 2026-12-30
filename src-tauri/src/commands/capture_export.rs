@@ -77,12 +77,13 @@ pub async fn capture_sensor(
     state: tauri::State<'_, crate::AppState>,
     collection: String,
     image_id: String,
+    protect_highlights: Option<bool>,
 ) -> Result<tauri::ipc::Response, String> {
     let db = state.db.clone();
     let _slot = SENSOR_RENDER_SLOT.lock().await;
     tauri::async_runtime::spawn_blocking(move || -> Result<_> {
         let (_, path, hash) = original(&db, &collection, &image_id)?;
-        let sensor = Sensor::read(&path, &hash)?;
+        let sensor = Sensor::read_for(&path, &hash, protect_highlights.unwrap_or(false))?;
         Ok(tauri::ipc::Response::new(sensor.preview()?))
     })
     .await
@@ -192,7 +193,7 @@ fn export(
     let mut file = tempfile::Builder::new()
         .prefix(".cull-render-")
         .tempfile_in(dir)?;
-    let sensor = Sensor::read(&path, &hash)?;
+    let sensor = Sensor::read_for(&path, &hash, recipe.protected())?;
     let f = sensor.frame.crop(recipe.crop)?;
     let bytes = f.width as u64 * f.height as u64;
     // Bound the TIFF byte count and reserve a conservative allowance for JPEG.
@@ -271,6 +272,43 @@ pub async fn export_capture_draft(
 #[cfg(test)]
 mod tests {
     use super::*;
+    // Read a SQLite .backup, never a live catalog. Exercise the exact same
+    // renderer, original verification, ICC encoder and collision guard as IPC.
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "requires an isolated SQLite backup, copied Session and new destination"]
+    fn saved_retouch_master() {
+        let fixture = PathBuf::from(std::env::var_os("CULL_RETOUCH_BACKUP").unwrap())
+            .canonicalize()
+            .unwrap();
+        let dir = PathBuf::from(std::env::var_os("CULL_RETOUCH_DIR").unwrap());
+        let scratch = tempfile::tempdir().unwrap();
+        let staged = scratch.path().join("validation.db");
+        fs::copy(fixture, &staged).unwrap();
+        let db = Database::open(&staged).unwrap();
+        let (collection, id, text): (String, String, String) = {
+            let conn = db.conn.lock();
+            conn.query_row("SELECT source, image_id, value FROM image_metadata WHERE key='c1.draft' AND json_type(value,'$.retouch')='object' LIMIT 1",[], |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap()
+        };
+        let (info, _, _) = original(&db, &collection, &id).unwrap();
+        let parent = dir.parent().unwrap().canonicalize().unwrap();
+        assert!(!parent.starts_with(&info.root));
+        fs::create_dir(&dir).unwrap();
+        let settings = || Output {
+            name: "Retouch check".into(),
+            format: "tif".into(),
+            quality: 98,
+            destination: "choose".into(),
+        };
+        let result = export(&db, &collection, &id, &text, settings(), &dir).unwrap();
+        assert!(export(&db, &collection, &id, &text, settings(), &dir)
+            .unwrap_err()
+            .to_string()
+            .contains("exists"));
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        println!("{}", result);
+    }
+
     #[test]
     fn only_a_new_file_outside_session() {
         let folder = tempfile::tempdir().unwrap();

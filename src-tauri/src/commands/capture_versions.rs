@@ -432,7 +432,7 @@ fn store_draft(
     recipe: &str,
     previous: Option<&str>,
 ) -> Result<()> {
-    ensure!(recipe.len() <= 32768, "Invalid recipe");
+    ensure!(recipe.len() <= 196608, "Invalid recipe");
     let parsed: serde_json::Value = serde_json::from_str(recipe)?;
     ensure!(
         parsed["adjust"].is_object() && parsed["crop"].is_array(),
@@ -440,6 +440,7 @@ fn store_draft(
     );
     let v = fetch(db, collection, image_id)?;
     if parsed.get("captureBase").is_some()
+        || parsed.get("retouch").is_some()
         || parsed.get("captureRetouch").is_some()
         || parsed.get("captureColor").is_some()
     {
