@@ -83,6 +83,7 @@ pub fn tool_capability(tool_name: &str) -> &'static str {
         | "get_last_clipboard_publish"
         | "get_detections"
         | "get_vision_metadata"
+        | "inspect_burst_eyes"
         | "get_image_quality"
         | "get_quality_count" => "library:read",
 

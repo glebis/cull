@@ -19,6 +19,31 @@ struct Eye {
     crop_width: u32,
 }
 
+// Only this projection can leave the inspection command through MCP.
+#[derive(serde::Serialize)]
+pub(crate) struct Measurement {
+    pub(crate) x: f64,
+    pub(crate) y: f64,
+    pub(crate) openness: Option<f64>,
+    pub(crate) sharpness: f64,
+}
+
+pub(crate) fn measure_original(
+    path: &std::path::Path,
+    points: Option<[Point; 2]>,
+) -> Result<[Measurement; 2], String> {
+    let inspection = inspect(path, points)?;
+    let pair = inspection
+        .eyes
+        .ok_or_else(|| inspection.note.unwrap_or_else(|| "Eyes unavailable".into()))?;
+    Ok(pair.map(|eye| Measurement {
+        x: eye.x,
+        y: eye.y,
+        openness: eye.openness,
+        sharpness: eye.sharpness,
+    }))
+}
+
 type Point = [f64; 2];
 type Landmarks = [(Point, Option<f64>); 2];
 

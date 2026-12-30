@@ -21,7 +21,8 @@ use crate::AppState;
 fn local_workflow(name: &str) -> bool {
     matches!(
         name,
-        "preview_event_selection"
+        "inspect_burst_eyes"
+            | "preview_event_selection"
             | "save_event_selection"
             | "preview_photo_selection"
             | "apply_photo_selection"
@@ -351,11 +352,16 @@ pub struct CullMcp {
 impl CullMcp {
     pub fn new(app_handle: tauri::AppHandle) -> Self {
         let mut local = Self::with_auth(app_handle, AuthContext::Local);
-        local.tool_router += presentation::router()
+        local.tool_router += Self::desktop_tools();
+        local
+    }
+
+    fn desktop_tools() -> ToolRouter<Self> {
+        burst_eyes::router()
+            + presentation::router()
             + workflow::router()
             + shortlist::router()
-            + photo_selection::router();
-        local
+            + photo_selection::router()
     }
 
     pub fn with_auth(app_handle: tauri::AppHandle, auth: AuthContext) -> Self {
@@ -1092,6 +1098,7 @@ pub struct ServeStaticPublishParams {
     pub port: Option<u16>,
 }
 
+mod burst_eyes;
 mod catalog;
 mod clipboard;
 mod collections;
