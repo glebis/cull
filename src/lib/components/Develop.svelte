@@ -141,12 +141,9 @@
         return c;
     }
     let filmError=$state(''),pendingFilm=$state<Film|null>(null);
-    async function readLinear(){
-        const bytes=await invoke<ArrayBuffer>('develop_source',{imageId:id,route:'linear',lens});
-        const flags=new Uint8Array(bytes),source=linearPacket(bytes);
-        return {source,control:!!flags[0],enabled:!!flags[1]};
-    }
-    function installLinear({source,control,enabled}:Awaited<ReturnType<typeof readLinear>>,mode:Film){
+    function installLinear(packet:ArrayBuffer,mode:Film){
+        const source=linearPacket(packet),flags=new Uint8Array(packet);
+        const control=!!flags[0],enabled=!!flags[1];
         // Construct the new preview before replacing either the working grade
         // or its renderer. A failed probe must not enter history or storage.
         const image=renderScan(source,mode);
@@ -161,7 +158,7 @@
             const ticket=++token;
             busy=true;pendingFilm=mode;
             try{
-                const packet=await readLinear();
+                const packet=await invoke<ArrayBuffer>('develop_source',{imageId:id,route:'linear',lens});
                 if(token!==ticket)return;
                 installLinear(packet,mode);
             }catch(e){
@@ -180,7 +177,7 @@
         if(mode==='off')void load(route,false);
     }
     function pick(e:PointerEvent){
-        if(!scan||!picking||!ready)return;
+        if(!scan||!picking||!ready||busy)return;
         const b=canvas.getBoundingClientRect();
         try{
             recipe.mask=sampleBorder(scan,Math.floor((e.clientX-b.left)*scan.width/b.width),Math.floor((e.clientY-b.top)*scan.height/b.height));
@@ -358,7 +355,9 @@
         const [l,t,r,b]=recipe.crop;recipe.crop=dir===1?[b,l,t,r]:[t,r,b,l];save();
     }
     function pointer(e:PointerEvent){
-        if(sampling&&tool!=='trim'&&!delivery&&!picking&&frame&&ready&&!busy&&e.type==='pointerdown'&&e.button===0){
+        // Neither a secondary click nor macOS Control-click samples the photo.
+        if(e.type==='pointerdown'&&(e.button!==0||e.ctrlKey||!e.isPrimary||busy))return;
+        if(sampling&&tool!=='trim'&&!delivery&&!picking&&frame&&ready&&e.type==='pointerdown'){
             const rect=canvas.getBoundingClientRect();
             const origin=cropPixels(frame.width,frame.height,recipe);
             const x=origin.x+Math.floor((e.clientX-rect.left)*canvas.width/rect.width);
@@ -378,7 +377,7 @@
         const b=canvas.getBoundingClientRect();
         const x=Math.max(b.left,Math.min(b.right,e.clientX)),y=Math.max(b.top,Math.min(b.bottom,e.clientY));
         if(e.type==='pointerdown'){
-            if(e.button!==0||!e.isPrimary||(line&&line.id!==e.pointerId))return;
+            if(line&&line.id!==e.pointerId)return;
             e.preventDefault();canvas.focus({preventScroll:true});
             message='';canvas.setPointerCapture(e.pointerId);line={id:e.pointerId,x,y,u:x,v:y};return;
         }
@@ -526,14 +525,15 @@
         }finally{URL.revokeObjectURL(url);}
     }
     async function load(next:Route,remember=true){
-        const ticket=++token; tool=null;line=null;filmError='';pendingFilm=null;
+        const ticket=++token; tool=null;line=null;
+        filmError='';pendingFilm=null;
         route=next;scan=null;highlights=undefined;guard='';ready=false;busy=true;base=null;actual='';warning='';message='';supported=false;
         if(remember&&raf&&next!=='camera'){
             try{localStorage.setItem(preference,JSON.stringify({route:next,lens}));}catch{saved='Renderer preference unsaved';}
         }
         if(raf&&recipe.film!=='off'){
             try{
-                const packet=await readLinear();
+                const packet=await invoke<ArrayBuffer>('develop_source',{imageId:id,route:'linear',lens});
                 if(token!==ticket)return;
                 installLinear(packet,recipe.film);
             }catch(e){if(token===ticket)warning='No linear RAW · '+String(e);}
@@ -838,7 +838,7 @@
                 {#if recipe.film!=='off'}
                     <p>Apple linear · 1024 px · approximate inversion. {guard}</p>
                     {#if recipe.film==='colour'&&scan}
-                        <button onclick={()=>{picking=true;tool=null;before=false;if(scan)base=renderScan(scan);}}>Pick film base</button>
+                        <button onclick={()=>{picking=true;tool=null;before=false;message='';if(scan)base=renderScan(scan);}}>Pick film base</button>
                         <p>{picking?'Click a clean unexposed border.':recipe.mask?.map(v=>v.toFixed(3)).join(' / ')}</p>
                         {#if picking&&recipe.mask}<button onclick={()=>{picking=false;if(scan)base=renderScan(scan);}}>Cancel pick</button>{/if}
                         {#if picking&&message}<p class="warning">{message}</p>{/if}

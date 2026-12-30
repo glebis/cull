@@ -211,7 +211,9 @@ it('only commits a negative after the linear packet is valid and restores the ch
     const view=new DataView(packet);
     view.setUint32(4,8,true);
     view.setUint32(8,6,true);
-    new Float32Array(packet,16).fill(.45);
+    const emulsion=[.79,.48,.23].map(Math.fround);
+    const data=new Float32Array(packet,16);
+    for(let i=0;i<data.length;i+=4)data.set([...emulsion,1],i);
     const select=screen.getByLabelText('Film mode') as HTMLSelectElement;
     const renderer=screen.getByLabelText('RAW renderer') as HTMLSelectElement;
     vi.mocked(invoke).mockResolvedValueOnce(new ArrayBuffer(16));
@@ -232,6 +234,27 @@ it('only commits a negative after the linear packet is valid and restores the ch
     await fireEvent.change(select,{target:{value:'colour'}});
     expect(grade().film).toBe('colour');
     expect(publish.hasAttribute('disabled')).toBe(true);
+    const image=screen.getByLabelText('Edited preview');
+    image.getBoundingClientRect=()=>new DOMRect(10,20,80,60);
+    const tap=(x:number,button=0,ctrlKey=false)=>fireEvent(image,Object.assign(
+        new MouseEvent('pointerdown',{bubbles:true,clientX:x,clientY:50,button,ctrlKey}),{isPrimary:true}
+    ));
+    // Right-click and Control-click are context gestures on macOS.
+    await tap(50,2);
+    expect(grade().mask).toBeNull();
+    await tap(50,0,true);
+    expect(grade().mask).toBeNull();
+    await tap(20);
+    expect(screen.getByText(/2 pixels inside/)).toBeTruthy();
+    expect(grade().mask).toBeNull();
+    await tap(50);
+    expect(grade().mask).toEqual(emulsion);
+    expect(publish.hasAttribute('disabled')).toBe(false);
+    await press('Pick film base');
+    expect(publish.hasAttribute('disabled')).toBe(true);
+    await press('Cancel pick');
+    expect(publish.hasAttribute('disabled')).toBe(false);
+    expect(grade().mask).toEqual(emulsion);
     await fireEvent.change(select,{target:{value:'off'}});
     await waitFor(()=>expect(publish.hasAttribute('disabled')).toBe(false));
     expect(grade()).toEqual(saved);
