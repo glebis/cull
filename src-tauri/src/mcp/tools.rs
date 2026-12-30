@@ -15,6 +15,7 @@ use crate::db_core::canvas_document::CanvasDocument;
 use crate::db_core::models::{Canvas, TokenScope};
 use crate::services::ai::{self as ai_service, FindSimilarParams, SearchByObjectParams};
 use crate::services::curation::{self as curation_service, SetRatingParams};
+use crate::services::folder_recovery::local_mcp as recovery;
 use crate::services::tokens;
 use crate::AppState;
 
@@ -347,6 +348,7 @@ pub struct CullMcp {
     pub app_handle: tauri::AppHandle,
     pub auth: AuthContext,
     tool_router: ToolRouter<Self>,
+    recovery: recovery::Session,
 }
 
 impl CullMcp {
@@ -369,6 +371,7 @@ impl CullMcp {
             app_handle,
             auth,
             tool_router: Self::compose_tool_router(),
+            recovery: recovery::Session::default(),
         }
     }
 
@@ -1133,6 +1136,7 @@ impl ServerHandler for CullMcp {
             .filter(|tool| {
                 !local_workflow(tool.name.as_ref()) || matches!(self.auth, AuthContext::Local)
             })
+            .chain(recovery::tools(&self.auth))
             .filter(|tool| self.tool_enabled_by_module(tool.name.as_ref()))
             .collect();
         crate::safe_eprintln!("MCP list_tools: returning {} tools", tools.len());
@@ -1154,7 +1158,9 @@ impl ServerHandler for CullMcp {
                 .as_ref()
                 .and_then(|args| serde_json::to_string(args).ok());
 
-            if local_workflow(&tool_name) && !matches!(self.auth, AuthContext::Local) {
+            if (local_workflow(&tool_name) || recovery::handles(&tool_name))
+                && !matches!(self.auth, AuthContext::Local)
+            {
                 self.log_tool_call(&tool_name, None, "denied");
                 return Err(ErrorData::invalid_request(
                     "Local Cull desktop connection required",
@@ -1171,6 +1177,31 @@ impl ServerHandler for CullMcp {
                 return Err(ErrorData::invalid_request(msg, None));
             }
 
+            if recovery::handles(&tool_name) {
+                let handle = self.app_handle.clone();
+                let auth = self.auth.clone();
+                let session = self.recovery.clone();
+                let result = tauri::async_runtime::spawn_blocking(move || {
+                    let state = handle.state::<AppState>();
+                    session.call(&auth, &state.db, &state.action_manager, request)
+                })
+                .await
+                .map_err(|_| ErrorData::internal_error("Recovery task failed", None))?;
+                if result.is_ok()
+                    && matches!(
+                        tool_name.as_str(),
+                        "apply_folder_recovery" | "undo_folder_recovery"
+                    )
+                {
+                    let _ = self.app_handle.emit_to("main", "images:changed", ());
+                }
+                self.log_tool_call(
+                    &tool_name,
+                    None,
+                    if result.is_ok() { "ok" } else { "denied" },
+                );
+                return result;
+            }
             let call_context = ToolCallContext::new(self, request, context);
             let result = self.tool_router.call(call_context).await;
 

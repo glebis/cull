@@ -1,4 +1,5 @@
 //! Locate changes only catalog links. Never walk or require the old folder.
+pub(crate) mod local_mcp;
 use super::undo::{self, ActionManager};
 use crate::db_core::{db::Database, models::UndoRecord};
 use crate::mounted_sources::{MountedSourceProvider, PlatformMountedSourceProvider};
@@ -351,6 +352,10 @@ fn digest(
 
 fn plan(db: &Database, q: &Request) -> Result<Plan, String> {
     let cat = catalog(&db.conn.lock(), q)?;
+    plan_for_catalog(db, q, cat)
+}
+
+fn plan_for_catalog(db: &Database, q: &Request, cat: Catalog) -> Result<Plan, String> {
     let device = cat.to.verify()?;
     let root = cat.to.root.as_ref().ok_or(STALE)?;
     let folder = root.join(&q.destination);
@@ -527,7 +532,7 @@ pub fn apply(
     if token != p.preview.token || p.after.links.is_empty() {
         return Err(STALE.into());
     }
-    commit_plan(db, manager, q, p)
+    commit_plan(db, manager, q, p).map(|(count, _)| count)
 }
 
 fn commit_plan(
@@ -535,7 +540,7 @@ fn commit_plan(
     manager: &ActionManager,
     q: &Request,
     mut p: Plan,
-) -> Result<usize, String> {
+) -> Result<(usize, String), String> {
     let _operation = manager.operation.lock().unwrap();
     let mut c = db.conn.lock();
     let tx = c
@@ -571,12 +576,13 @@ fn commit_plan(
     verify_targets(&tx, &p.after, &p.checks)?;
     undo::truncate_redo(&tx)?;
     write(&tx, &p.after)?;
+    let record_id = uuid::Uuid::new_v4().to_string();
     tx.execute("INSERT INTO undo_records(id,action_type,label,before_json,after_json,affected_image_ids,created_at)
-        VALUES(?1,'locate_folder',?2,?3,?4,?5,?6)",params![uuid::Uuid::new_v4().to_string(),format!("Locate folder ({count} files)"),serde_json::to_string(&p.before).map_err(err)?,serde_json::to_string(&p.after).map_err(err)?,ids,now]).map_err(err)?;
+        VALUES(?1,'locate_folder',?2,?3,?4,?5,?6)",params![record_id,format!("Locate folder ({count} files)"),serde_json::to_string(&p.before).map_err(err)?,serde_json::to_string(&p.after).map_err(err)?,ids,now]).map_err(err)?;
     tx.commit().map_err(err)?;
     drop(c);
     let _ = db.prune_oldest_undo_records(manager.depth_limit());
-    Ok(count)
+    Ok((count, record_id))
 }
 
 pub(super) fn replay(
@@ -705,7 +711,7 @@ mod tests {
     use super::*;
     use tempfile::TempDir;
 
-    fn fixture(count: usize) -> (TempDir, Database, Request, PathBuf) {
+    pub(super) fn fixture(count: usize) -> (TempDir, Database, Request, PathBuf) {
         let dir = tempfile::tempdir().unwrap();
         let base = dir.path().canonicalize().unwrap();
         let db = Database::open(&base.join("test.db")).unwrap();
