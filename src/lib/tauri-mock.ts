@@ -1,5 +1,10 @@
 import type { AgentActionProposal } from "./api";
 type MockListener<T = any> = (event: { event: string; payload: T }) => void;
+// Capture One session import connects a progress channel when the dialog opens.
+export class Channel<T> {
+  onmessage: (message: T) => void = () => {};
+}
+
 export type UnlistenFn = () => void;
 
 export function getCurrentWindow() { return { label: "main" }; }

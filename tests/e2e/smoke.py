@@ -80,6 +80,7 @@ def wait_for_app(page: Page, url: str = URL) -> None:
         page.wait_for_load_state("networkidle", timeout=5_000)
     except Exception:
         page.wait_for_load_state("domcontentloaded")
+    page.wait_for_function("() => window.__CULL_E2E_MOCK__ === true", timeout=15_000)
     if page.evaluate("() => window.__CULL_E2E_MOCK__ === true") is not True:
         raise AssertionError("CULL_E2E_MOCK is not active; start Vite through tests/e2e/run-e2e.sh")
     expect(page.locator(".tabbar")).to_be_visible()
@@ -95,8 +96,12 @@ def press(page: Page, shortcut: str) -> None:
 
 
 def wait_mode(page: Page, mode: str) -> None:
-    visible_label = "Speed Review" if mode == "tinder" else mode
-    expect(page.locator(".statusbar .mode")).to_have_text(visible_label, timeout=5_000)
+    if mode in ("loupe", "compare"):
+        expect(page.locator(f".{mode}-container")).to_be_visible(timeout=5_000)
+    elif mode == "tinder":
+        expect(page.locator(".tabbar .tab.active")).to_have_text("Speed Review")
+    else:
+        expect(page.locator(".tabbar .tab.active")).to_have_attribute("aria-label", mode.title())
 
 
 def focused_label(page: Page) -> str:
@@ -2026,7 +2031,7 @@ def test_first_screen_recent_items(page: Page) -> None:
 
 def test_today_adaptive_corner_marks(page: Page) -> None:
     wait_for_app(page, f"{URL}?todayCloudView=1")
-    page.get_by_role("button", name="Today Media review").click()
+    page.get_by_role("button", name="Today", exact=True).click()
     dialog = page.get_by_role("dialog", name="Today media review")
     card = dialog.locator('[data-item-id="b"]')
     expect(card).to_have_attribute("aria-describedby", "cloud-b")
@@ -2083,7 +2088,7 @@ def test_today_adaptive_corner_marks(page: Page) -> None:
 
 def test_today_command_safety(page: Page) -> None:
     wait_for_app(page, URL+"?todayFinder=1")
-    page.get_by_role("button", name="Today Media review").click()
+    page.get_by_role("button", name="Today", exact=True).click()
     dialog = page.get_by_role("dialog", name="Today media review")
     expect(dialog.locator(".card").first).to_have_attribute("data-item-id", "a")
     generated = dialog.get_by_role("button", name="Codex-generated only", exact=True)
@@ -2122,7 +2127,7 @@ def test_today_command_safety(page: Page) -> None:
 
 def test_today_local_copies(page: Page) -> None:
     wait_for_app(page, URL+"?todayCloudView=1")
-    page.get_by_role("button", name="Today Media review").click()
+    page.get_by_role("button", name="Today", exact=True).click()
     dialog = page.get_by_role("dialog", name="Today media review")
     expect(dialog.locator(".card")).to_have_count(4)
     command = dialog.get_by_label("Media command")
@@ -2143,7 +2148,7 @@ def test_today_local_copies(page: Page) -> None:
 def test_today_spans_window_width(page: Page) -> None:
     try:
         page.goto(URL)
-        page.get_by_role("button", name="Today Media review").click()
+        page.get_by_role("button", name="Today", exact=True).click()
         dialog = page.get_by_role("dialog", name="Today media review")
         expect(dialog).to_be_visible()
         for width in (1728, 1440, 620):
@@ -2166,7 +2171,7 @@ def test_today_retry_save(page: Page) -> None:
     try:
         wait_for_app(page, URL)
         page.evaluate("localStorage.removeItem('cull.today.v1')")
-        page.get_by_role("button", name="Today Media review").click()
+        page.get_by_role("button", name="Today", exact=True).click()
         dialog = page.get_by_role("dialog", name="Today media review")
         expect(dialog.get_by_role("button", name="Open 2 b.png")).to_be_visible()
         command = dialog.get_by_label("Media command")
@@ -2216,7 +2221,7 @@ def test_today_retry_save(page: Page) -> None:
         page.keyboard.press("Escape")
         expect(prompt).not_to_be_visible()
         assert page.evaluate(read) == before
-        page.get_by_role("button", name="Today Media review").click()
+        page.get_by_role("button", name="Today", exact=True).click()
         dialog.get_by_role("button", name="Picks 2").click()
         expect(panel.get_by_text("1. b.png", exact=True)).to_be_visible()
         retry.click()
@@ -2224,7 +2229,7 @@ def test_today_retry_save(page: Page) -> None:
         expect(panel.get_by_role("status")).to_have_text("Changes saved")
         assert page.evaluate(read) != before
         page.reload()
-        page.get_by_role("button", name="Today Media review").click()
+        page.get_by_role("button", name="Today", exact=True).click()
         dialog.get_by_role("button", name="Picks 2").click()
         expect(panel.get_by_text("1. b.png", exact=True)).to_be_visible()
         expect(panel.get_by_text("2. a.png", exact=True)).to_be_visible()
@@ -2258,7 +2263,7 @@ def test_today_retry_save(page: Page) -> None:
             db.close()
         }""", [before, newer])
         page.reload()
-        page.get_by_role("button", name="Today Media review").click()
+        page.get_by_role("button", name="Today", exact=True).click()
         dialog.get_by_role("button", name="Picks 2").click()
         expect(panel.get_by_text("1. b.png", exact=True)).to_be_visible()
         assert page.evaluate(read) == newer
@@ -2380,7 +2385,7 @@ def test_today_retry_save(page: Page) -> None:
 
 def test_today(page: Page) -> None:
     page.goto(URL)
-    page.get_by_role("button", name="Today Media review").click(timeout=10000)
+    page.get_by_role("button", name="Today", exact=True).click(timeout=10000)
     dialog = page.get_by_role("dialog", name="Today media review")
     expect(dialog.get_by_role("button", name="Open chat for 1 Test a")).to_be_visible()
     expect(dialog.get_by_role("region", name="File preview")).to_have_count(0)
@@ -2435,7 +2440,7 @@ def test_today_chat_list(page: Page) -> None:
         for width in (1280, 620):
             page.set_viewport_size({"width": width, "height": 800})
             wait_for_app(page, f"{URL}?todayChatList=1")
-            page.get_by_role("button", name="Today Media review").click()
+            page.get_by_role("button", name="Today", exact=True).click()
             dialog = page.get_by_role("dialog", name="Today media review")
             dialog.get_by_role("button", name="Open 2 b.png").click()
             panel = dialog.get_by_role("region", name="File preview")
@@ -2468,7 +2473,7 @@ def test_today_chat_list(page: Page) -> None:
 
 def test_today_video_evidence(page: Page) -> None:
     wait_for_app(page, f"{URL}?todayEvidence=1&cachedCloud=1")
-    page.get_by_role("button", name="Today Media review").click()
+    page.get_by_role("button", name="Today", exact=True).click()
     dialog = page.get_by_role("dialog", name="Today media review")
     media = dialog.get_by_role("group", name="Media filters")
     media.get_by_role("button", name="Videos", exact=True).click()
@@ -2521,7 +2526,7 @@ def test_today_video_evidence(page: Page) -> None:
 
 def test_today_date_range(page):
     page.goto(URL+"?todayDateRange=1")
-    page.get_by_role("button", name="Today Media review").click()
+    page.get_by_role("button", name="Today", exact=True).click()
     dialog = page.get_by_role("dialog", name="Today media review")
     date = dialog.get_by_role("button", name=re.compile("Review date:"))
     calendar = dialog.get_by_role("dialog", name="Choose review date")
@@ -2567,7 +2572,7 @@ def test_today_date_range(page):
 def test_today_finder_selection(page: Page) -> None:
     page.goto(URL+"?todayFinder=1")
     page.evaluate("localStorage.removeItem('cull.today.v1')")
-    page.get_by_role("button",name="Today Media review").click()
+    page.get_by_role("button",name="Today", exact=True).click()
     dialog=page.get_by_role("dialog",name="Today media review")
     grid=dialog.get_by_role("region",name="Numbered media")
     buttons=grid.locator("button.card")
@@ -2635,7 +2640,7 @@ def test_today_filters(page: Page) -> None:
         for width in (1280, 620):
             page.set_viewport_size({"width": width, "height": 780})
             page.goto(URL)
-            page.get_by_role("button", name="Today Media review").click()
+            page.get_by_role("button", name="Today", exact=True).click()
             dialog = page.get_by_role("dialog", name="Today media review")
             project = dialog.get_by_role("button", name="Open 2 b.png")
             expect(project).to_be_visible()
@@ -2716,13 +2721,13 @@ def test_today_filters(page: Page) -> None:
             close.focus()
             close.press("Enter")
             expect(dialog).not_to_be_visible()
-            expect(page.get_by_role("button", name="Today Media review")).to_be_focused()
+            expect(page.get_by_role("button", name="Today", exact=True)).to_be_focused()
     finally:
         page.set_viewport_size({"width": 1280, "height": 780})
 
 def test_today_cloud_recovery(page: Page) -> None:
     page.goto(URL+"?todayCloud=1")
-    page.get_by_role("button",name="Today Media review").click()
+    page.get_by_role("button",name="Today", exact=True).click()
     dialog=page.get_by_role("dialog",name="Today media review")
     visible=dialog.get_by_role("button",name="Open 2 b.png")
     expect(visible.get_by_title("Original in iCloud")).to_be_visible()
@@ -2741,14 +2746,14 @@ def test_today_cloud_recovery(page: Page) -> None:
     expect(visible).to_have_attribute("aria-current","true")
     assert page.evaluate("window.__CULL_CLOUD_REQUESTS__") == 1
     page.goto(URL+"?todayCloud=1&changedFile=1")
-    page.get_by_role("button",name="Today Media review").click()
+    page.get_by_role("button",name="Today", exact=True).click()
     visible.click()
     pane.get_by_role("button",name="Download",exact=True).click()
     expect(pane.get_by_role("button",name="Download",exact=True)).to_have_count(0)
     pane.get_by_role("button",name="Refresh file",exact=True).click()
     expect(pane.get_by_role("button",name="Download",exact=True)).to_be_visible()
     page.goto(URL+"?todayCloud=1&lowDisk=1")
-    page.get_by_role("button",name="Today Media review").click()
+    page.get_by_role("button",name="Today", exact=True).click()
     dialog.get_by_role("button",name="Open 2 b.png").click()
     pane.get_by_role("button",name="Download",exact=True).click()
     expect(pane).to_contain_text("Not enough free space")
@@ -2759,7 +2764,7 @@ def test_today_cloud_recovery(page: Page) -> None:
 def test_today_picks_previews_share_feedback(page: Page) -> None:
     page.goto(URL+"?shareFailure=1")
     page.evaluate("localStorage.removeItem('cull.today.v1')")
-    page.get_by_role("button",name="Today Media review").click()
+    page.get_by_role("button",name="Today", exact=True).click()
     dialog=page.get_by_role("dialog",name="Today media review")
     dialog.locator(".grid .card").nth(1).hover()
     dialog.get_by_role("button",name="Keep 2",exact=True).click()
@@ -2772,7 +2777,7 @@ def test_today_picks_previews_share_feedback(page: Page) -> None:
         state.notes={'old-version':[{text:'original note',at:1}]};
         localStorage.setItem('cull.today.v1',JSON.stringify(state));
     }""")
-    page.get_by_role("button",name="Today Media review").click()
+    page.get_by_role("button",name="Today", exact=True).click()
     expect(dialog.get_by_role("button",name="Keep 2",exact=True)).to_have_attribute("aria-pressed","true")
     saved=page.evaluate("JSON.parse(localStorage.getItem('cull.today.v1'))")
     assert saved['sets']['Picks']==['b'] and saved['notes']['b'][0]['text']=='original note'
@@ -2793,7 +2798,7 @@ def test_today_picks_previews_share_feedback(page: Page) -> None:
 
     page.goto(URL+"?todayCloud=1")
     page.evaluate("localStorage.removeItem('cull.today.v1')")
-    page.get_by_role("button",name="Today Media review").click()
+    page.get_by_role("button",name="Today", exact=True).click()
     for n in (1,2):
         dialog.locator(".grid .card").nth(n-1).hover()
         dialog.get_by_role("button", name=f"Keep {n}",exact=True).click()
@@ -2811,7 +2816,7 @@ def test_today_picks_previews_share_feedback(page: Page) -> None:
 
 def test_today_card_detail_cycle(page: Page) -> None:
     page.goto(URL+"?todayCloud=1")
-    page.get_by_role("button", name="Today Media review").click()
+    page.get_by_role("button", name="Today", exact=True).click()
     dialog = page.get_by_role("dialog", name="Today media review")
     card = dialog.get_by_role("button", name="Open 2 b.png")
     expect(card.get_by_title("Original in iCloud")).to_be_visible()
@@ -2875,13 +2880,13 @@ def test_today_card_detail_cycle(page: Page) -> None:
     expect(flag).to_have_attribute("aria-pressed","true")
     card.press("Shift+Period")
     dialog.get_by_role("button",name="Close Today").click()
-    page.get_by_role("button",name="Today Media review").click()
+    page.get_by_role("button",name="Today", exact=True).click()
     expect(card.locator(".file-line")).to_be_visible()
 
 
 def test_today_voice_date(page: Page) -> None:
     wait_for_app(page, URL+"?todayDateRange=1&todayVoiceDate=1")
-    page.get_by_role("button", name="Today Media review").click()
+    page.get_by_role("button", name="Today", exact=True).click()
     dialog = page.get_by_role("dialog", name="Today media review")
     field = dialog.get_by_label("Media command")
     tile = dialog.locator(".card").first
@@ -2910,7 +2915,7 @@ def test_today_voice_date(page: Page) -> None:
 
 def test_today_microphone(page: Page) -> None:
     page.goto(URL)
-    page.get_by_role("button", name="Today Media review").click()
+    page.get_by_role("button", name="Today", exact=True).click()
     dialog = page.get_by_role("dialog", name="Today media review")
     language = dialog.get_by_role("button", name=re.compile("^Speech language"))
     speak = dialog.get_by_role("button", name="Speak", exact=True)
@@ -2955,7 +2960,7 @@ def test_today_microphone(page: Page) -> None:
 def test_today_marks(page: Page) -> None:
     page.goto(URL+"?todayPlaylist=1")
     page.evaluate("Element.prototype.requestFullscreen = undefined")
-    launch=page.get_by_role("button", name="Today Media review")
+    launch=page.get_by_role("button", name="Today", exact=True)
     launch.click()
     dialog=page.get_by_role("dialog", name="Today media review")
     image=dialog.get_by_role("button", name="Open 1 a.png")
@@ -3014,7 +3019,7 @@ def test_today_fullscreen_navigation(page: Page) -> None:
     try:
         page.goto(URL+"?todayPlaylist=1")
         page.evaluate("localStorage.removeItem('cull.today.v1')")
-        page.get_by_role("button", name="Today Media review").click()
+        page.get_by_role("button", name="Today", exact=True).click()
         dialog = page.get_by_role("dialog", name="Today media review")
         # Exercise the desktop fallback when the native Fullscreen API is unavailable.
         page.evaluate("Element.prototype.requestFullscreen = undefined")
@@ -3112,7 +3117,7 @@ def test_today_fullscreen_navigation(page: Page) -> None:
         expect(dialog.get_by_role("button", name="Picks 1")).to_be_visible()
         assert page.evaluate("JSON.parse(localStorage.getItem('cull.today.v1')).sets.Picks") == ["a"]
         page.goto(URL+"?todayPlaylist=1&todayCloud=1")
-        page.get_by_role("button", name="Today Media review").click()
+        page.get_by_role("button", name="Today", exact=True).click()
         dialog.get_by_role("button", name="Open 1 a.png").press("Space")
         expect(stage.locator("img")).to_be_visible()
         page.keyboard.press("ArrowRight")
@@ -3137,7 +3142,7 @@ def test_today_play_all_picks(page: Page) -> None:
     page.route("**/__playlist/*.mp4", clip)
     try:
         page.goto(URL+"?todayPlaylist=1&todayCloud=1")
-        page.get_by_role("button", name="Today Media review").click()
+        page.get_by_role("button", name="Today", exact=True).click()
         dialog = page.get_by_role("dialog", name="Today media review")
         card = dialog.get_by_role("button", name="Open 2 red.mp4")
         expect(card.get_by_title("Original in iCloud")).to_be_visible()
@@ -3152,7 +3157,7 @@ def test_today_play_all_picks(page: Page) -> None:
         requested.clear()
         page.goto(URL+"?todayPlaylist=1")
         page.evaluate("localStorage.removeItem('cull.today.v1')")
-        page.get_by_role("button", name="Today Media review").click()
+        page.get_by_role("button", name="Today", exact=True).click()
         dialog = page.get_by_role("dialog", name="Today media review")
         # Keep blue, a still, then red: queue is in Picks order, not grid order.
         for n in (3, 1, 2):
@@ -3219,7 +3224,7 @@ def test_review_shell(page: Page) -> None:
 def test_today_cloud_download_refreshes_sidebar_grid_and_fullscreen(page: Page) -> None:
     for mode in ("sidebar", "full-screen button", "full-screen shortcut"):
         wait_for_app(page, f"{URL}?todayCloudView=1")
-        page.get_by_role("button", name="Today Media review").click()
+        page.get_by_role("button", name="Today", exact=True).click()
         dialog = page.get_by_role("dialog", name="Today media review")
         card = dialog.locator('button.card[data-item-id="b"]')
         card.wait_for()
@@ -3246,7 +3251,7 @@ def test_today_cloud_bulk_tracks_onscreen_cards(page: Page) -> None:
     try:
         page.set_viewport_size({"width": 960, "height": 650})
         wait_for_app(page, f"{URL}?todayCloudView=viewport")
-        page.get_by_role("button", name="Today Media review").click()
+        page.get_by_role("button", name="Today", exact=True).click()
         dialog = page.get_by_role("dialog", name="Today media review")
         near = dialog.locator('[data-item-id="near"]')
         far = dialog.locator('[data-item-id="far"]')
@@ -3270,7 +3275,7 @@ def test_today_cloud_bulk_tracks_onscreen_cards(page: Page) -> None:
 
 def test_today_cloud_bulk_uses_original_filtered_scope(page: Page) -> None:
     wait_for_app(page, f"{URL}?todayCloudView=1")
-    page.get_by_role("button", name="Today Media review").click()
+    page.get_by_role("button", name="Today", exact=True).click()
     dialog = page.get_by_role("dialog", name="Today media review")
     dialog.get_by_role("button", name="Codex images", exact=True).click()
     dialog.get_by_role("button", name="Download visible offline media (2)", exact=True).click()
@@ -3284,7 +3289,7 @@ def test_today_cloud_bulk_uses_original_filtered_scope(page: Page) -> None:
 
 def test_today_cloud_completion_does_not_replace_another_open_file(page: Page) -> None:
     wait_for_app(page, f"{URL}?todayCloudView=1")
-    page.get_by_role("button", name="Today Media review").click()
+    page.get_by_role("button", name="Today", exact=True).click()
     dialog=page.get_by_role("dialog",name="Today media review")
     dialog.locator('button.card[data-item-id="b"]').press("f")
     stage=dialog.locator(".media-stage.expanded")
@@ -3305,7 +3310,7 @@ def test_today_cloud_completion_does_not_replace_another_open_file(page: Page) -
 def test_today_cloud_file_details_and_fullscreen_alignment(page: Page) -> None:
     wait_for_app(page, f"{URL}?todayCloudView=1")
     page.context.grant_permissions(["clipboard-read", "clipboard-write"], origin=URL)
-    page.get_by_role("button", name="Today Media review").click()
+    page.get_by_role("button", name="Today", exact=True).click()
     dialog=page.get_by_role("dialog",name="Today media review")
     card=dialog.locator('button.card[data-item-id="a"]')
     card.click()
@@ -3343,7 +3348,7 @@ def test_today_deletion_cloud_icon_and_safe_actions(page: Page) -> None:
             name:'Picks', sets:{Picks:[]}, history:[], notes:{}, locale:'en-US',
             marked:['b','a','missing']
         }))""")
-        page.get_by_role("button", name="Today Media review").click()
+        page.get_by_role("button", name="Today", exact=True).click()
         dialog = page.get_by_role("dialog", name="Today media review")
         dialog.get_by_role("button", name="For deletion 3", exact=True).click()
         panel = dialog.get_by_role("region", name="For deletion")

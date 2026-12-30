@@ -1259,12 +1259,22 @@ mod tests {
     fn tauri_import_commands_dispatch_blocking_work_to_the_blocking_pool() {
         let source = include_str!("import.rs");
         let production = source.split("#[cfg(test)]").next().unwrap();
-        assert_eq!(
-            production
-                .matches("tauri::async_runtime::spawn_blocking")
-                .count(),
-            5
-        );
+        for name in [
+            "persist_import_job",
+            "import_folder",
+            "import_files",
+            "regenerate_single_thumbnail",
+            "run_post_import_quality_analysis",
+            "run_post_import_detection",
+        ] {
+            let signature = format!("fn {name}(");
+            let (_, rest) = production.split_once(&signature).expect("missing worker");
+            let body = rest.split_once("\n}").unwrap().0;
+            assert!(
+                body.contains("tauri::async_runtime::spawn_blocking"),
+                "{name} must dispatch blocking work"
+            );
+        }
         assert!(production.contains("process_import_entries("));
         assert!(production.contains("cancel.is_cancelled()"));
     }
