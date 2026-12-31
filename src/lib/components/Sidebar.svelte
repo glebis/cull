@@ -1471,8 +1471,6 @@
                 <span class="item-label">{scopeRow.name}</span>
                 {#if scopeRow.fresh}
                     <span class="just-imported">new</span>
-                {:else}
-                    <span class="scope-kind">{kindLabel(scopeRow.kind)}</span>
                 {/if}
             </button>
         {/each}
@@ -2353,11 +2351,15 @@
     .recent-rail {
         padding-bottom: 0;
     }
-    .section-item .scope-kind {
-        color: var(--text-secondary);
-        font-size: 11px;
-        margin-left: auto;
-        flex: none;
+    .recent-scope .item-label {
+        flex: 1;
+        white-space: normal;
+        overflow-wrap: anywhere;
+        line-height: 1.3;
+        display: -webkit-box;
+        -webkit-box-orient: vertical;
+        -webkit-line-clamp: 2;
+        line-clamp: 2;
     }
     /* Fresh = imported, not visited yet. A hairline + tint, cleared by the     */
     /* visit itself — never by a timer, so it can't expire unseen. Deliberately */
