@@ -618,7 +618,7 @@ fn run_source_detection(
     override_dims: Option<(u32, u32)>,
 ) {
     let (width, height) = override_dims.unwrap_or_else(|| {
-        image::open(file_path)
+        super::image_decode::open_oriented(file_path)
             .map(|i| (i.width(), i.height()))
             .unwrap_or((0, 0))
     });
