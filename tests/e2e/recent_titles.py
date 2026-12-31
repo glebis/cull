@@ -14,7 +14,7 @@ def exercise(page):
     expect(page.locator(".grid-cell").first).to_be_visible()
     today = datetime.date.today().strftime("%Y%m%d")
     titles = [today + " SD import", "20260209 Ufer – Evening portraits and reflections on the river",
-              "20260209 " + "LongTitle" * 9] + [f"2026020{i} Ufer" for i in range(1, 6)]
+              "20260209 " + "LongTitle" * 9] + [f"2026020{i} Ufer" for i in range(1, 4)] + ["Winter selects", "20240229 Archive"]
     page.evaluate("""async names => {
         const stores = await import('/src/lib/stores.ts');
         const rows = names.map((name,i)=>({name, id:'recent-'+i, kind:'collection', ts:Date.now()-i}));
@@ -38,9 +38,17 @@ def exercise(page):
             row = rows.nth(i)
             expect(row).to_have_attribute("title", title)
             expect(row).to_have_attribute("aria-label", title + ", Collection")
-            assert row.inner_text().strip() == title, row.inner_text()
+            name = row.locator(".item-label")
+            if title == "Winter selects":
+                expect(name).to_have_text(title)
+                expect(row.locator("time")).to_have_count(0)
+            else:
+                expect(name).to_have_text(title[9:])
+                expect(row.locator("time")).to_have_attribute("datetime", f"{title[:4]}-{title[4:6]}-{title[6:8]}")
+                if title.endswith("Archive"):
+                    assert "2024" in row.locator("time").inner_text()
             assert row.evaluate("""el=>el.scrollWidth<=el.clientWidth && el.offsetHeight<=48 &&
-                el.querySelector('.item-label').offsetWidth>=el.clientWidth-17""")
+                el.firstElementChild.offsetWidth>32 && !el.querySelector(".scope-kind")""")
         if width >= 220:
             assert rows.first.evaluate("el=>el.offsetHeight<=32")
         print(width, rows.evaluate_all("els=>els.map(el=>el.offsetHeight)"))
@@ -57,11 +65,13 @@ def exercise(page):
     expect(rows.nth(1)).to_be_focused()
     page.keyboard.press("Enter")
     expect(rows.first).to_have_attribute("title", titles[1])
+    expect(rail.locator('[aria-current=true]')).to_have_attribute("title", titles[1])
     assert active() == "recent-1"
     expect(rows.first).to_be_focused()
     page.keyboard.press("Tab")
     page.keyboard.press("Space")
     expect(rows.first).to_have_attribute("title", titles[0])
+    expect(rail.locator('[aria-current=true]')).to_have_attribute("title", titles[0])
     assert active() == "recent-0"
 
 
