@@ -331,8 +331,18 @@ export async function loadImagesForCurrentScope(options: ImageLoadOptions = {}) 
             }
         } while (lastRawCount === IMAGE_PAGE_SIZE && (loaded.length < minItems || displaced));
 
+        // The accepted row may disappear from a smart collection. Anchor the
+        // photo now on screen, including navigation during the query.
+        const loupe = !resetFocus && scope.type === 'smart' && get(viewMode) === 'loupe'
+            && !get(focusedImageOverride);
+        const index = get(focusedIndex);
+        const id = loupe ? get(images)[index]?.image.id : undefined;
         pageVersion = version;
         images.set(loaded);
+        if (id) {
+            const retained = loaded.findIndex(row => row.image.id === id);
+            focusedIndex.set(retained >= 0 ? retained : Math.max(0, Math.min(index, loaded.length - 1)));
+        }
         if (options.preserveGridTarget) {
             focusedIndex.set(Math.max(0, focus));
             selectionAnchorIndex.set(anchor < 0 ? null : anchor);
