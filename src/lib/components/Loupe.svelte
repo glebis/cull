@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { observeFrameSize } from '$lib/frame-resize';
     import { loupePdfPage } from '$lib/preview-display-store';
     import Develop from './Develop.svelte';
     let resumeSensor = $state(0);
@@ -159,6 +160,9 @@
     let displayPath = $derived(chooseLoupeDisplayPath(image, previewPath));
     let src = $derived(pdfSrc || activeRaf?.src || blobSrc || (displayPath ? convertFileSrc(displayPath) : ''));
     let format = $derived(image?.image.format ?? '');
+    const normalizedType = (type: string) => type.toLowerCase().replace(/^jpeg$/, 'jpg').replace(/^tiff$/, 'tif');
+    const extension = $derived(filename.match(/^.+\.([^.]+)$/)?.[1] ?? '');
+    const showFormat = $derived(format && normalizedType(extension) !== normalizedType(format));
     let rating = $derived(image?.selection?.star_rating ?? 0);
     let decision = $derived(image?.selection?.decision ?? 'undecided');
     let naturalZoomScale = $derived(
@@ -330,9 +334,7 @@
         }
 
         updateLoupeViewport();
-        const observer = new ResizeObserver(updateLoupeViewport);
-        observer.observe(target);
-        return () => observer.disconnect();
+        return observeFrameSize(target, updateLoupeViewport);
     });
 
     onMount(() => {
@@ -1404,8 +1406,10 @@
         <span class="filename">{filename}</span>
         <span class="sep">|</span>
         <span class="dim">{infoDimensions}</span>
-        <span class="sep">|</span>
-        <span class="fmt">{format}</span>
+        {#if showFormat}
+            <span class="sep">|</span>
+            <span class="fmt">{format}</span>
+        {/if}
         {#if isRaf}
             <span class="sep">|</span>
             <span class="source" role="status" title={activeRafError ?? undefined}>
