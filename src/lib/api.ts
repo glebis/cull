@@ -2471,3 +2471,6 @@ export async function previewPicks(request:Criteria):Promise<Picks>{
 export async function savePicks({request,preview_token}:Picks):Promise<Picks>{
     return JSON.parse(await invoke<string>('save_event_selection',{save:{request,preview_token,confirm:true}}));
 }
+
+export const detectPortraitTurn = (preview:string) =>
+    invoke<number|null>('detect_portrait_turn', {preview});

@@ -355,10 +355,35 @@
         leveling=enabled;line=null;message='';
         canvas?.focus({preventScroll:true});
     }
+    import {turnFrame,previewJpeg} from '$lib/portrait-turn';
+    import {detectPortraitTurn} from '$lib/api';
+    let checkingTurn=$state(false),turnNote=$state('');
+    let turnTimer:ReturnType<typeof setTimeout>|undefined;
     function rotate(dir:number){
-        recipe.turns=(recipe.turns+dir+4)%4;
-        if(recipe.cropAspect)recipe.cropAspect=1/recipe.cropAspect;
-        const [l,t,r,b]=recipe.crop;recipe.crop=dir===1?[b,l,t,r]:[t,r,b,l];save();
+        turnNote='';
+        turnFrame(recipe,dir);
+        save();
+    }
+    async function autoRotate(){
+        const start=inspectEdit(),ticket=token;
+        if(!start.ready||!frame||checkingTurn)return;
+        clearTimeout(turnTimer);turnNote='';checkingTurn=true;
+        try{
+            const turns=await detectPortraitTurn(previewJpeg(frame));
+            const now=inspectEdit();
+            if(ticket!==token||!modal?.open||!now.ready||now.revision!==start.revision
+                ||storageSnapshot()!==knownStorage||sampling||delivery)return;
+            if(turns===null)turnNote='Unsure';
+            else if(turns===0)turnNote='Upright';
+            else {
+                rotate(turns);
+                turnNote=turns===2?'180°':turns===3?'90° left':'90° right';
+            }
+        }catch{turnNote='Unavailable'}
+        finally{
+            checkingTurn=false;
+            if(turnNote)turnTimer=setTimeout(()=>turnNote='',2500);
+        }
     }
     function pointer(e:PointerEvent){
         // Neither a secondary click nor macOS Control-click samples the photo.
@@ -517,7 +542,7 @@
         window.addEventListener('keydown',shortcut,true);
         window.addEventListener('develop-history',nativeHistory);
         void load(route,false);
-        return ()=>{token++;modal.close();
+        return ()=>{clearTimeout(turnTimer);token++;modal.close();
             window.removeEventListener('keydown',shortcut,true);
             window.removeEventListener('develop-history',nativeHistory);};
     });
@@ -853,6 +878,10 @@
                             90°
                         </button>
                     {/each}
+                    <button class="auto-turn" title="Check one portrait on this Mac and rotate if clear. Undo with ⌘Z."
+                        aria-label="Auto rotate portrait" aria-busy={checkingTurn}
+                        disabled={checkingTurn||!ready||busy||exporting||before||sampling||!canSave||!!localError}
+                        onclick={autoRotate}><span aria-live="polite">{checkingTurn?'Checking…':turnNote||'Auto rotate'}</span></button>
                 {/if}
             </div>
             {/if}
@@ -1156,6 +1185,7 @@
  #develop-actions>button{display:block;width:196px;text-align:left;padding:7px 10px}
  .photo-rating{display:flex;gap:2px;padding:4px 0;margin-bottom:4px;border-block:1px solid #ffffff18}
  .photo-rating button{flex:1;padding:6px 0}
+ .photo-tools .auto-turn{min-width:88px;justify-content:center}
  .photo-tools .turn{gap:4px;font-size:12px;color:#d4dadc}
  .photo-tools .turn svg{width:19px;height:19px}
  .render-notice{grid-area:1/1;z-index:1;align-self:center;margin:0;display:flex;align-items:center;gap:10px;background:#141719eb;color:#f6f7f8;border:1px solid #ffffff30;border-radius:9px;padding:7px 12px;font-size:13px;box-shadow:0 2px 8px #0004}
