@@ -30,35 +30,98 @@ pub fn generate_thumbnail(
     app_data_dir: &Path,
     image_id: &str,
 ) -> Result<PathBuf, String> {
-    let img = crate::db_core::image_decode::decode_image(source_path, false)?.image;
-    let thumb_dir = thumbnail_dir(app_data_dir);
-
-    let mut current = img;
-    let src_max = current.width().max(current.height());
-    let last_path = thumb_dir.join(format!("{}.jpg", image_id));
-
-    for &size in THUMBNAIL_SIZES.iter().rev() {
-        if size >= src_max {
-            // Never upscale — save a copy at native resolution instead
-            if size == 800 {
-                save_jpeg(&current, &last_path)?;
-            } else {
-                let sized_path = thumb_dir.join(format!("{}_{}.jpg", image_id, size));
-                save_jpeg(&current, &sized_path)?;
-            }
-            continue;
-        }
-        let resized = current.resize(size, size, FilterType::Lanczos3);
-        if size == 800 {
-            save_jpeg(&resized, &last_path)?;
-        } else {
-            let sized_path = thumb_dir.join(format!("{}_{}.jpg", image_id, size));
-            save_jpeg(&resized, &sized_path)?;
-        }
-        current = resized;
+    #[cfg(target_os = "macos")]
+    if let Some(preview) = scaled_jpeg_file(source_path) {
+        return write_thumbnails(preview, app_data_dir, image_id);
     }
+    let img = crate::db_core::image_decode::decode_image(source_path, false)?.image;
+    write_thumbnails(img, app_data_dir, image_id)
+}
 
-    Ok(last_path)
+/// Thumbnail-only path. Import, backfill, and Develop must keep their native
+/// preview dimensions and original pixels for metadata and analysis.
+pub(crate) fn generate_raw_thumbnail(
+    source_path: &Path,
+    app_data_dir: &Path,
+    image_id: &str,
+) -> Result<PathBuf, String> {
+    #[cfg(target_os = "macos")]
+    let preview = crate::raw::decode_raw_preview_with(source_path, scaled_jpeg)?;
+    #[cfg(not(target_os = "macos"))]
+    let preview = crate::raw::decode_raw_preview(source_path)?;
+    write_thumbnails(preview.image, app_data_dir, image_id)
+}
+
+#[cfg(target_os = "macos")]
+const MAX_SCALED_JPEG_BYTES: u64 = 64 * 1024 * 1024;
+
+#[cfg(target_os = "macos")]
+fn scaled_jpeg_file(path: &Path) -> Option<DynamicImage> {
+    use std::io::Read;
+    let ext = path.extension()?;
+    if !ext.eq_ignore_ascii_case("jpg") && !ext.eq_ignore_ascii_case("jpeg") {
+        return None;
+    }
+    // Bound the extra compressed buffer. Larger files use the existing decoder.
+    let file = File::open(path).ok()?;
+    let metadata = file.metadata().ok()?;
+    if !metadata.is_file() || metadata.len() > MAX_SCALED_JPEG_BYTES {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(metadata.len() as usize);
+    file.take(MAX_SCALED_JPEG_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    scaled_jpeg(&bytes)
+}
+
+/// Decode only a cache-sized preview. Referenced-file repair passes the exact
+/// verified bytes here and must never reopen the original by path.
+#[cfg(target_os = "macos")]
+pub(crate) fn scaled_jpeg(bytes: &[u8]) -> Option<DynamicImage> {
+    extern "C" {
+        fn cull_jpeg_thumbnail(
+            bytes: *const u8,
+            len: usize,
+            edge: u32,
+            output: *mut u8,
+            capacity: usize,
+            width: *mut u32,
+            height: *mut u32,
+        ) -> bool;
+    }
+    // ImageIO can report a truncated JPEG as complete and fill missing rows.
+    // Leave partial files and containers with trailing data to the Rust decoder.
+    if bytes.len() as u64 > MAX_SCALED_JPEG_BYTES
+        || !bytes.starts_with(&[0xff, 0xd8])
+        || !bytes.ends_with(&[0xff, 0xd9])
+    {
+        return None;
+    }
+    let edge = *THUMBNAIL_SIZES.last()?;
+    let mut rgba = vec![0; edge as usize * edge as usize * 4];
+    let (mut width, mut height) = (0, 0);
+    // SAFETY: the native call is synchronous, borrows the input only for this
+    // call and checks the output capacity before drawing into the RGBA buffer.
+    let ok = unsafe {
+        cull_jpeg_thumbnail(
+            bytes.as_ptr(),
+            bytes.len(),
+            edge,
+            rgba.as_mut_ptr(),
+            rgba.len(),
+            &mut width,
+            &mut height,
+        )
+    };
+    if !ok || width.max(height) != edge || width.min(height) == 0 {
+        return None;
+    }
+    rgba.truncate((width * height * 4) as usize);
+    let image = image::RgbaImage::from_raw(width, height, rgba)?;
+    Some(DynamicImage::ImageRgb8(
+        DynamicImage::ImageRgba8(image).into_rgb8(),
+    ))
 }
 
 pub fn generate_thumbnail_from_image(
@@ -66,8 +129,15 @@ pub fn generate_thumbnail_from_image(
     app_data_dir: &Path,
     image_id: &str,
 ) -> Result<PathBuf, String> {
+    write_thumbnails(img.clone(), app_data_dir, image_id)
+}
+
+fn write_thumbnails(
+    mut current: DynamicImage,
+    app_data_dir: &Path,
+    image_id: &str,
+) -> Result<PathBuf, String> {
     let thumb_dir = thumbnail_dir(app_data_dir);
-    let mut current = img.clone();
     let src_max = current.width().max(current.height());
     let last_path = thumb_dir.join(format!("{}.jpg", image_id));
 
@@ -436,5 +506,126 @@ mod tests {
         assert!(rgb
             .pixels()
             .any(|pixel| pixel.0.iter().all(|value| *value < 64)));
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod jpeg_tests {
+    use super::*;
+    use image::ImageEncoder;
+
+    #[test]
+    fn scaled_jpeg_preserves_unrotated_reference_and_cache_sizes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("portrait.JpEg");
+        let rgb = RgbImage::from_fn(843, 1237, |x, y| {
+            Rgb([
+                if x < 420 { 230 } else { 20 },
+                if y < 610 { 180 } else { 20 },
+                40,
+            ])
+        });
+        let mut bytes = Vec::new();
+        let mut encoder = JpegEncoder::new_with_quality(&mut bytes, JPEG_QUALITY);
+        // Little-endian TIFF with one IFD0 tag, Orientation = 6. Existing
+        // image::open leaves this unapplied, so avoid rotating only on repair.
+        encoder
+            .set_exif_metadata(vec![
+                73, 73, 42, 0, 8, 0, 0, 0, 1, 0, 18, 1, 3, 0, 1, 0, 0, 0, 6, 0, 0, 0, 0, 0, 0, 0,
+            ])
+            .unwrap();
+        encoder.encode_image(&rgb).unwrap();
+        std::fs::write(&path, &bytes).unwrap();
+
+        let preview = scaled_jpeg_file(&path).expect("used ImageIO");
+        assert_eq!((preview.width(), preview.height()), (545, 800));
+        assert!(scaled_jpeg(&bytes[..bytes.len() / 2]).is_none());
+        let target = generate_thumbnail(&path, dir.path(), "fast").unwrap();
+        assert_eq!(target, thumbnail_path(dir.path(), "fast"));
+        write_thumbnails(image::open(&path).unwrap(), dir.path(), "reference").unwrap();
+        for size in THUMBNAIL_SIZES {
+            let read = |id| {
+                image::open(sized_thumbnail_path(dir.path(), id, size))
+                    .unwrap()
+                    .to_rgb8()
+            };
+            let fast = read("fast");
+            let reference = read("reference");
+            assert_eq!(fast.dimensions(), reference.dimensions());
+            let error: u64 = fast
+                .iter()
+                .zip(reference.iter())
+                .map(|(a, b)| u64::from(a.abs_diff(*b)))
+                .sum();
+            assert!(
+                error < 4 * fast.len() as u64,
+                "color/orientation mismatch at {size}"
+            );
+        }
+        assert_eq!(std::fs::read(path).unwrap(), bytes);
+    }
+
+    #[test]
+    fn scaled_jpeg_defers_small_grayscale_non_jpeg_and_invalid_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("small.jpg");
+        RgbImage::new(43, 21).save(&path).unwrap();
+        assert!(scaled_jpeg_file(&path).is_none());
+        generate_thumbnail(&path, dir.path(), "small").unwrap();
+        for size in THUMBNAIL_SIZES {
+            assert_eq!(
+                image::image_dimensions(sized_thumbnail_path(dir.path(), "small", size)).unwrap(),
+                (43, 21)
+            );
+        }
+
+        let gray = dir.path().join("gray.JPG");
+        image::GrayImage::new(1000, 100).save(&gray).unwrap();
+        assert!(scaled_jpeg_file(&gray).is_none());
+        let thumb = generate_thumbnail(&gray, dir.path(), "gray").unwrap();
+        assert_eq!(image::image_dimensions(thumb).unwrap(), (800, 80));
+
+        let png = dir.path().join("untouched.png");
+        RgbImage::new(900, 200).save(&png).unwrap();
+        assert!(scaled_jpeg_file(&png).is_none());
+        assert!(scaled_jpeg(&std::fs::read(png).unwrap()).is_none());
+        std::fs::write(&path, [0xff, 0xd8, 0, 0]).unwrap();
+        assert!(generate_thumbnail(&path, dir.path(), "broken").is_err());
+        assert!(!thumbnail_path(dir.path(), "broken").exists());
+    }
+
+    #[test]
+    fn scaled_jpeg_checks_exif_color_space_without_icc() {
+        for color_space in [1u16, 2, 0xffff] {
+            let mut bytes = Vec::new();
+            let mut encoder = JpegEncoder::new_with_quality(&mut bytes, JPEG_QUALITY);
+            // IFD0 points to an Exif IFD with a single ColorSpace tag (0xa001).
+            let mut exif = vec![
+                73, 73, 42, 0, 8, 0, 0, 0, 1, 0, 0x69, 0x87, 4, 0, 1, 0, 0, 0, 26, 0, 0, 0, 0, 0,
+                0, 0, 1, 0, 1, 0xa0, 3, 0, 1, 0, 0, 0,
+            ];
+            exif.extend_from_slice(&color_space.to_le_bytes());
+            exif.extend_from_slice(&[0; 6]);
+            encoder.set_exif_metadata(exif).unwrap();
+            encoder.encode_image(&RgbImage::new(1000, 100)).unwrap();
+            assert_eq!(
+                scaled_jpeg(&bytes).is_some(),
+                color_space == 1,
+                "EXIF {color_space}"
+            );
+        }
+    }
+
+    #[test]
+    fn scaled_jpeg_leaves_wide_gamut_profiles_to_existing_decoder() {
+        let Ok(profile) = std::fs::read("/System/Library/ColorSync/Profiles/Display P3.icc") else {
+            eprintln!("Display P3 reference profile not installed, skipping");
+            return;
+        };
+        let mut bytes = Vec::new();
+        let mut encoder = JpegEncoder::new_with_quality(&mut bytes, JPEG_QUALITY);
+        encoder.set_icc_profile(profile).unwrap();
+        encoder.encode_image(&RgbImage::new(1000, 100)).unwrap();
+        assert!(scaled_jpeg(&bytes).is_none());
     }
 }

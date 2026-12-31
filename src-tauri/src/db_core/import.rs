@@ -153,6 +153,7 @@ where
         }
 
         let hash = hash_file_cancellable(file_path, should_cancel)?;
+        verify_import_source(file_path, &metadata, should_cancel)?;
 
         if let Some(img) = db.find_by_hash(&hash).map_err(|e| e.to_string())? {
             if img.id == existing_file.image_id {
@@ -211,8 +212,6 @@ where
             return Ok(SyncOutcome::ContentChanged { image_id: img.id });
         }
 
-        // New content: only now read the bytes (source detection / decode need them).
-        let data = read_file_cancellable(file_path, should_cancel)?;
         if is_document {
             validate_pdf_import(file_path)?;
         }
@@ -220,11 +219,12 @@ where
             file_path,
             &hash,
             &ext,
-            &data,
+            file_size,
             can_decode,
             module_raw,
             should_cancel,
         )?;
+        verify_import_source(file_path, &metadata, should_cancel)?;
         // The new image + media asset and the repoint of this file row commit
         // together; a failure leaves the previous image linkage untouched.
         let image_id = db
@@ -256,6 +256,7 @@ where
 
     // New path
     let hash = hash_file_cancellable(file_path, should_cancel)?;
+    verify_import_source(file_path, &metadata, should_cancel)?;
 
     if let Some(existing_img) = db.find_by_hash(&hash).map_err(|e| e.to_string())? {
         let file_record = ImageFile {
@@ -274,8 +275,6 @@ where
         });
     }
 
-    // New content: only now read the bytes (source detection / decode need them).
-    let data = read_file_cancellable(file_path, should_cancel)?;
     if is_document {
         validate_pdf_import(file_path)?;
     }
@@ -284,11 +283,12 @@ where
         file_path,
         &hash,
         &ext,
-        &data,
+        file_size,
         can_decode,
         module_raw,
         should_cancel,
     )?;
+    verify_import_source(file_path, &metadata, should_cancel)?;
     let file_record = ImageFile {
         id: Uuid::new_v4().to_string(),
         // Replaced with the canonical image id inside the registration
@@ -446,7 +446,7 @@ fn stage_image_record(
     file_path: &Path,
     hash: &str,
     ext: &str,
-    data: &[u8],
+    file_size: u64,
     can_decode: bool,
     module_raw: bool,
     should_cancel: &(impl Fn() -> bool + ?Sized),
@@ -481,7 +481,7 @@ fn stage_image_record(
         width,
         height,
         format: ext.to_string(),
-        file_size: data.len() as u64,
+        file_size,
         created_at: now.clone(),
         imported_at: now,
         ai_prompt: None,
@@ -540,31 +540,35 @@ pub(crate) fn hash_file_cancellable(
     Ok(hex::encode(hasher.finalize()))
 }
 
-fn read_file_cancellable(
+// The hash pass already streamed the entire file. Decoders read from the path,
+// so materializing another full RAF just to obtain its length wastes both I/O
+// and memory. Check after hashing and again after decoding, before registration.
+fn verify_import_source(
     path: &Path,
+    original: &fs::Metadata,
     should_cancel: &(impl Fn() -> bool + ?Sized),
-) -> Result<Vec<u8>, String> {
-    use std::io::Read;
-    let mut file = fs::File::open(path).map_err(|error| format!("Read error: {error}"))?;
-    let capacity = file
-        .metadata()
-        .ok()
-        .and_then(|metadata| usize::try_from(metadata.len()).ok())
-        .unwrap_or(0);
-    let mut data = Vec::with_capacity(capacity);
-    let mut buffer = [0u8; 64 * 1024];
-    loop {
-        if should_cancel() {
-            return Err("Import cancelled".to_string());
-        }
-        let read = file
-            .read(&mut buffer)
-            .map_err(|error| format!("Read error: {error}"))?;
-        if read == 0 {
-            return Ok(data);
-        }
-        data.extend_from_slice(&buffer[..read]);
+) -> Result<(), String> {
+    if should_cancel() {
+        return Err("Import cancelled".to_string());
     }
+    let current = fs::metadata(path).map_err(|error| format!("Stat error: {error}"))?;
+    #[cfg(unix)]
+    let replaced = {
+        use std::os::unix::fs::MetadataExt;
+        current.dev() != original.dev()
+            || current.ino() != original.ino()
+            || current.ctime() != original.ctime()
+            || current.ctime_nsec() != original.ctime_nsec()
+    };
+    #[cfg(not(unix))]
+    let replaced = false;
+    if replaced
+        || current.len() != original.len()
+        || current.modified().ok() != original.modified().ok()
+    {
+        return Err("Source changed during import".to_string());
+    }
+    Ok(())
 }
 
 fn enrich_image(
@@ -771,16 +775,32 @@ mod tests {
     }
 
     #[test]
-    fn buffered_read_stops_between_chunks_when_cancelled() {
+    fn import_rechecks_cancellation_and_changed_files_after_hashing() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("large.bin");
-        std::fs::write(&path, vec![9_u8; 256 * 1024]).unwrap();
-        let checks = AtomicUsize::new(0);
-
-        let result = read_file_cancellable(&path, &|| checks.fetch_add(1, Ordering::SeqCst) >= 1);
-
-        assert_eq!(result.unwrap_err(), "Import cancelled");
-        assert_eq!(checks.load(Ordering::SeqCst), 2);
+        let path = dir.path().join("photo.raf");
+        std::fs::write(&path, [7; 128]).unwrap();
+        let metadata = fs::metadata(&path).unwrap();
+        verify_import_source(&path, &metadata, &|| false).unwrap();
+        assert_eq!(
+            verify_import_source(&path, &metadata, &|| true).unwrap_err(),
+            "Import cancelled"
+        );
+        let file = fs::File::options().write(true).open(&path).unwrap();
+        file.set_modified(
+            std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(12345),
+        )
+        .unwrap();
+        assert_eq!(
+            verify_import_source(&path, &metadata, &|| false).unwrap_err(),
+            "Source changed during import"
+        );
+        drop(file);
+        let metadata = fs::metadata(&path).unwrap();
+        std::fs::write(&path, [7; 256]).unwrap();
+        assert_eq!(
+            verify_import_source(&path, &metadata, &|| false).unwrap_err(),
+            "Source changed during import"
+        );
     }
 
     #[test]
@@ -805,7 +825,7 @@ mod tests {
             &dir.path().join("duplicate.jpg"),
             &existing.sha256_hash,
             "jpg",
-            b"data",
+            4,
             false,
             true,
             &|| false,

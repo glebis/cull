@@ -56,32 +56,51 @@ fn parse_raf_header(data: &[u8]) -> Result<RafHeader, String> {
     })
 }
 
-fn extract_embedded_jpeg<'a>(data: &'a [u8], header: &RafHeader) -> Result<&'a [u8], String> {
-    let start = header.jpeg_offset as usize;
-    let end = (start as u64)
-        .checked_add(header.jpeg_length as u64)
-        .ok_or_else(|| "JPEG offset + length overflow".to_string())? as usize;
+// Keep Develop's bounded prefix reads separate from decoding. The camera JPEG
+// and the sensor data can differ by hundreds of MiB on a GFX body.
+const MAX_CAMERA_JPEG: u32 = 32 * 1024 * 1024;
+// Full preview extraction previously read the entire RAF. Allow larger embedded
+// previews than Develop while bounding allocations from untrusted headers.
+const MAX_PREVIEW_JPEG: u32 = 128 * 1024 * 1024;
 
-    if end > data.len() {
-        return Err(format!(
-            "JPEG range {}..{} exceeds file size {}",
-            start,
-            end,
-            data.len()
-        ));
+fn read_camera_jpeg(
+    path: &Path,
+    limit: usize,
+    max_length: u32,
+) -> Result<(RafHeader, Vec<u8>), String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let mut bytes = [0; MIN_HEADER_SIZE];
+    file.read_exact(&mut bytes).map_err(|e| e.to_string())?;
+    let header = parse_raf_header(&bytes)?;
+    let offset = u64::from(header.jpeg_offset);
+    let length = u64::from(header.jpeg_length);
+    if header.jpeg_length > max_length {
+        return Err(format!("Camera JPEG exceeds {} MiB", max_length >> 20));
     }
-
-    let jpeg = &data[start..end];
-
-    if jpeg.len() < 2 || jpeg[0] != 0xFF || jpeg[1] != 0xD8 {
-        return Err("Embedded data does not start with JPEG SOI marker".to_string());
+    // Both fields are u32, so their sum fits in u64. Validate the entire
+    // declared range before allocating, even when only reading a prefix.
+    if offset < MIN_HEADER_SIZE as u64
+        || offset + length > file.metadata().map_err(|e| e.to_string())?.len()
+    {
+        return Err("Invalid RAF JPEG range".into());
     }
-
-    if jpeg.len() < 2 || jpeg[jpeg.len() - 2] != 0xFF || jpeg[jpeg.len() - 1] != 0xD9 {
-        return Err("Embedded JPEG missing EOI marker".to_string());
+    file.seek(SeekFrom::Start(offset))
+        .map_err(|e| e.to_string())?;
+    let mut jpeg = vec![0; limit.min(header.jpeg_length as usize)];
+    file.read_exact(&mut jpeg).map_err(|e| e.to_string())?;
+    if !jpeg.starts_with(&[0xff, 0xd8]) {
+        return Err("Missing camera JPEG".into());
     }
+    Ok((header, jpeg))
+}
 
-    Ok(jpeg)
+pub(crate) fn camera_jpeg_prefix(path: &Path, limit: usize) -> Result<Vec<u8>, String> {
+    read_camera_jpeg(path, limit, MAX_CAMERA_JPEG).map(|(_, jpeg)| jpeg)
+}
+
+pub(crate) fn camera_jpeg(path: &Path) -> Result<Vec<u8>, String> {
+    camera_jpeg_prefix(path, usize::MAX)
 }
 
 impl RawDecoder for FujiRafDecoder {
@@ -90,13 +109,31 @@ impl RawDecoder for FujiRafDecoder {
     }
 
     fn extract_preview(&self, path: &Path) -> Result<RawPreview, String> {
-        let data = std::fs::read(path).map_err(|e| format!("Failed to read RAF file: {}", e))?;
+        Self::extract_with(path, |_| None)
+    }
+}
 
-        let header = parse_raf_header(&data)?;
-        let jpeg_data = extract_embedded_jpeg(&data, &header)?;
-
-        let image = image::load_from_memory_with_format(jpeg_data, image::ImageFormat::Jpeg)
-            .map_err(|e| format!("Failed to decode embedded JPEG: {}", e))?;
+impl FujiRafDecoder {
+    pub(super) fn extract_with(
+        path: &Path,
+        try_scaled: impl FnOnce(&[u8]) -> Option<image::DynamicImage>,
+    ) -> Result<RawPreview, String> {
+        let (header, jpeg) = read_camera_jpeg(path, usize::MAX, MAX_PREVIEW_JPEG)?;
+        // Some cameras include alignment padding in the declared JPEG length.
+        // Never feed padding or a missing end marker to the scaled decoder.
+        let end = jpeg
+            .iter()
+            .rposition(|&b| b != 0 && b != 0xff)
+            .map_or(0, |i| i + 1);
+        let jpeg = &jpeg[..end];
+        if !jpeg.ends_with(&[0xff, 0xd9]) {
+            return Err("Embedded JPEG missing EOI marker".into());
+        }
+        let image = match try_scaled(jpeg) {
+            Some(image) => image,
+            None => image::load_from_memory_with_format(jpeg, image::ImageFormat::Jpeg)
+                .map_err(|e| format!("Failed to decode embedded JPEG: {}", e))?,
+        };
 
         let metadata = RawMetadata {
             camera_model: if header.camera_model.is_empty() {
@@ -147,12 +184,132 @@ mod tests {
     }
 
     #[test]
-    fn test_extract_jpeg_validates_soi_eoi() {
-        let jpeg_blob = build_minimal_jpeg();
-        let raf_data = build_test_raf(&jpeg_blob);
-        let header = parse_raf_header(&raf_data).unwrap();
-        let jpeg = extract_embedded_jpeg(&raf_data, &header).unwrap();
-        assert!(jpeg.starts_with(&[0xFF, 0xD8]));
+    fn camera_reads_only_declared_jpeg_or_prefix() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("camera.raf");
+        let jpeg = build_minimal_jpeg();
+        let mut raf = build_test_raf(&jpeg);
+        raf.splice(100..100, [9; 48]);
+        raf[84..88].copy_from_slice(&148u32.to_be_bytes());
+        raf.extend_from_slice(&[42; 256]);
+        std::fs::write(&path, raf).unwrap();
+        assert_eq!(camera_jpeg(&path).unwrap(), jpeg);
+        assert_eq!(camera_jpeg_prefix(&path, 4).unwrap(), &jpeg[..4]);
+    }
+
+    #[test]
+    fn rejects_bad_ranges_and_markers() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bad.raf");
+        let mut raf = build_test_raf(&build_minimal_jpeg());
+        for (start, size) in [(96u32, 4u32), (100, 11), (u32::MAX, 10), (100, u32::MAX)] {
+            raf[84..88].copy_from_slice(&start.to_be_bytes());
+            raf[88..92].copy_from_slice(&size.to_be_bytes());
+            std::fs::write(&path, &raf).unwrap();
+            assert!(camera_jpeg_prefix(&path, 2).is_err());
+        }
+        let mut raf = build_test_raf(&build_minimal_jpeg());
+        *raf.last_mut().unwrap() = 0;
+        std::fs::write(&path, &raf).unwrap();
+        assert!(matches!(FujiRafDecoder.extract_preview(&path), Err(e) if e.contains("EOI")));
+        raf[100] = 0;
+        std::fs::write(&path, raf).unwrap();
+        assert!(camera_jpeg(&path).is_err());
+    }
+
+    #[test]
+    fn padded_previews_fall_back_to_rust_and_keep_separate_size_limits() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("padded.raf");
+        let mut jpeg = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new(&mut jpeg)
+            .encode_image(&image::RgbImage::new(32, 24))
+            .unwrap();
+        let mut raf = build_test_raf(&jpeg);
+        raf.extend_from_slice(&[0, 0xff, 0]);
+        raf[88..92].copy_from_slice(&(jpeg.len() as u32 + 3).to_be_bytes());
+        std::fs::write(&path, &raf).unwrap();
+        let preview = FujiRafDecoder::extract_with(&path, |bytes| {
+            assert_eq!(bytes, jpeg);
+            None
+        })
+        .unwrap();
+        assert_eq!(preview.image, image::load_from_memory(&jpeg).unwrap());
+
+        for length in [MAX_CAMERA_JPEG + 1, MAX_PREVIEW_JPEG + 1] {
+            raf[88..92].copy_from_slice(&length.to_be_bytes());
+            std::fs::write(&path, &raf).unwrap();
+            std::fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_len(100 + u64::from(length))
+                .unwrap();
+            assert!(camera_jpeg_prefix(&path, 4).is_err());
+            assert!(camera_jpeg(&path).is_err());
+            assert_eq!(
+                FujiRafDecoder.extract_preview(&path).is_ok(),
+                length <= MAX_PREVIEW_JPEG
+            );
+        }
+    }
+
+    #[test]
+    fn full_preview_keeps_native_pixels_and_camera_metadata() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("photo.RAF");
+        let mut jpeg = Vec::new();
+        let rgb = image::RgbImage::from_pixel(1200, 900, image::Rgb([140, 50, 30]));
+        image::codecs::jpeg::JpegEncoder::new(&mut jpeg)
+            .encode_image(&rgb)
+            .unwrap();
+        std::fs::write(&path, build_test_raf(&jpeg)).unwrap();
+        let preview = FujiRafDecoder.extract_preview(&path).unwrap();
+        assert_eq!(preview.metadata.camera_model.as_deref(), Some("GFX 100S"));
+        assert_eq!(preview.image, image::load_from_memory(&jpeg).unwrap());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn thumbnail_path_scales_embedded_jpeg_without_touching_sensor_payload() {
+        use crate::db_core::thumbnails;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("photo.RaF");
+        let mut jpeg = Vec::new();
+        let rgb = image::RgbImage::from_fn(1600, 1200, |x, y| {
+            image::Rgb([if x < 800 { 220 } else { 35 }, (y / 6) as u8, 70])
+        });
+        image::codecs::jpeg::JpegEncoder::new(&mut jpeg)
+            .encode_image(&rgb)
+            .unwrap();
+        let mut raf = build_test_raf(&jpeg);
+        raf.extend_from_slice(&[42; 256]);
+        std::fs::write(&path, &raf).unwrap();
+        let scaled = FujiRafDecoder::extract_with(&path, thumbnails::scaled_jpeg).unwrap();
+        assert_eq!((scaled.image.width(), scaled.image.height()), (800, 600));
+        let full = super::super::decode_raw_preview(&path).unwrap();
+        assert_eq!((full.image.width(), full.image.height()), (1600, 1200));
+        assert_eq!(scaled.metadata.camera_model, full.metadata.camera_model);
+        thumbnails::generate_raw_thumbnail(&path, dir.path(), "fast").unwrap();
+        thumbnails::generate_thumbnail_from_image(&full.image, dir.path(), "ref").unwrap();
+        for edge in thumbnails::THUMBNAIL_SIZES {
+            let read = |id| {
+                image::open(thumbnails::sized_thumbnail_path(dir.path(), id, edge))
+                    .unwrap()
+                    .into_rgb8()
+            };
+            let fast = read("fast");
+            let reference = read("ref");
+            assert_eq!(fast.dimensions(), (edge, edge * 3 / 4));
+            assert_eq!(fast.dimensions(), reference.dimensions());
+            let err: u64 = fast
+                .iter()
+                .zip(reference.iter())
+                .map(|(x, y)| u64::from(x.abs_diff(*y)))
+                .sum();
+            assert!(err < 4 * fast.len() as u64);
+        }
+        assert_eq!(std::fs::read(path).unwrap(), raf);
     }
 
     fn build_minimal_jpeg() -> Vec<u8> {
@@ -224,27 +381,4 @@ mod tests {
             preview.image.height()
         );
     }
-}
-
-pub(crate) fn camera_jpeg(path: &Path) -> Result<Vec<u8>, String> {
-    camera_jpeg_prefix(path, usize::MAX)
-}
-
-pub(crate) fn camera_jpeg_prefix(path: &Path, limit: usize) -> Result<Vec<u8>, String> {
-    use std::io::{Read, Seek, SeekFrom};
-    let mut f = std::fs::File::open(path).map_err(|e| e.to_string())?;
-    let mut bytes = [0; MIN_HEADER_SIZE];
-    f.read_exact(&mut bytes).map_err(|e| e.to_string())?;
-    let h = parse_raf_header(&bytes)?;
-    if h.jpeg_length > 32 * 1024 * 1024 {
-        return Err("Camera JPEG exceeds 32 MiB".into());
-    }
-    f.seek(SeekFrom::Start(h.jpeg_offset.into()))
-        .map_err(|e| e.to_string())?;
-    let mut jpeg = vec![0; limit.min(h.jpeg_length as usize)];
-    f.read_exact(&mut jpeg).map_err(|e| e.to_string())?;
-    if !jpeg.starts_with(&[255, 216]) {
-        return Err("Missing camera JPEG".into());
-    }
-    Ok(jpeg)
 }

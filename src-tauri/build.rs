@@ -10,8 +10,10 @@ fn main() {
         println!("cargo:rerun-if-changed=src/develop.m");
         println!("cargo:rerun-if-changed=src/master.m");
         println!("cargo:rerun-if-changed=src/pdf.m");
+        println!("cargo:rerun-if-changed=src/thumbnail.m");
         cc::Build::new()
             .file("src/pdf.m")
+            .file("src/thumbnail.m")
             .file("src/master.m")
             .opt_level(3)
             .flag("-fno-strict-aliasing")
