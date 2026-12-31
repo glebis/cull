@@ -524,7 +524,11 @@
     <div class="command-bar-wrapper" bind:this={barEl}>
         <div class="command-bar">
             <span class="command-icon">/</span>
+            <!-- WebKit can commit a capitalization edit on blur, invalidating the parsed filter before Save receives the click. -->
             <input
+                autocapitalize="off"
+                autocorrect="off"
+                spellcheck={false}
                 bind:this={inputEl}
                 bind:value={query}
                 oninput={invalidateQuery}
