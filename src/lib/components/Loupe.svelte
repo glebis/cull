@@ -40,6 +40,7 @@
     }
     import { convertFileSrc, invoke } from '@tauri-apps/api/core';
     import { onMount, tick, untrack } from 'svelte';
+    import { allowsNativeTextMenu, insideOpenMenu } from '$lib/context-menu-coordinator';
     import ContextMenu from './ContextMenu.svelte';
     import PromptResubmitDialog from './PromptResubmitDialog.svelte';
     import { images, focusedIndex, focusedImage, showLoupeHistogram, loupeScale, loupePanX, loupePanY, loupeZoomRequest, navigateBack, showDetectionBoxes, showDetectionInspector, nsfwMode, showToast, selectedIds, shortlistIds } from '$lib/stores';
@@ -1058,6 +1059,7 @@
     }
 
     function handleCropMouseDown(e: MouseEvent) {
+        if (e.button !== 0 || e.ctrlKey) return;
         if (!cropMode) return;
         e.preventDefault();
         e.stopPropagation();
@@ -1112,6 +1114,7 @@
     }
 
     function handleCropSelectionMouseDown(e: MouseEvent) {
+        if (e.button !== 0 || e.ctrlKey) return;
         if (!cropMode || !currentCropRect) return;
         e.preventDefault();
         e.stopPropagation();
@@ -1121,6 +1124,7 @@
     }
 
     function handleCropHandleMouseDown(e: MouseEvent, handle: CropResizeHandle) {
+        if (e.button !== 0 || e.ctrlKey) return;
         if (!cropMode || !currentCropRect) return;
         e.preventDefault();
         e.stopPropagation();
@@ -1181,8 +1185,9 @@
     });
 
     function handleContextMenu(e: MouseEvent) {
-        if (!image) return;
+        if (e.defaultPrevented || allowsNativeTextMenu(e.target) || insideOpenMenu(e.target)) return;
         e.preventDefault();
+        if (cropMode || !image) return;
         loupeEl?.focus({ preventScroll: true });
         ctxMenu = { visible: true, x: e.clientX, y: e.clientY, imageId: image.image.id };
     }
@@ -1534,7 +1539,7 @@
                     Re-generate
                 </button>
             </div>
-            <div class="prompt-text">{prompt}</div>
+            <div class="prompt-text" data-native-text-menu>{prompt}</div>
             {#if genModel || genProvider || genSeed}
                 <div class="prompt-meta">
                     {#if genProvider}<span class="meta-tag">{genProvider}</span>{/if}

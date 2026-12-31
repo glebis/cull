@@ -67,10 +67,10 @@ Do not rely on Cull tools as the confirmation layer for destructive operations. 
                     >Copy</button>
                 </div>
                 <p class="section-copy">
-                    Put this in the agent runtime's MCP config. The <code>cull</code> command opens the app in
+                    Put this in the agent runtime's MCP config. The <code data-native-text-menu>cull</code> command opens the app in
                     tray mode if it is not already running.
                 </p>
-                <pre><code>{mcpConfig}</code></pre>
+                <pre data-native-text-menu><code data-native-text-menu>{mcpConfig}</code></pre>
             </section>
 
             <section class="section" aria-labelledby="agent-skills-rules-title">
@@ -82,7 +82,7 @@ Do not rely on Cull tools as the confirmation layer for destructive operations. 
                         onclick={() => copyText('Agent instructions', agentInstructions)}
                     >Copy</button>
                 </div>
-                <pre><code>{agentInstructions}</code></pre>
+                <pre data-native-text-menu><code data-native-text-menu>{agentInstructions}</code></pre>
             </section>
 
             <div class="workflow-grid" aria-label="Cull agent workflow choices">
@@ -92,7 +92,7 @@ Do not rely on Cull tools as the confirmation layer for destructive operations. 
                 </div>
                 <div>
                     <span class="meta-label">Headless work</span>
-                    <span class="meta-value">Use <code>cull --json</code> for import, export, stats, embeddings, and quality jobs.</span>
+                    <span class="meta-value">Use <code data-native-text-menu>cull --json</code> for import, export, stats, embeddings, and quality jobs.</span>
                 </div>
                 <div>
                     <span class="meta-label">Reference</span>

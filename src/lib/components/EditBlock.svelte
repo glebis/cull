@@ -15,7 +15,7 @@
    dragging=false;pressed=null;delta=0;
  }
  function down(e:PointerEvent){
-   if(e.button||!e.isPrimary)return;
+   if(e.button||e.ctrlKey||!e.isPrimary)return;
    suppress=false;start=e.clientY;pressed=e.pointerId;
    handle.setPointerCapture(e.pointerId);scroll=root.closest('aside');
  }
