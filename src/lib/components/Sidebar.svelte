@@ -1610,6 +1610,7 @@
                 >
                     <button
                         class="section-item"
+                        title={name}
                         onclick={() => selectCollection(id)}
                         onkeydown={(event) => { if (isContextMenuKey(event)) openCollectionContextMenu(event, id, name, count); }}
                         aria-current={$activeCollection === id ? 'true' : undefined}
@@ -2254,7 +2255,7 @@
     }
     /* Numbers align to one column at the right edge of every folder row,
        regardless of label length. Pad the label so the count never overlaps. */
-    .folder-row .section-item .count {
+    .folder-row:not(.collection-row) .section-item .count {
         position: absolute;
         right: 8px;
         top: 50%;
@@ -2484,6 +2485,17 @@
     }
     .class-tag {
         color: var(--purple);
+    }
+    .collection-row .section-item {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) max-content;
+        gap: 8px;
+        line-height: 1.35;
+        min-height: 30px;
+    }
+    .collection-row .count {
+        font-variant-numeric: tabular-nums;
+        text-align: right;
     }
     .collection-row.pinned .section-item {
         color: var(--text);

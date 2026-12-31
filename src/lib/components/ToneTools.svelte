@@ -34,7 +34,7 @@
     const el=e.currentTarget as HTMLElement,b=el.getBoundingClientRect();
     const x=255*(e.clientX-b.left)/b.width;
     if(e.type==='pointerdown'){
-        if(e.button||!e.isPrimary)return;
+        if(e.button||e.ctrlKey||!e.isPrimary)return;
         el.setPointerCapture(e.pointerId);
         const mid=lev[0]+(lev[2]-lev[0])*.5**(2**lev[1]);
         const ids=e.clientY<b.top+b.height/2?[3,4]:[0,1,2];
@@ -53,7 +53,7 @@
     const el=e.currentTarget as HTMLElement,b=el.getBoundingClientRect();
     const x=Math.round(255*(e.clientX-b.left)/b.width),y=Math.round(255*(b.bottom-e.clientY)/b.height);
     if(e.type==='pointerdown'){
-        if(e.button||!e.isPrimary)return;
+        if(e.button||e.ctrlKey||!e.isPrimary)return;
         let i=pts.findIndex(([u,v])=>Math.hypot((u-x)*b.width/255,(v-y)*b.height/255)<10);
         if(i<0){
             if(pts.length>=32||x<=0||x>=255||pts.some(p=>p[0]===x))return;

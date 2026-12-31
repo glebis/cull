@@ -50,7 +50,7 @@
     import { previewUpdates } from '$lib/preview-sync';
     import { handlePreviewDisplayPreset } from '$lib/preview-display-actions';
     import PreviewDisplay from '$lib/components/PreviewDisplay.svelte';
-    import { hasContextMenu } from '$lib/context-menu-coordinator';
+    import { hasContextMenu, guardMenuActivation, suppressBrowserMenu } from '$lib/context-menu-coordinator';
     import { handleKeydown } from '$lib/keys';
     import { images, focusedIndex, focusedImage, viewMode, sidebarVisible, zenMode, minSizeFilter, showToast, settingsOpen, aboutOpen, agentSkillsOpen, applePhotosCatalogOpen, searchOpen, showMissing, showRejected, smartCollections, activeSmartCollection, activeFolder, activeCollection, activeDetectedClass, staticPublishingEnabled, clientToolsEnabled, voiceDictationEnabled, pluginsEnabled, selectedIds, activeCanvas, activeSession, collections, windowLabel, agentPanelPinned, agentPanelVisible, agentVisualLevel, activeAgentProposalId, activeAgentSelectionPresetId, undoHistoryOpen, cycleAgentVisualLevel, selectionRun } from '$lib/stores';
     import { trashImagesDetailed, deleteImagesPermanently, getAppSetting, setAppSetting, checkLibraryHealth, regenerateThumbnailsByIds, listCollections, listSmartCollections, updatePreviewState, captureAgentWindowSnapshot, completeAgentViewSnapshot, failAgentViewSnapshot, createActionProposal, listActionProposals, applyActionProposal, dismissActionProposal, listAgentSelectionPresets, upsertAgentSelectionPreset, runClaudeAgentChatTurn, cancelClaudeAgentChatTurn, undo, type AgentActionProposal, type AgentChatImageContext, type AgentSelectionPreset, type AgentVisualLevel, type ClaudeAgentStreamEvent, type ImageWithFile, type PreviewState } from '$lib/api';
@@ -1206,7 +1206,7 @@
     });
 </script>
 
-<svelte:window onkeydown={handleWindowKeydown} />
+<svelte:window onkeydown={handleWindowKeydown} oncontextmenu={suppressBrowserMenu} onclickcapture={guardMenuActivation} />
 
 {#if previewDisplayWindow}
     <PreviewDisplay />

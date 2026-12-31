@@ -1,5 +1,10 @@
 <script lang="ts">
     import './develop-range.css';
+    import { activeSession } from '$lib/stores';
+    import { saveRating } from '$lib/rating-actions';
+    import { savePhotoDecision } from '$lib/photo-decision';
+    import { resolveImageOriginalPath } from '$lib/api';
+    import { copyAdjustments, pasteAdjustments, hasCopiedAdjustments } from '$lib/develop-clipboard';
     import {afterExposure,decodePreview,paintedHighlights,type PreviewSource} from '$lib/capture-highlights';
     import RetouchEditor from './RetouchEditor.svelte';
     import {emptyWork,hasWork,paintedSource,projection,type LocalEdits} from '$lib/retouch';
@@ -28,7 +33,7 @@
     let recipe=$state<Recipe>(fresh());
     let editingLocal=$state(false);
     let route=$state<Route>(untrack(()=>raf?'apple':'jpeg')),lens=$state(true),supported=$state(false);
-    let actual=$state(''),warning=$state(''),message=$state(''),saved=$state(''),canSave=false;
+    let actual=$state(''),warning=$state(''),message=$state(''),saved=$state(''),canSave=$state(false);
     let busy=$state(false),exporting=$state(false),before=$state(false),ready=$state(false),dims=$state('');
     let hasImage=$state(false);
     let actions=$state<HTMLDivElement>();
@@ -396,6 +401,41 @@
         }else message='Draw a longer guide';
         line=null;
     }
+    let pasteReady=$state(hasCopiedAdjustments());
+    let deciding=$state(false);
+    async function photoAction(action:()=>Promise<unknown>){
+        if(deciding)return;
+        actions?.hidePopover();
+        deciding=true;
+        try{await action()}
+        catch(error){message=String(error)}
+        finally{deciding=false}
+    }
+    async function revealPhoto(){
+        const path=await resolveImageOriginalPath(id);
+        const {revealItemInDir}=await import('@tauri-apps/plugin-opener');
+        await revealItemInDir(path);
+    }
+    function transferTone(paste:boolean){
+        actions?.hidePopover();
+        try{
+            if(paste){
+                recipe=pasteAdjustments(recipe);
+                before=false;save();message='Adjustments pasted';
+            }else{
+                copyAdjustments(recipe);pasteReady=true;message='Adjustments copied';
+            }
+        }catch(error){message=String(error)}
+    }
+    let photoSurface:HTMLDivElement;
+    function surfaceMenu(e:MouseEvent){
+        if(!(e.target instanceof Node) || !photoSurface?.contains(e.target))return;
+        if(e.type==='mouseup'&&e.button!==2&&!(e.button===0&&e.ctrlKey))return;
+        e.preventDefault();
+        e.stopPropagation();
+        if(editingLocal||delivery||exporting||tool==='trim'||line||gesture!==undefined||scrubbing)return;
+        headerMenu(e);
+    }
     // WebKit can light-dismiss an auto popover on the mouse-up following
     // contextmenu. Present it again on that release if it was dismissed.
     function releaseHeader(e:MouseEvent){
@@ -419,7 +459,13 @@
     function keys(e:KeyboardEvent){
         if(editingLocal)return;
         if(actions?.matches(':popover-open')){
-            if(e.key==='Escape'){e.preventDefault();actions.hidePopover()}
+            if(e.key==='Escape'){e.preventDefault();e.stopPropagation();actions.hidePopover()}
+            return;
+        }
+        if((e.key==='ContextMenu'||(e.shiftKey&&e.key==='F10'))&&actions&&!exporting&&!delivery&&tool!=='trim'){
+            e.preventDefault();
+            actions.showPopover();
+            actions.querySelector<HTMLButtonElement>('button:enabled')?.focus();
             return;
         }
         if(sampling&&e.key==='Escape'){e.preventDefault();sampling=false;message='';return}
@@ -718,7 +764,7 @@
                 <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M16 8H8a5 5 0 0 0 0 10h3M12 3l5 5-5 5"/></svg>
             </button>
 {/snippet}
-<svelte:window onkeydown={keys} onresize={()=>line=null} onpointerdowncapture={startGesture} onpointerup={finishGesture} onpointercancel={finishGesture} onblur={()=>{line=null;finishGesture()}}/>
+<svelte:window onkeydown={keys} oncontextmenu={surfaceMenu} onmouseup={surfaceMenu} onresize={()=>line=null} onpointerdowncapture={startGesture} onpointerup={finishGesture} onpointercancel={finishGesture} onblur={()=>{line=null;finishGesture()}}/>
 <dialog bind:this={modal} data-develop aria-label="Develop" oncancel={e=>{e.preventDefault();if(editingLocal)return;if(tool==='trim')finishCrop(false);else if(!exporting)close();}}>
     <header role="toolbar" tabindex="-1" aria-label="Develop tools" data-tauri-drag-region class:shipping={delivery} onmouseup={releaseHeader} oncontextmenu={headerMenu}>
         {#if delivery}
@@ -735,13 +781,23 @@
             <button class="edit-actions" popovertarget="develop-actions" aria-label="Develop actions" title="Develop actions">
                 Develop<svg viewBox="0 0 12 12" aria-hidden="true"><path d="m2 4 4 4 4-4"/></svg>
             </button>
-            <div popover="auto" id="develop-actions" bind:this={actions}
+            <div popover="auto" id="develop-actions" role="group" aria-label="Photo actions" bind:this={actions}
                 onbeforetoggle={e=>{
                     if(e.newState==='closed'){
                         e.currentTarget.style.removeProperty('left');
                         e.currentTarget.style.removeProperty('top');
                     }
                 }}>
+                <button disabled={deciding} onclick={()=>photoAction(()=>savePhotoDecision(id,'accept',{advanceLoupe:false}))}>Accept</button>
+                <button disabled={deciding} onclick={()=>photoAction(()=>savePhotoDecision(id,'reject',{advanceLoupe:false}))}>Reject</button>
+                <div class="photo-rating" role="group" aria-label="Rating">
+                    {#each [0,1,2,3,4,5] as stars}
+                        <button disabled={deciding} aria-label={stars ? 'Rate '+stars+' stars' : 'Clear rating'} onclick={()=>photoAction(()=>saveRating(id,stars,$activeSession?.id??null))}>{stars||'×'}</button>
+                    {/each}
+                </div>
+                <button disabled={busy||!ready||!canSave} title="Copy colour and tone, excluding crop and retouch" onclick={()=>transferTone(false)}>Copy adjustments</button>
+                <button disabled={busy||!ready||!canSave||!pasteReady} onclick={()=>transferTone(true)}>Paste adjustments</button>
+                <button disabled={deciding} onclick={()=>photoAction(revealPhoto)}>Reveal in Finder</button>
                 <button disabled={!ready||busy||picking} onclick={()=>{actions?.hidePopover();showDelivery(true)}}>Export…</button>
                 <button disabled={busy||exporting} onclick={()=>{actions?.hidePopover();reset()}}>Reset edits</button>
             </div>
@@ -800,7 +856,8 @@
                 {/if}
             </div>
             {/if}
-            <div class="stage" aria-busy={busy}
+            <div class="stage" role="group" aria-label="Develop photo" aria-busy={busy}
+                bind:this={photoSurface}
                 style:--photo-width={tool==='trim'&&frame?frame.width+'px':null}
                 style:--photo-ratio={tool==='trim'&&frame?frame.width/frame.height:null}>
                 <canvas bind:this={loupe} style:grid-area="1/1" hidden={!showingLoupe} aria-hidden="true"></canvas>
@@ -1095,7 +1152,10 @@
  header .edit-actions{display:flex;align-items:center;gap:6px;font-size:15px;font-weight:600;padding-inline:5px;margin-left:-5px}
  .edit-actions svg{width:12px;height:12px;fill:none;stroke:#b7bec3;stroke-width:1.6}
  #develop-actions{position:fixed;inset:47px auto auto 80px;margin:0;padding:4px;border:1px solid #474c50;border-radius:9px;background:#232629;color:#eee;box-shadow:0 6px 24px #0006}
- #develop-actions button{display:block;width:155px;text-align:left;padding:7px 10px}
+ #develop-actions{max-height:calc(100dvh - 12px);overflow:auto}
+ #develop-actions>button{display:block;width:196px;text-align:left;padding:7px 10px}
+ .photo-rating{display:flex;gap:2px;padding:4px 0;margin-bottom:4px;border-block:1px solid #ffffff18}
+ .photo-rating button{flex:1;padding:6px 0}
  .photo-tools .turn{gap:4px;font-size:12px;color:#d4dadc}
  .photo-tools .turn svg{width:19px;height:19px}
  .render-notice{grid-area:1/1;z-index:1;align-self:center;margin:0;display:flex;align-items:center;gap:10px;background:#141719eb;color:#f6f7f8;border:1px solid #ffffff30;border-radius:9px;padding:7px 12px;font-size:13px;box-shadow:0 2px 8px #0004}

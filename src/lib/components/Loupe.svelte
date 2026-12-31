@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { observeFrameSize } from '$lib/frame-resize';
     import { loupePdfPage } from '$lib/preview-display-store';
     import Develop from './Develop.svelte';
     let resumeSensor = $state(0);
@@ -39,6 +40,7 @@
     }
     import { convertFileSrc, invoke } from '@tauri-apps/api/core';
     import { onMount, tick, untrack } from 'svelte';
+    import { allowsNativeTextMenu, insideOpenMenu } from '$lib/context-menu-coordinator';
     import ContextMenu from './ContextMenu.svelte';
     import PromptResubmitDialog from './PromptResubmitDialog.svelte';
     import { images, focusedIndex, focusedImage, showLoupeHistogram, loupeScale, loupePanX, loupePanY, loupeZoomRequest, navigateBack, showDetectionBoxes, showDetectionInspector, nsfwMode, showToast, selectedIds, shortlistIds } from '$lib/stores';
@@ -159,6 +161,9 @@
     let displayPath = $derived(chooseLoupeDisplayPath(image, previewPath));
     let src = $derived(pdfSrc || activeRaf?.src || blobSrc || (displayPath ? convertFileSrc(displayPath) : ''));
     let format = $derived(image?.image.format ?? '');
+    const normalizedType = (type: string) => type.toLowerCase().replace(/^jpeg$/, 'jpg').replace(/^tiff$/, 'tif');
+    const extension = $derived(filename.match(/^.+\.([^.]+)$/)?.[1] ?? '');
+    const showFormat = $derived(format && normalizedType(extension) !== normalizedType(format));
     let rating = $derived(image?.selection?.star_rating ?? 0);
     let decision = $derived(image?.selection?.decision ?? 'undecided');
     let naturalZoomScale = $derived(
@@ -330,9 +335,7 @@
         }
 
         updateLoupeViewport();
-        const observer = new ResizeObserver(updateLoupeViewport);
-        observer.observe(target);
-        return () => observer.disconnect();
+        return observeFrameSize(target, updateLoupeViewport);
     });
 
     onMount(() => {
@@ -1056,6 +1059,7 @@
     }
 
     function handleCropMouseDown(e: MouseEvent) {
+        if (e.button !== 0 || e.ctrlKey) return;
         if (!cropMode) return;
         e.preventDefault();
         e.stopPropagation();
@@ -1110,6 +1114,7 @@
     }
 
     function handleCropSelectionMouseDown(e: MouseEvent) {
+        if (e.button !== 0 || e.ctrlKey) return;
         if (!cropMode || !currentCropRect) return;
         e.preventDefault();
         e.stopPropagation();
@@ -1119,6 +1124,7 @@
     }
 
     function handleCropHandleMouseDown(e: MouseEvent, handle: CropResizeHandle) {
+        if (e.button !== 0 || e.ctrlKey) return;
         if (!cropMode || !currentCropRect) return;
         e.preventDefault();
         e.stopPropagation();
@@ -1179,8 +1185,9 @@
     });
 
     function handleContextMenu(e: MouseEvent) {
-        if (!image) return;
+        if (e.defaultPrevented || allowsNativeTextMenu(e.target) || insideOpenMenu(e.target)) return;
         e.preventDefault();
+        if (cropMode || !image) return;
         loupeEl?.focus({ preventScroll: true });
         ctxMenu = { visible: true, x: e.clientX, y: e.clientY, imageId: image.image.id };
     }
@@ -1404,8 +1411,10 @@
         <span class="filename">{filename}</span>
         <span class="sep">|</span>
         <span class="dim">{infoDimensions}</span>
-        <span class="sep">|</span>
-        <span class="fmt">{format}</span>
+        {#if showFormat}
+            <span class="sep">|</span>
+            <span class="fmt">{format}</span>
+        {/if}
         {#if isRaf}
             <span class="sep">|</span>
             <span class="source" role="status" title={activeRafError ?? undefined}>
@@ -1530,7 +1539,7 @@
                     Re-generate
                 </button>
             </div>
-            <div class="prompt-text">{prompt}</div>
+            <div class="prompt-text" data-native-text-menu>{prompt}</div>
             {#if genModel || genProvider || genSeed}
                 <div class="prompt-meta">
                     {#if genProvider}<span class="meta-tag">{genProvider}</span>{/if}

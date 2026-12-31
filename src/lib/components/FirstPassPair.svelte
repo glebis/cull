@@ -75,6 +75,7 @@
     else magnify(i,1/scale(i),...offset(i,e),true);
  }
  function endPointer(i:number,e:PointerEvent){
+    if(drag?.id!==e.pointerId)return;
     drag=null;
     if(e.pointerType!=='touch')return;
     lastTouch=e.timeStamp;
@@ -137,7 +138,7 @@
  {@const t=pairView.views[i]}
  <figure>
   <div class="pane" role="application" aria-label={'Inspect '+frame.id} bind:this={boxes[i]} class:active={!pairView.linked&&pairView.active===i}
-   onpointerdown={e=>{pairView.active=i;persist();drag={id:e.pointerId,x:e.clientX,y:e.clientY,i};e.currentTarget.setPointerCapture(e.pointerId)}}
+   onpointerdown={e=>{if(e.button!==0||e.ctrlKey||!e.isPrimary)return;pairView.active=i;persist();drag={id:e.pointerId,x:e.clientX,y:e.clientY,i};e.currentTarget.setPointerCapture(e.pointerId)}}
    onpointermove={e=>{if(drag?.id===e.pointerId){pan(i,e.clientX-drag.x,e.clientY-drag.y);drag.x=e.clientX;drag.y=e.clientY}}}
    onpointerup={e=>endPointer(i,e)} onpointercancel={()=>{drag=null;tap=null}}
    ondblclick={e=>{if(e.timeStamp-lastTouch>450)toggleZoom(i,e)}}

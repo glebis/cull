@@ -16,7 +16,7 @@ vi.mock('$lib/api', () => ({
     cropImage: vi.fn(),
     getDetections: vi.fn().mockResolvedValue([]),
     getGenerationRun: vi.fn().mockResolvedValue(null),
-    getImageFileBytes: vi.fn(),
+    getImageFileBytes: vi.fn(() => new Promise(() => {})),
     getImageHistogram: vi.fn(),
     getImagesByIds: vi.fn().mockResolvedValue([]),
     getMediaAssetForImage: vi.fn(),
@@ -77,6 +77,7 @@ describe('Fuji RAW Loupe', () => {
         expect(screen.getByAltText('first.raf')).toHaveAttribute('src', 'asset:///Users/test/Library/Application Support/com.glebkalinin.cull/thumbnails/first.jpg');
         expect(await screen.findByText('RAW sensor')).toBeVisible();
         expect(screen.getByText('11648x8736')).toBeVisible();
+        expect(document.querySelector('.overlay-bar .fmt')).toBeNull();
         expect(screen.getByAltText('first.raf')).toHaveAttribute('src', 'blob:raw-render');
     });
 
@@ -108,4 +109,20 @@ describe('Fuji RAW Loupe', () => {
         expect(screen.getByAltText('second.raf')).toHaveAttribute('src', 'asset:///Users/test/Library/Application Support/com.glebkalinin.cull/thumbnails/second.jpg');
         expect(URL.createObjectURL).not.toHaveBeenCalled();
     });
+});
+
+it('omits redundant JPEG but preserves mismatched format and dimensions', async () => {
+    const file = raf('photograph');
+    file.path = '/test/photograph.JPG';
+    file.image.format = 'jpeg';
+    images.set([file]);
+    const { container } = render(Loupe);
+    await tick();
+    const strip = container.querySelector('.overlay-bar')!;
+    expect(strip.querySelector('.fmt')).toBeNull();
+    expect(strip.querySelector('.dim')).toHaveTextContent('4000x3000');
+    expect(strip.textContent).not.toMatch(/\|\s*\|/);
+    images.set([{ ...file, path: '/test/extensionless' }]);
+    await tick();
+    expect(strip.querySelector('.fmt')).toHaveTextContent('jpeg');
 });

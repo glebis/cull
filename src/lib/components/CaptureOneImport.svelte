@@ -130,7 +130,7 @@
                 {#if preview}
                     <details class="source">
                         <summary title={preview.root}>{path.split(/[/\\]/).filter(Boolean).at(-1) || preview.root}</summary>
-                        <p class="path">{preview.root}</p>
+                        <p class="path" data-native-text-menu>{preview.root}</p>
                     </details>
                     <dl>
                         <div><dt>Originals</dt><dd>{preview.originals}</dd></div>

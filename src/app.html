@@ -21,6 +21,14 @@
           } catch (displayError) { /* nothing else we can do */ }
         }
         window.addEventListener('error', function (e) {
+          // WebKit can defer resize notifications without throwing an
+          // exception. Keep the diagnostic without obscuring a later fault.
+          if (!e.error && !e.lineno &&
+              (e.message === 'ResizeObserver loop completed with undelivered notifications.' ||
+               e.message === 'ResizeObserver loop limit exceeded')) {
+            console.warn(e.message);
+            return;
+          }
           show('ERR', (e.message || 'unknown') +
             (e.filename ? ' @' + String(e.filename).split('/').pop() + ':' + e.lineno : ''));
         });
