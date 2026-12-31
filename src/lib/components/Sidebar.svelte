@@ -497,6 +497,7 @@
         clearFolderPreviewTimer();
         window.removeEventListener('detected-classes-changed', handleDetectedClassesChanged);
         window.removeEventListener('cull:decision-changed', handleDecisionChanged);
+        window.removeEventListener('cull:catalog-imported', handleDecisionChanged);
         window.removeEventListener('keydown', handleFolderPreviewKey);
         window.removeEventListener('keyup', handleFolderPreviewKey);
         window.removeEventListener('blur', () => hideFolderPreview());
@@ -522,6 +523,7 @@
         }
         window.addEventListener('detected-classes-changed', handleDetectedClassesChanged);
         window.addEventListener('cull:decision-changed', handleDecisionChanged);
+        window.addEventListener('cull:catalog-imported', handleDecisionChanged);
         window.addEventListener('keydown', handleFolderPreviewKey);
         window.addEventListener('keyup', handleFolderPreviewKey);
         window.addEventListener('blur', () => hideFolderPreview());

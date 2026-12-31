@@ -169,8 +169,21 @@
         });
         unlisteners.push(unlistenError);
 
-        const unlistenImagesChanged = await listen<void>('images:changed', () => {
-            loadSearchPresets();
+        let recount = 0;
+        const unlistenImagesChanged = await listen<'mcp-import' | null>('images:changed', ({payload}) => {
+            void loadSearchPresets();
+            const scope = $activeSmartCollection;
+            if (payload !== 'mcp-import' || !scope?.filter_json || $selectionRun) return;
+            const id = ++recount;
+            const request = applyRequestId;
+            const rejected = $showRejected;
+            void countSmartCollection(scope.filter_json, rejected).then(count => {
+                if (id === recount && request === applyRequestId && rejected === $showRejected
+                    && scope === $activeSmartCollection && !$selectionRun) {
+                    $activeSmartCollection = { ...scope, image_count: count };
+                    if (applied) matchCount = count;
+                }
+            }).catch(e => console.error('Failed to recount imported matches:', e));
         });
         unlisteners.push(unlistenImagesChanged);
 
@@ -511,7 +524,11 @@
     <div class="command-bar-wrapper" bind:this={barEl}>
         <div class="command-bar">
             <span class="command-icon">/</span>
+            <!-- WebKit can commit a capitalization edit on blur, invalidating the parsed filter before Save receives the click. -->
             <input
+                autocapitalize="off"
+                autocorrect="off"
+                spellcheck={false}
                 bind:this={inputEl}
                 bind:value={query}
                 oninput={invalidateQuery}
