@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { claimContextMenu, suppressBrowserMenu } from './context-menu-coordinator';
+import { claimContextMenu, guardMenuActivation, suppressBrowserMenu } from './context-menu-coordinator';
 
 const close = vi.fn();
 let release: () => void;
@@ -44,3 +44,21 @@ for (const ctrl of [false,true]) {
         expect(close).not.toHaveBeenCalled();
     });
 }
+
+it('blocks only Control-click activation in menus without disabling primary actions or text entry', () => {
+    document.body.innerHTML = '<div role="menu"><button>Accept</button><input></div><div popover><button>Reset</button></div><canvas></canvas>';
+    window.addEventListener('click',guardMenuActivation,true);
+    try {
+        for (const node of document.querySelectorAll('button,input,canvas')) {
+            const action=vi.fn();
+            node.addEventListener('click', action);
+            node.dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true,ctrlKey:true}));
+            expect(action).toHaveBeenCalledTimes(node.matches('button')?0:1);
+            action.mockClear();
+            node.dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true}));
+            expect(action).toHaveBeenCalledOnce();
+        }
+    } finally {
+        window.removeEventListener('click',guardMenuActivation,true);
+    }
+});

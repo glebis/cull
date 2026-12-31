@@ -34,3 +34,12 @@ export function suppressBrowserMenu(event: MouseEvent): void {
     event.preventDefault();
     if (!insideOpenMenu(event.target)) activeClose?.();
 }
+
+/** WKWebView can send a primary click after a Control-click. Only intercept
+ * that activation inside a menu, never the preceding contextmenu event. */
+export function guardMenuActivation(event: MouseEvent): void {
+    if (event.button !== 0 || !event.ctrlKey || !insideOpenMenu(event.target) ||
+        allowsNativeTextMenu(event.target)) return;
+    event.preventDefault();
+    event.stopPropagation();
+}
