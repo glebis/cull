@@ -8,11 +8,11 @@ import { activeSession, focusedImageOverride, focusedIndex, images, viewMode } f
 
 const accepting = new Map<string, Promise<VisibleDecisionResult>>();
 
-export function savePhotoDecision(id: string, decision: ImageDecision) {
+export function savePhotoDecision(id: string, decision: ImageDecision, { advanceLoupe = true } = {}) {
     const session = get(activeSession)?.id ?? null;
     const rows = get(images);
     const index = get(focusedIndex);
-    const advance = decision === 'accept' && get(viewMode) === 'loupe'
+    const advance = advanceLoupe && decision === 'accept' && get(viewMode) === 'loupe'
         && !get(focusedImageOverride) && rows[index]?.image.id === id;
     const next = advance ? rows[index + 1]?.image.id : undefined;
     const scope = libraryScopeKey(currentLibraryScope());
