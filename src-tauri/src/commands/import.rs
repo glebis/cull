@@ -539,23 +539,14 @@ pub async fn regenerate_thumbnails(
                     .and_then(|e| e.to_str())
                     .unwrap_or("");
                 if crate::extensions::is_raw_extension(ext) {
-                    match crate::raw::decode_raw_preview(source_path) {
-                        Ok(preview) => {
-                            match crate::db_core::thumbnails::generate_thumbnail_from_image(
-                                &preview.image,
-                                app_data_dir,
-                                &img.image.id,
-                            ) {
-                                Ok(_) => regenerated += 1,
-                                Err(e) => crate::safe_eprintln!(
-                                    "RAW thumbnail failed for {}: {}",
-                                    img.path,
-                                    e
-                                ),
-                            }
-                        }
+                    match crate::db_core::thumbnails::generate_raw_thumbnail(
+                        source_path,
+                        app_data_dir,
+                        &img.image.id,
+                    ) {
+                        Ok(_) => regenerated += 1,
                         Err(e) => {
-                            crate::safe_eprintln!("RAW decode failed for {}: {}", img.path, e)
+                            crate::safe_eprintln!("RAW thumbnail failed for {}: {}", img.path, e)
                         }
                     }
                 } else if crate::extensions::is_document_extension(ext) {
@@ -620,26 +611,17 @@ pub async fn regenerate_thumbnails_by_ids(
                         .and_then(|e| e.to_str())
                         .unwrap_or("");
                     if crate::extensions::is_raw_extension(ext) {
-                        match crate::raw::decode_raw_preview(source_path) {
-                            Ok(preview) => {
-                                match crate::db_core::thumbnails::generate_thumbnail_from_image(
-                                    &preview.image,
-                                    app_data_dir,
-                                    &img.image.id,
-                                ) {
-                                    Ok(_) => regenerated += 1,
-                                    Err(e) => {
-                                        crate::safe_eprintln!(
-                                            "RAW thumbnail failed for {}: {}",
-                                            img.path,
-                                            e
-                                        )
-                                    }
-                                }
-                            }
-                            Err(e) => {
-                                crate::safe_eprintln!("RAW decode failed for {}: {}", img.path, e)
-                            }
+                        match crate::db_core::thumbnails::generate_raw_thumbnail(
+                            source_path,
+                            app_data_dir,
+                            &img.image.id,
+                        ) {
+                            Ok(_) => regenerated += 1,
+                            Err(e) => crate::safe_eprintln!(
+                                "RAW thumbnail failed for {}: {}",
+                                img.path,
+                                e
+                            ),
                         }
                     } else if crate::extensions::is_document_extension(ext) {
                         match crate::db_core::thumbnails::generate_document_thumbnail(
@@ -754,8 +736,15 @@ fn repair_referenced_jpeg(
     if w.max(h) > 16_384 || u64::from(w) * u64::from(h) > 80_000_000 {
         return Err(unavailable.into());
     }
-    let image = reader().decode().map_err(|_| unavailable)?;
     use crate::db_core::thumbnails;
+    #[cfg(target_os = "macos")]
+    let preview = thumbnails::scaled_jpeg(&bytes);
+    #[cfg(not(target_os = "macos"))]
+    let preview = None;
+    let image = match preview {
+        Some(preview) => preview,
+        None => reader().decode().map_err(|_| unavailable)?,
+    };
     let stage = tempfile::tempdir_in(data).map_err(|_| unavailable)?;
     thumbnails::generate_thumbnail_from_image(&image, stage.path(), id)?;
     // Undo or an offline transition may have won the race during decode.
@@ -826,30 +815,8 @@ pub async fn regenerate_single_thumbnail(
             {
                 return Err("No local preview".to_string());
             }
-            use crate::raw::RawDecoder;
-            let embedded = if source
-                .extension()
-                .is_some_and(|x| x.eq_ignore_ascii_case("raf"))
-            {
-                crate::raw::fuji::camera_jpeg(&source)
-                    .and_then(|bytes| {
-                        image::load_from_memory_with_format(&bytes, image::ImageFormat::Jpeg)
-                            .map_err(|e| e.to_string())
-                    })
-                    .ok()
-            } else {
-                None
-            };
-            let img = match embedded {
-                Some(image) => image,
-                None => {
-                    crate::raw::libraw::LibRawDecoder
-                        .extract_preview(&source)?
-                        .image
-                }
-            };
             let path =
-                crate::db_core::thumbnails::generate_thumbnail_from_image(&img, &data, &image_id)?;
+                crate::db_core::thumbnails::generate_raw_thumbnail(&source, &data, &image_id)?;
             Ok(path.to_string_lossy().into_owned())
         })
         .await
