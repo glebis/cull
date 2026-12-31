@@ -82,7 +82,7 @@
     } from '$lib/preview-display-store';
     import { saveAppState, restoreAppStateBeforeImages, applyRestoredViewState, type PersistedState } from '$lib/persistence';
     import { restoreMostRecentActiveRun, initSelectionModeEvents } from '$lib/selection-mode';
-    import { invalidateImageCache, loadImagesForCurrentScope, refreshAfterSessionImport, refreshImageCount, type ImageLoadOptions } from '$lib/image-loading';
+    import { invalidateImageCache, loadImagesForCurrentScope, refreshAfterMcpImport, refreshAfterSessionImport, refreshImageCount, type ImageLoadOptions } from '$lib/image-loading';
     import { clampFocusIndexToList, nextFocusIndexAfterFocusedRemoval } from '$lib/image-removal';
     import { buildAgentSnapshotManifest, collectVisibleImageTargets, drawAnnotatedSnapshot, type AgentSnapshotScope } from '$lib/agent-view-snapshot';
     import { proposalViewContextKey, type AgentProposalViewContext } from '$lib/agent-proposal-context';
@@ -1096,7 +1096,12 @@
 
         const collectionUnlisten = listen<void>("collections-changed", () => { void refreshCollectionCountsAfterRemoval("MCP collection update"); });
         const stopRecovery = listenForRecovery();
-        const watcherUnlisten = listen<void>('images:changed', () => {
+        const watcherUnlisten = listen<'mcp-import' | null>('images:changed', ({payload}) => {
+            if (payload === 'mcp-import') {
+                window.dispatchEvent(new Event('cull:catalog-imported'));
+                void refreshAfterMcpImport().catch(e => console.error('Failed to refresh MCP import:', e));
+                return;
+            }
             loadImages({ resetFocus: false, force: true, invalidateCache: true }).catch(e => console.error('Failed to reload after fs change:', e));
         });
 

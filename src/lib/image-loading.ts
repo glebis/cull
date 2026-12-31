@@ -13,6 +13,7 @@ import {
     importBatchFilter,
     importBatchImageIds,
     minSizeFilter,
+    selectionAnchorIndex,
     selectionRun,
     showMissing,
     showRejected,
@@ -46,6 +47,7 @@ export interface ImageLoadOptions {
     minItems?: number;
     invalidateCache?: boolean;
     throwOnError?: boolean;
+    preserveGridTarget?: boolean;
 }
 
 interface PageResult {
@@ -84,6 +86,7 @@ let loadingMore = false;
 let loadError: string | null = null;
 let loadedOnce = false;
 let requestSeq = 0;
+let countSeq = 0;
 // Focus, scrolling and paging update the current scope cache. A Session
 // arriving in the background must keep the old page usable but uncacheable
 // until a new first page has actually come back.
@@ -217,7 +220,24 @@ export function clearImageScope() {
 }
 
 export async function refreshImageCount() {
-    totalCount.set(await getImageCount(get(showRejected)));
+    const seq = ++countSeq;
+    const count = await getImageCount(get(showRejected));
+    if (seq === countSeq) totalCount.set(count);
+}
+
+function libraryGridActive() {
+    return get(viewMode) === 'grid' && !selectionModeOwnsView()
+        && !get(focusedImageOverride) && !get(similarityViewActive);
+}
+
+export async function refreshAfterMcpImport() {
+    sessionVersion++;
+    invalidateImageCache();
+    if (!libraryGridActive()) return refreshImageCount();
+    await loadImagesForCurrentScope({
+        resetFocus: false, force: true, throwOnError: true,
+        minItems: get(images).length, preserveGridTarget: true,
+    });
 }
 
 /** A local tool can finish a Session import before the user opens the tray.
@@ -285,6 +305,9 @@ export async function loadImagesForCurrentScope(options: ImageLoadOptions = {}) 
         const loaded: ImageWithFile[] = [];
         let offset = 0;
         let lastRawCount = 0;
+        let focus = -1;
+        let anchor = -1;
+        let displaced = false;
 
         do {
             const page = await withLibraryLoadTimeout(fetchPage(scope, offset, IMAGE_PAGE_SIZE));
@@ -294,10 +317,26 @@ export async function loadImagesForCurrentScope(options: ImageLoadOptions = {}) 
             const seen = new Set(loaded.map(img => img.image.id));
             loaded.push(...page.items.filter(img => !seen.has(img.image.id)));
             offset += IMAGE_PAGE_SIZE;
-        } while (lastRawCount === IMAGE_PAGE_SIZE && loaded.length < minItems);
+
+            // Imports can push the old target onto the next page. Recheck the
+            // current IDs after IPC, since the user may have moved meanwhile.
+            if (options.preserveGridTarget) {
+                if (!libraryGridActive() || key !== scopeKey(currentLibraryScope())) return;
+                const prior = get(images);
+                const focusId = prior[get(focusedIndex)]?.image.id;
+                const anchorId = prior[get(selectionAnchorIndex) ?? -1]?.image.id;
+                focus = loaded.findIndex(row => row.image.id === focusId);
+                anchor = loaded.findIndex(row => row.image.id === anchorId);
+                displaced = (focusId != null && focus < 0) || (anchorId != null && anchor < 0);
+            }
+        } while (lastRawCount === IMAGE_PAGE_SIZE && (loaded.length < minItems || displaced));
 
         pageVersion = version;
         images.set(loaded);
+        if (options.preserveGridTarget) {
+            focusedIndex.set(Math.max(0, focus));
+            selectionAnchorIndex.set(anchor < 0 ? null : anchor);
+        }
         if (scope.type === 'import_batch') {
             importBatchImageIds.set(loaded.map(item => item.image.id));
         }
