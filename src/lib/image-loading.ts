@@ -340,6 +340,9 @@ export async function loadImagesForCurrentScope(options: ImageLoadOptions = {}) 
         pageVersion = version;
         images.set(loaded);
         if (id) {
+            if (lastRawCount < IMAGE_PAGE_SIZE && key === scopeKey(currentLibraryScope())) {
+                activeSmartCollection.update(current => current && { ...current, image_count: loaded.length });
+            }
             const retained = loaded.findIndex(row => row.image.id === id);
             focusedIndex.set(retained >= 0 ? retained : Math.max(0, Math.min(index, loaded.length - 1)));
         }

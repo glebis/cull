@@ -32,10 +32,11 @@ it('accepts once per displayed photo in visible order and stops at the end', asy
 });
 it('anchors the successor when the filter removes the accepted photo', async () => {
     activeCollection.set(null);
-    activeSmartCollection.set({ id: 'pending', filter_json: '{}' } as never);
+    activeSmartCollection.set({ id: 'pending', filter_json: '{}', image_count: 3 } as never);
     vi.mocked(evaluateSmartCollection).mockResolvedValue([row('b'), row('a')]);
     await savePhotoDecision('z', 'accept');
     await vi.waitFor(() => expect(get(images)).toHaveLength(2));
+    expect(get(activeSmartCollection)?.image_count).toBe(2);
     expect(focus()).toBe('b');
 });
 it('does not advance on failure, after navigation or outside Loupe', async () => {
