@@ -104,6 +104,7 @@ fn inspect_with_metadata(path: &Path) -> Option<(String, u64, bool, fs::Metadata
     let video = match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
         "mp4" | "mov" => true,
         "png" | "jpg" | "jpeg" | "webp" => false,
+        ext if crate::extensions::is_raw_extension(ext) => false,
         _ => return None,
     };
     let meta = path.symlink_metadata().ok()?;
@@ -429,6 +430,39 @@ fn render(item: &Item, to: &Path, poster: bool, playback_audio: bool) -> Result<
         return Err("File is in the cloud. Today won’t download it automatically.".into());
     }
     if !item.video {
+        let edge = if poster { 480 } else { 1920 };
+        if item
+            .path
+            .extension()
+            .and_then(|v| v.to_str())
+            .is_some_and(crate::extensions::is_raw_extension)
+        {
+            // RAF reads the bounded embedded JPEG, but the LibRaw fallback
+            // buffers the source. Never demosaic or launch Develop here.
+            if metadata.len() > 256 * 1024 * 1024 {
+                return Err("RAW exceeds preview size limit.".into());
+            }
+            // Poster-only on macOS: use the same ImageIO-scaled, orientation-
+            // aware embedded preview as catalog thumbnails. Keep detail
+            // previews full-resolution before resizing, as before.
+            #[cfg(target_os = "macos")]
+            let preview = if poster {
+                crate::raw::decode_raw_preview_with(
+                    &item.path,
+                    crate::db_core::thumbnails::scaled_jpeg,
+                )?
+            } else {
+                crate::raw::decode_raw_preview(&item.path)?
+            };
+            #[cfg(not(target_os = "macos"))]
+            let preview = crate::raw::decode_raw_preview(&item.path)?;
+            return preview
+                .image
+                .thumbnail(edge, edge)
+                .to_rgb8()
+                .save(to)
+                .map_err(|e| e.to_string());
+        }
         use image::ImageDecoder;
         let mut decoder = image::ImageReader::open(&item.path)
             .map_err(|e| e.to_string())?
@@ -451,7 +485,6 @@ fn render(item: &Item, to: &Path, poster: bool, playback_audio: bool) -> Result<
                 .encode_image(&rgb)
                 .map_err(|e| e.to_string());
         }
-        let edge = if poster { 480 } else { 1920 };
         return img
             .thumbnail(edge, edge)
             .to_rgb8()
@@ -597,9 +630,19 @@ fn preview_for_playback(
         }
         return write_preview(data, item, &metadata, &dest, poster, playback_audio).or(Ok(legacy));
     }
-    if poster && item.video {
-        let clip = cached_clip(&dir, &item.id);
+    if poster {
         let cloud = policy::source_is_dataless(&metadata);
+        if cloud && !item.video {
+            let detail = dir.join(format!("{}-false.jpg", item.id));
+            if local_artifact(&detail) {
+                return Ok(detail);
+            }
+        }
+        let clip = if item.video {
+            cached_clip(&dir, &item.id)
+        } else {
+            None
+        };
         if clip.is_some() || cloud {
             let tmp = dir.join(format!("{}.jpg", uuid::Uuid::new_v4()));
             if policy::require_disk_space(data, 8 * 1024 * 1024).is_ok()
@@ -1203,6 +1246,61 @@ mod tests {
         assert_eq!(preview(&data, &item, true).unwrap(), upgraded);
         assert_eq!(upgraded.metadata().unwrap().modified().unwrap(), modified);
         assert_eq!(image::image_dimensions(&legacy).unwrap(), (48, 480));
+    }
+
+    #[test]
+    fn quick_scan_and_posters_do_not_require_import() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().canonicalize().unwrap();
+        let folder = home.join(".codex/generated_images/test");
+        fs::create_dir_all(&folder).unwrap();
+        // An embedded JPEG larger than 800px also exercises the optimized
+        // ImageIO thumbnail path on macOS.
+        let photo = image::RgbImage::new(2400, 1600);
+        for ext in ["png", "jpeg"] {
+            photo.save(folder.join(format!("frame.{ext}"))).unwrap();
+        }
+        let jpeg = fs::read(folder.join("frame.jpeg")).unwrap();
+        let mut raf = vec![0u8; 128];
+        raf[..16].copy_from_slice(b"FUJIFILMCCD-RAW ");
+        raf[84..88].copy_from_slice(&128u32.to_be_bytes());
+        raf[88..92].copy_from_slice(&(jpeg.len() as u32).to_be_bytes());
+        raf.extend_from_slice(&jpeg);
+        fs::write(folder.join("frame.RAF"), raf).unwrap();
+        let items = scan(&home, vec![], true).items;
+        assert_eq!(items.len(), 3);
+        for item in items {
+            let before = fs::read(&item.path).unwrap();
+            let poster = preview(&home, &item, true).unwrap();
+            assert_eq!(image::image_dimensions(&poster).unwrap(), (480, 320));
+            let stamp = poster.metadata().unwrap().modified().unwrap();
+            assert_eq!(preview(&home, &item, true).unwrap(), poster);
+            assert_eq!(poster.metadata().unwrap().modified().unwrap(), stamp);
+            assert_eq!(fs::read(&item.path).unwrap(), before);
+            let detail = preview(&home, &item, false).unwrap();
+            assert_eq!(image::image_dimensions(&detail).unwrap(), (1920, 1280));
+            assert_eq!(fs::read(&item.path).unwrap(), before);
+        }
+    }
+
+    #[test]
+    fn recent_raw_preview_rejects_an_oversize_source_without_reading_it() {
+        let temp = tempfile::tempdir().unwrap();
+        let data = temp.path().canonicalize().unwrap();
+        let path = data.join("large.raf");
+        fs::File::create(&path)
+            .unwrap()
+            .set_len(256 * 1024 * 1024 + 1)
+            .unwrap();
+        let item = scan(&data, vec![data.clone()], false).items.remove(0);
+        let before = fs::metadata(&path).unwrap().modified().unwrap();
+        // Direct render tests the RAW size admission regardless of free disk.
+        let poster = data.join("poster.jpg");
+        assert!(render(&item, &poster, true, false)
+            .unwrap_err()
+            .contains("RAW exceeds preview size limit"));
+        assert!(!poster.exists());
+        assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), before);
     }
 
     #[test]
