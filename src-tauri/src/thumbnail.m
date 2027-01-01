@@ -19,7 +19,8 @@ bool cull_jpeg_thumbnail(const uint8_t *bytes, size_t len, uint32_t edge,
             if (!w || !h || MAX(w, h) <= edge || (uint64_t)w * h > 150000000)
                 return false;
 
-            // Rust's image::open leaves EXIF orientation unapplied and ignores ICC.
+            // The encoded image boundary applies EXIF orientation once on both
+            // the scaled and full-resolution paths. Rust also ignores ICC.
             // Avoid converting wide-gamut, CMYK or grayscale sources on just this path.
             NSString *profile = props[(__bridge id)kCGImagePropertyProfileName];
             NSDictionary *exif = props[(__bridge id)kCGImagePropertyExifDictionary];
@@ -31,7 +32,7 @@ bool cull_jpeg_thumbnail(const uint8_t *bytes, size_t len, uint32_t edge,
                 return false;
             NSDictionary *options = @{
                 (__bridge id)kCGImageSourceCreateThumbnailFromImageAlways: @YES,
-                (__bridge id)kCGImageSourceCreateThumbnailWithTransform: @NO,
+                (__bridge id)kCGImageSourceCreateThumbnailWithTransform: @YES,
                 (__bridge id)kCGImageSourceShouldCacheImmediately: @YES,
                 (__bridge id)kCGImageSourceThumbnailMaxPixelSize: @(edge),
             };
@@ -43,6 +44,11 @@ bool cull_jpeg_thumbnail(const uint8_t *bytes, size_t len, uint32_t edge,
             // Match image::resize rounding even when ImageIO truncates an odd dimension.
             double scale = (double)edge / MAX(w, h);
             uint32_t tw = MAX(1, round(w * scale)), th = MAX(1, round(h * scale));
+            // ImageIO transforms the scaled raster; EXIF 5–8 swap its axes.
+            uint32_t orientation = [props[(__bridge id)kCGImagePropertyOrientation] unsignedIntValue];
+            if (orientation >= 5 && orientation <= 8) {
+                uint32_t swap = tw; tw = th; th = swap;
+            }
             if ((size_t)tw * th * 4 > capacity) return false;
             __attribute__((objc_precise_lifetime)) id rgb = CFBridgingRelease(CGColorSpaceCreateWithName(kCGColorSpaceSRGB));
             if (!rgb) return false;

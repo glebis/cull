@@ -131,7 +131,7 @@ impl FujiRafDecoder {
         }
         let image = match try_scaled(jpeg) {
             Some(image) => image,
-            None => image::load_from_memory_with_format(jpeg, image::ImageFormat::Jpeg)
+            None => crate::db_core::image_decode::embedded(jpeg)
                 .map_err(|e| format!("Failed to decode embedded JPEG: {}", e))?,
         };
 

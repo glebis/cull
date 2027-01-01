@@ -291,3 +291,37 @@ fn develop_fixture() {
     }
     println!("fixture {} {:.6}", kind, t.elapsed().as_secs_f64());
 }
+
+// Receives only a bounded, already-oriented canvas snapshot, never a path.
+#[tauri::command]
+pub async fn detect_portrait_turn(preview: String) -> Result<Option<u8>, String> {
+    if preview.len() > 4 * 1024 * 1024 {
+        return Err("Preview too large".into());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        static SLOT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+        let _slot = SLOT
+            .try_lock()
+            .map_err(|_| "Orientation check in progress")?;
+        tauri::async_runtime::spawn_blocking(move || {
+            let bytes = STANDARD.decode(preview).map_err(|_| "Invalid preview")?;
+            if !bytes.starts_with(&[255, 216, 255]) {
+                return Err("Expected JPEG preview".into());
+            }
+            extern "C" {
+                fn cull_portrait_turn(bytes: *const u8, count: usize) -> i32;
+            }
+            // SAFETY: the synchronous request copies bytes before returning.
+            match unsafe { cull_portrait_turn(bytes.as_ptr(), bytes.len()) } {
+                -1 => Ok(None),
+                n @ 0..=3 => Ok(Some(n as u8)),
+                _ => Err("Could not check orientation".into()),
+            }
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    }
+    #[cfg(not(target_os = "macos"))]
+    Err("Portrait detection requires macOS".into())
+}

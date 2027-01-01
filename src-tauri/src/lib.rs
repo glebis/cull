@@ -1005,6 +1005,7 @@ pub fn run() {
             commands::raw::backfill_raw_previews,
             commands::raw::get_raf_sensor_preview,
             commands::develop::develop_source,
+            commands::develop::detect_portrait_turn,
             mcp::develop::claim_develop_request,
             mcp::develop::finish_develop_request,
             commands::develop::develop_export,
