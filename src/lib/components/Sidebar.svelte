@@ -2356,6 +2356,13 @@
         padding: 4px 8px;
         font-style: italic;
     }
+    /* Canvas rows still use a scope-kind label. Recent rows do not. */
+    .section-item .scope-kind {
+        color: var(--text-secondary);
+        font-size: 11px;
+        margin-left: auto;
+        flex: none;
+    }
     .recent-rail {
         container-type: inline-size;
         padding-bottom: 0;
@@ -2397,7 +2404,7 @@
     /* Fresh = imported, not visited yet. A hairline + tint, cleared by the     */
     /* visit itself — never by a timer, so it can't expire unseen. Deliberately */
     /* distinct from .active (current scope): this row is a pointer, not state. */
-    .recent-scope.fresh {
+    .recent-scope.fresh:not([aria-current="true"]) {
         background: color-mix(in srgb, var(--blue) 6%, transparent);
         box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--blue) 45%, var(--border));
     }

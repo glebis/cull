@@ -437,12 +437,26 @@ fn render(item: &Item, to: &Path, poster: bool, playback_audio: bool) -> Result<
             .and_then(|v| v.to_str())
             .is_some_and(crate::extensions::is_raw_extension)
         {
-            // The existing embedded-preview reader buffers the file. Never
-            // demosaic or launch Develop for a Recent/Today thumbnail.
+            // RAF reads the bounded embedded JPEG, but the LibRaw fallback
+            // buffers the source. Never demosaic or launch Develop here.
             if metadata.len() > 256 * 1024 * 1024 {
                 return Err("RAW exceeds preview size limit.".into());
             }
-            return crate::raw::decode_raw_preview(&item.path)?
+            // Poster-only on macOS: use the same ImageIO-scaled, orientation-
+            // aware embedded preview as catalog thumbnails. Keep detail
+            // previews full-resolution before resizing, as before.
+            #[cfg(target_os = "macos")]
+            let preview = if poster {
+                crate::raw::decode_raw_preview_with(
+                    &item.path,
+                    crate::db_core::thumbnails::scaled_jpeg,
+                )?
+            } else {
+                crate::raw::decode_raw_preview(&item.path)?
+            };
+            #[cfg(not(target_os = "macos"))]
+            let preview = crate::raw::decode_raw_preview(&item.path)?;
+            return preview
                 .image
                 .thumbnail(edge, edge)
                 .to_rgb8()
@@ -1240,7 +1254,9 @@ mod tests {
         let home = temp.path().canonicalize().unwrap();
         let folder = home.join(".codex/generated_images/test");
         fs::create_dir_all(&folder).unwrap();
-        let photo = image::RgbImage::new(720, 480);
+        // An embedded JPEG larger than 800px also exercises the optimized
+        // ImageIO thumbnail path on macOS.
+        let photo = image::RgbImage::new(2400, 1600);
         for ext in ["png", "jpeg"] {
             photo.save(folder.join(format!("frame.{ext}"))).unwrap();
         }
@@ -1261,7 +1277,30 @@ mod tests {
             assert_eq!(preview(&home, &item, true).unwrap(), poster);
             assert_eq!(poster.metadata().unwrap().modified().unwrap(), stamp);
             assert_eq!(fs::read(&item.path).unwrap(), before);
+            let detail = preview(&home, &item, false).unwrap();
+            assert_eq!(image::image_dimensions(&detail).unwrap(), (1920, 1280));
+            assert_eq!(fs::read(&item.path).unwrap(), before);
         }
+    }
+
+    #[test]
+    fn recent_raw_preview_rejects_an_oversize_source_without_reading_it() {
+        let temp = tempfile::tempdir().unwrap();
+        let data = temp.path().canonicalize().unwrap();
+        let path = data.join("large.raf");
+        fs::File::create(&path)
+            .unwrap()
+            .set_len(256 * 1024 * 1024 + 1)
+            .unwrap();
+        let item = scan(&data, vec![data.clone()], false).items.remove(0);
+        let before = fs::metadata(&path).unwrap().modified().unwrap();
+        // Direct render tests the RAW size admission regardless of free disk.
+        let poster = data.join("poster.jpg");
+        assert!(render(&item, &poster, true, false)
+            .unwrap_err()
+            .contains("RAW exceeds preview size limit"));
+        assert!(!poster.exists());
+        assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), before);
     }
 
     #[test]
