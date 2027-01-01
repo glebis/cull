@@ -33,7 +33,10 @@ python3 scripts/repair-orientation-cache.py --source /path/to/closed-copy \
 ```
 
 The plan reads at most 1 MiB from each online JPEG or Fuji RAF embedded JPEG.
-It skips normal EXIF orientation and defers unsupported/missing/dataless,
+It reports the total catalog image count, the library-member image count and
+explicit out-of-scope counts for images with no file rows or only non-library
+file rows. Those out-of-scope images are not probed or changed. Every catalog
+image is accounted for in the report. It skips normal EXIF orientation and defers unsupported/missing/dataless,
 changed-size or malformed files. It does not decode or modify source files.
 
 Apply revalidates the plan and uses the new app's existing headless `import_files`

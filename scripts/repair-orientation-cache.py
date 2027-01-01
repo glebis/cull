@@ -153,11 +153,20 @@ def cache_path(root, image_id, size):
 def plan(root):
     rows = {}
     with ro(root / "cull.db") as conn:
+        catalog_images = conn.execute("SELECT count(*) FROM images").fetchone()[0]
+        no_file = conn.execute("""SELECT count(*) FROM images i WHERE NOT EXISTS
+            (SELECT 1 FROM image_files f WHERE f.image_id=i.id)""").fetchone()[0]
+        non_library_only = conn.execute("""SELECT count(*) FROM images i WHERE EXISTS
+            (SELECT 1 FROM image_files f WHERE f.image_id=i.id) AND NOT EXISTS
+            (SELECT 1 FROM image_files f WHERE f.image_id=i.id AND f.library_member=1)""").fetchone()[0]
         for row in conn.execute("""SELECT i.id, i.sha256_hash, i.width, i.height, i.file_size,
                   f.path, f.missing_at FROM images i JOIN image_files f ON i.id=f.image_id
                   WHERE f.library_member=1 ORDER BY i.id,f.path"""):
             rows.setdefault(row[0], []).append(row)
-    counts = Counter()
+    out_of_scope = {"no_file": no_file, "non_library_only": non_library_only}
+    if len(rows) + sum(out_of_scope.values()) != catalog_images:
+        raise ValueError("catalog scope counts do not account for every image")
+    counts = Counter(out_of_scope)
     candidates = []
     deferred = []
     for ident, copies in rows.items():
@@ -197,8 +206,9 @@ def plan(root):
         counts[status] += 1
         if status not in ("unsupported", "upright", "candidate"):
             deferred.append({"id": ident, "status": status})
-    return {"schema": 1, "catalog": str(root.resolve()), "counts": dict(counts),
-            "candidates": candidates, "deferred": deferred}
+    return {"schema": 2, "catalog": str(root.resolve()), "catalog_images": catalog_images,
+            "library_member_images": len(rows), "out_of_scope": out_of_scope,
+            "counts": dict(counts), "candidates": candidates, "deferred": deferred}
 
 
 def write_json(path, data):
@@ -228,19 +238,27 @@ def copy_catalog(source, output):
 
 
 def apply(source, output, candidate, document, expected_candidate_sha):
-    if document.get("schema") != 1 or document.get("catalog") != str(source.resolve()):
+    if document.get("schema") != 2 or document.get("catalog") != str(source.resolve()):
         raise ValueError("plan does not refer to source catalog")
     # Re-probe to detect a changed plan, but do not require previously offline
     # photos to stay offline. Newly available photos require a fresh plan.
-    current = {i["id"]: i for i in plan(source)["candidates"]}
+    fresh = plan(source)
+    for key in ("catalog_images", "library_member_images", "out_of_scope"):
+        if document[key] != fresh[key]:
+            raise ValueError("catalog scope changed; create a fresh plan")
+    if sum(document["counts"].values()) != document["catalog_images"]:
+        raise ValueError("plan counts do not account for every catalog image")
+    current = {i["id"]: i for i in fresh["candidates"]}
     requested = document["candidates"]
-    if len({x["id"] for x in requested}) != len(requested):
-        raise ValueError("duplicate planned image IDs")
+    if len({x["id"] for x in requested}) != len(requested) or len(requested) != document["counts"].get("candidate", 0):
+        raise ValueError("planned candidate count or IDs are inconsistent")
     candidate_sha = digest(candidate)
     if candidate_sha != expected_candidate_sha.lower():
         raise ValueError("candidate binary SHA-256 does not match verified build")
     copy_catalog(source, output)
-    receipt = {"schema": 1, "source": str(source.resolve()), "candidate_sha256": candidate_sha,
+    receipt = {"schema": 2, "source": str(source.resolve()), "candidate_sha256": candidate_sha,
+               "catalog_images": document["catalog_images"], "library_member_images": document["library_member_images"],
+               "out_of_scope": document["out_of_scope"], "plan_counts": document["counts"],
                "results": [], "deferred": document["deferred"], "complete": False}
     with tempfile.TemporaryDirectory(prefix="orientation-stage-", dir=output.parent) as temp:
         stage = Path(temp)
@@ -355,7 +373,10 @@ def main():
             p.error("plan must be written outside the source catalog")
         document = plan(source)
         write_json(a.plan, document)
-        print(json.dumps(document["counts"], sort_keys=True))
+        print(json.dumps({"catalog_images": document["catalog_images"],
+                          "library_member_images": document["library_member_images"],
+                          "out_of_scope": document["out_of_scope"],
+                          "counts": document["counts"]}, sort_keys=True))
     else:
         candidate = a.candidate.resolve(strict=True)
         output = a.output.resolve()
