@@ -515,9 +515,10 @@ mod jpeg_tests {
     use image::ImageEncoder;
 
     #[test]
-    fn scaled_jpeg_preserves_unrotated_reference_and_cache_sizes() {
+    fn scaled_jpeg_and_raf_apply_all_exif_turns_once() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("portrait.JpEg");
+        let raw = dir.path().join("portrait.raf");
         let rgb = RgbImage::from_fn(843, 1237, |x, y| {
             Rgb([
                 if x < 420 { 230 } else { 20 },
@@ -525,44 +526,74 @@ mod jpeg_tests {
                 40,
             ])
         });
-        let mut bytes = Vec::new();
-        let mut encoder = JpegEncoder::new_with_quality(&mut bytes, JPEG_QUALITY);
-        // Little-endian TIFF with one IFD0 tag, Orientation = 6. Existing
-        // image::open leaves this unapplied, so avoid rotating only on repair.
-        encoder
-            .set_exif_metadata(vec![
-                73, 73, 42, 0, 8, 0, 0, 0, 1, 0, 18, 1, 3, 0, 1, 0, 0, 0, 6, 0, 0, 0, 0, 0, 0, 0,
-            ])
-            .unwrap();
-        encoder.encode_image(&rgb).unwrap();
-        std::fs::write(&path, &bytes).unwrap();
+        for tag in 1..=8u8 {
+            let mut bytes = Vec::new();
+            let mut encoder = JpegEncoder::new_with_quality(&mut bytes, JPEG_QUALITY);
+            // Little-endian TIFF with one IFD0 Orientation tag.
+            encoder
+                .set_exif_metadata(vec![
+                    73, 73, 42, 0, 8, 0, 0, 0, 1, 0, 18, 1, 3, 0, 1, 0, 0, 0, tag, 0, 0, 0, 0, 0,
+                    0, 0,
+                ])
+                .unwrap();
+            encoder.encode_image(&rgb).unwrap();
+            std::fs::write(&path, &bytes).unwrap();
+            let mut raf = vec![0; 256];
+            raf[..16].copy_from_slice(b"FUJIFILMCCD-RAW ");
+            raf[84..88].copy_from_slice(&256u32.to_be_bytes());
+            raf[88..92].copy_from_slice(&(bytes.len() as u32).to_be_bytes());
+            raf.extend(&bytes);
+            std::fs::write(&raw, &raf).unwrap();
 
-        let preview = scaled_jpeg_file(&path).expect("used ImageIO");
-        assert_eq!((preview.width(), preview.height()), (545, 800));
-        assert!(scaled_jpeg(&bytes[..bytes.len() / 2]).is_none());
-        let target = generate_thumbnail(&path, dir.path(), "fast").unwrap();
-        assert_eq!(target, thumbnail_path(dir.path(), "fast"));
-        write_thumbnails(image::open(&path).unwrap(), dir.path(), "reference").unwrap();
-        for size in THUMBNAIL_SIZES {
-            let read = |id| {
-                image::open(sized_thumbnail_path(dir.path(), id, size))
-                    .unwrap()
-                    .to_rgb8()
-            };
-            let fast = read("fast");
-            let reference = read("reference");
-            assert_eq!(fast.dimensions(), reference.dimensions());
-            let error: u64 = fast
-                .iter()
-                .zip(reference.iter())
-                .map(|(a, b)| u64::from(a.abs_diff(*b)))
-                .sum();
-            assert!(
-                error < 4 * fast.len() as u64,
-                "color/orientation mismatch at {size}"
+            let preview = scaled_jpeg_file(&path).expect("used ImageIO");
+            assert_eq!(
+                (preview.width(), preview.height()),
+                if tag >= 5 { (800, 545) } else { (545, 800) },
+                "tag {tag}"
             );
+            assert!(scaled_jpeg(&bytes[..bytes.len() / 2]).is_none());
+            assert_eq!(
+                generate_thumbnail(&path, dir.path(), "fast").unwrap(),
+                thumbnail_path(dir.path(), "fast")
+            );
+            assert_eq!(
+                generate_raw_thumbnail(&raw, dir.path(), "raw").unwrap(),
+                thumbnail_path(dir.path(), "raw")
+            );
+            write_thumbnails(
+                crate::db_core::image_decode::open_oriented(&path).unwrap(),
+                dir.path(),
+                "reference",
+            )
+            .unwrap();
+            for size in THUMBNAIL_SIZES {
+                let read = |id| {
+                    image::open(sized_thumbnail_path(dir.path(), id, size))
+                        .unwrap()
+                        .to_rgb8()
+                };
+                let reference = read("reference");
+                for id in ["fast", "raw"] {
+                    let candidate = read(id);
+                    assert_eq!(
+                        candidate.dimensions(),
+                        reference.dimensions(),
+                        "tag {tag}, {id}, {size}"
+                    );
+                    let error: u64 = candidate
+                        .iter()
+                        .zip(reference.iter())
+                        .map(|(a, b)| u64::from(a.abs_diff(*b)))
+                        .sum();
+                    assert!(
+                        error < 4 * candidate.len() as u64,
+                        "color/orientation mismatch at {size} tag {tag} {id}"
+                    );
+                }
+            }
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+            assert_eq!(std::fs::read(&raw).unwrap(), raf);
         }
-        assert_eq!(std::fs::read(path).unwrap(), bytes);
     }
 
     #[test]
