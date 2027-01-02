@@ -52,6 +52,7 @@ const REGISTERED_COMMANDS_WITHOUT_API_WRAPPER = [
     'approve_catalog_values',
     'assemble_export_pdf',
     'attach_images_to_catalog_work',
+    'choose_file_export_folder',
     'create_catalog_field_def',
     'create_catalog_preset',
     'create_catalog_work',
@@ -65,6 +66,7 @@ const REGISTERED_COMMANDS_WITHOUT_API_WRAPPER = [
     'get_catalog_record',
     'get_catalog_suggestion_job',
     'get_export_asset',
+    'latest_file_export_receipt',
     'list_catalog_drafts',
     'list_catalog_fields',
     'list_catalog_presets',
@@ -73,7 +75,11 @@ const REGISTERED_COMMANDS_WITHOUT_API_WRAPPER = [
     'list_session_events',
     'load_installed_plugins',
     'plugin_invoke',
+    'preview_file_export',
     'reject_catalog_values',
+    'retry_file_export',
+    'reveal_file_export',
+    'run_file_export_next',
     'save_export_image',
     'set_catalog_draft_value',
     'set_catalog_draft_values',
@@ -216,6 +222,8 @@ describe('Tauri command contract', () => {
         expect(commandPermissions.get('delete_images_permanently')).toEqual(['app-file-access']);
         expect(commandPermissions.get('set_api_key')).toEqual(['app-ai-processing']);
         expect(commandPermissions.get('assemble_export_pdf')).toEqual(['app-export-publishing']);
+        expect(commandPermissions.get('choose_file_export_folder')).toEqual(['app-file-export']);
+        expect(commandPermissions.get('run_file_export_next')).toEqual(['app-file-export']);
         expect(commandPermissions.get('create_mcp_token')).toEqual(['app-admin']);
         expect(commandPermissions.get('start_dictation')).toEqual(['app-ui']);
         expect(commandPermissions.get('set_rating')).toEqual(['app-curation']);
@@ -247,6 +255,7 @@ describe('Tauri command contract', () => {
             'app-curation',
             'app-export-publishing',
             'app-file-access',
+            'app-file-export',
             'app-photos',
             'app-read',
             'app-ui',

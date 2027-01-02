@@ -22,7 +22,7 @@ const CORE_TABS: Array<Omit<TabEntry, 'source'>> = [
     { id: 'canvas', label: 'Canvas View', subtitle: 'Arrange selected images spatially', order: 40 },
     { id: 'lineage', label: 'Lineage View', subtitle: 'Review related generations', order: 50 },
     { id: 'embeddings', label: 'Embeddings View', subtitle: 'Explore visual clusters', order: 60 },
-    { id: 'export', label: 'Export View', subtitle: 'Prepare images for publishing', order: 70 },
+    { id: 'export', label: 'Export files', subtitle: 'Copy originals or create preview proofs', order: 70 },
     { id: 'tinder', label: 'Speed Review', subtitle: 'Fast accept or reject triage', order: 80 },
 ];
 

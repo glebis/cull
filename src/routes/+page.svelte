@@ -23,7 +23,7 @@
     import ExportFolderDialog from '$lib/components/ExportFolderDialog.svelte';
     import ContactSheetDialog from '$lib/components/ContactSheetDialog.svelte';
     import GroupRankingDialog from '$lib/components/GroupRankingDialog.svelte';
-    import Export from '$lib/components/Export.svelte';
+    import ExportWorkspace from '$lib/components/ExportWorkspace.svelte';
     import PluginViewHost from '$lib/components/PluginViewHost.svelte';
     import Toast from '$lib/components/Toast.svelte';
     import ImportBanner from '$lib/components/ImportBanner.svelte';
@@ -1249,7 +1249,7 @@
                 <PluginViewHost pluginId={$viewMode} />
             </div>
         {:else if $viewMode === 'export'}
-            <Export />
+            <ExportWorkspace />
         {:else if $viewMode === 'lineage'}
             <LineageView />
         {:else if $viewMode === 'canvas'}

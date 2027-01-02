@@ -11,12 +11,14 @@ fn main() {
         println!("cargo:rerun-if-changed=src/master.m");
         println!("cargo:rerun-if-changed=src/pdf.m");
         println!("cargo:rerun-if-changed=src/thumbnail.m");
+        println!("cargo:rerun-if-changed=src/export_metadata.m");
         println!("cargo:rerun-if-changed=src/orientation.m");
         println!("cargo:rustc-link-lib=framework=Vision");
         cc::Build::new()
             .file("src/orientation.m")
             .file("src/pdf.m")
             .file("src/thumbnail.m")
+            .file("src/export_metadata.m")
             .file("src/master.m")
             .opt_level(3)
             .flag("-fno-strict-aliasing")

@@ -910,7 +910,7 @@ function commandItems(): CommandPaletteItem[] {
         {
             id: 'collection.export-to-folder',
             title: 'Export to Folder…',
-            subtitle: 'Export the current scope with format conversion and naming template',
+            subtitle: 'Copy selected files to a chosen folder with a preflight plan',
             category: 'Collections',
             kind: 'command',
             keywords: ['export', 'save', 'folder', 'convert', 'deliver', 'output'],
