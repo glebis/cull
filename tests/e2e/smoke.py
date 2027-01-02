@@ -490,7 +490,9 @@ def test_search_and_command_palette(page: Page) -> None:
     set_search_value(page, "landscape 4 stars")
     press(page, "Enter")
     expect(page.locator(".parsed-rules")).to_be_visible(timeout=5_000)
-    expect(page.locator(".parsed-rules")).to_contain_text("Parsed as:")
+    expect(page.locator(".filter-summary")).to_be_visible()
+    page.get_by_role("button", name="Edit filters").click()
+    expect(page.get_by_role("button", name="Hide filters")).to_be_visible()
     expect(page.locator(".save-btn")).to_be_visible()
 
     page.locator(".command-input").press("Escape")
@@ -1475,7 +1477,9 @@ def test_search_nl_query(page: Page) -> None:
     set_search_value(page, "5 stars portrait")
     press(page, "Enter")
     expect(page.locator(".parsed-rules")).to_be_visible(timeout=5_000)
-    expect(page.locator(".parsed-rules")).to_contain_text("Parsed as:")
+    expect(page.locator(".filter-summary")).to_be_visible()
+    page.get_by_role("button", name="Edit filters").click()
+    expect(page.get_by_role("button", name="Hide filters")).to_be_visible()
 
     # Save button should be visible
     expect(page.locator(".save-btn")).to_be_visible()

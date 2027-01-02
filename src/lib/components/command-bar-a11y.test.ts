@@ -25,7 +25,7 @@ describe('command bar button labeling contract (UX-06)', () => {
     it('labels the close button distinctly', () => {
         const close = attrsForButton('close-btn');
         expect(close).toContain('aria-label="Close search"');
-        expect(close).toContain('title="Close search"');
+        expect(close).toContain('title="Close search (Esc)"');
     });
 
     it('labels the collapsed-pill close button', () => {
@@ -40,11 +40,17 @@ describe('command bar button labeling contract (UX-06)', () => {
         const closeBlock = bar.match(/<button[^>]*class="close-btn"[\s\S]*?<\/button>/)![0];
         expect(clearBlock).not.toBe(closeBlock);
         expect(clearBlock.includes('⌫')).toBe(true);
-        expect(closeBlock.includes('×')).toBe(true);
+        expect(closeBlock.includes('closeGlyph')).toBe(true);
+    });
+
+    it('labels the language selector', () => {
+        expect(bar).toMatch(/<select class="locale-btn" aria-label="Dictation language"/);
+        expect(bar).not.toContain('esc-badge');
+        expect(bar).not.toContain('🎤');
     });
 
     it('gives every icon-only button in the bar an aria-label', () => {
-        for (const cls of ['clear-btn', 'close-btn', 'pill-close', 'mic-btn', 'locale-btn']) {
+        for (const cls of ['clear-btn', 'close-btn', 'pill-close', 'mic-btn']) {
             expect(attrsForButton(cls), `${cls} needs aria-label`).toContain('aria-label=');
         }
     });
