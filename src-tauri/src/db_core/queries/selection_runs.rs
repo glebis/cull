@@ -1189,7 +1189,7 @@ mod tests {
             width: 0.5,
             height: 0.5,
         };
-        db.store_detections("first", "yolo11m", &[dog.clone()])
+        db.store_detections("first", "yolo11m", std::slice::from_ref(&dog))
             .unwrap();
         db.store_detections("outside", "yolo11m", &[dog]).unwrap();
         db.store_vision_metadata(
