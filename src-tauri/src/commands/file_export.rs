@@ -61,6 +61,8 @@ pub struct Receipt {
     failed: usize,
     complete: bool,
     receipt_error: Option<String>,
+    free_bytes: Option<u64>,
+    blocked: Option<String>,
 }
 #[derive(Clone)]
 struct Entry {
@@ -243,6 +245,21 @@ fn verify_root(grant: &Grant) -> Res<()> {
     }
     Ok(())
 }
+#[cfg(unix)]
+fn free_space(path: &Path) -> Option<u64> {
+    use std::{ffi::CString, os::unix::ffi::OsStrExt};
+    let path = CString::new(path.as_os_str().as_bytes()).ok()?;
+    let mut data = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+    if unsafe { libc::statvfs(path.as_ptr(), data.as_mut_ptr()) } != 0 {
+        return None;
+    }
+    let data = unsafe { data.assume_init() };
+    Some((data.f_bavail as u64).saturating_mul(data.f_frsize as u64))
+}
+#[cfg(not(unix))]
+fn free_space(_: &Path) -> Option<u64> {
+    None
+}
 fn preview_dir(grant: &Grant, parts: &[String]) -> Res<PathBuf> {
     verify_root(grant)?;
     let mut path = grant.root.clone();
@@ -285,6 +302,17 @@ impl Plan {
         let ready = rows.iter().filter(|r| r.status == "ready").count();
         let saved = rows.iter().filter(|r| r.status == "saved").count();
         let failed = rows.iter().filter(|r| r.status == "failed").count();
+        let free_bytes = free_space(&self.grant.root);
+        let pending_bytes: u64 = rows
+            .iter()
+            .filter(|r| r.status == "ready")
+            .map(|r| r.bytes)
+            .sum();
+        let blocked = if ready > 0 && free_bytes.is_some_and(|b| b < pending_bytes) {
+            Some("Insufficient destination space for the remaining files".into())
+        } else {
+            None
+        };
         Receipt {
             id: self.id.clone(),
             destination: self.grant.root.to_string_lossy().into_owned(),
@@ -295,6 +323,8 @@ impl Plan {
             failed,
             complete: ready == 0 && failed == 0,
             receipt_error: None,
+            free_bytes,
+            blocked,
         }
     }
 }
@@ -307,16 +337,19 @@ fn source_session_for(
     // session root in c1.versions.source. Match the root fingerprint against
     // recorded source path ancestors, never arbitrary collection names.
     let metadata = db.get_vision_metadata(id).map_err(err)?;
+    Ok(verified_session(&metadata, current))
+}
+fn verified_session(metadata: &[(String, String, String)], current: &Path) -> Option<String> {
     let sources: HashSet<_> = metadata
         .iter()
         .filter(|(k, _, s)| k == "c1.versions" && s.starts_with("capture-one-"))
         .map(|(_, _, s)| s.as_str())
         .collect();
     if sources.is_empty() {
-        return Ok(None);
+        return None;
     }
     let mut paths = vec![current.to_path_buf()];
-    for (key, value, source) in &metadata {
+    for (key, value, source) in metadata {
         if key == "capture_one" && source == "capture_one" {
             if let Ok(v) = serde_json::from_str::<serde_json::Value>(value) {
                 if let Some(path) = v.get("path").and_then(|v| v.as_str()) {
@@ -332,8 +365,8 @@ fn source_session_for(
                 continue;
             }
             let key = format!(
-                "capture-one-{:x}",
-                Sha256::digest(root.to_string_lossy().as_bytes())
+                "capture-one-{}",
+                hex::encode(Sha256::digest(root.to_string_lossy().as_bytes()))
             );
             if sources.contains(key.as_str())
                 && path
@@ -346,14 +379,14 @@ fn source_session_for(
             }
         }
     }
-    Ok(if roots.len() == 1 {
+    if roots.len() == 1 {
         roots
             .into_iter()
             .next()
             .and_then(|p| p.file_name().and_then(|n| n.to_str()).map(str::to_owned))
     } else {
         None
-    })
+    }
 }
 #[cfg(target_os = "macos")]
 fn capture_date(path: &Path) -> Option<chrono::NaiveDate> {
@@ -562,7 +595,6 @@ fn publish(grant: &Grant, entry: &Entry) -> Res<()> {
     use std::{
         ffi::CString,
         os::unix::{
-            ffi::OsStrExt,
             fs::{MetadataExt, OpenOptionsExt},
             io::{AsRawFd, FromRawFd},
         },
@@ -725,6 +757,9 @@ pub async fn run_file_export_next(state: State<'_, AppState>, plan_id: String) -
         if p.running {
             return Err("Export is already running".into());
         }
+        if let Some(reason) = p.receipt().blocked {
+            return Err(reason);
+        }
         // Any invalid preflight row blocks the entire initial plan; users must
         // explicitly fix scope/metadata rather than silently skip files.
         if p.entries
@@ -871,7 +906,7 @@ mod tests {
             },
             parts: vec!["20260607 Event".into(), "Originals".into()],
             name: "source.jpg".into(),
-            digest: format!("{:x}", Sha256::digest(b"original")),
+            digest: hex::encode(Sha256::digest(b"original")),
         };
         assert!(publish(&g, &e).is_ok());
         let target = PathBuf::from(&e.row.destination);
@@ -908,5 +943,59 @@ mod tests {
             candidate(temp.path(), "frame", "jpg", &mut used).unwrap(),
             "frame_3.jpg"
         );
+    }
+    #[test]
+    fn source_session_requires_unique_import_fingerprint() {
+        let root = Path::new("/Archive/20260607 Event");
+        let p = root.join("Capture/frame.RAF");
+        let make = |path: &Path| {
+            format!(
+                "capture-one-{}",
+                hex::encode(Sha256::digest(path.to_string_lossy().as_bytes()))
+            )
+        };
+        let rows = vec![("c1.versions".into(), "[]".into(), make(root))];
+        assert_eq!(
+            verified_session(&rows, &p).as_deref(),
+            Some("20260607 Event")
+        );
+        assert_eq!(
+            verified_session(
+                &rows,
+                Path::new("/Archive/20260607 Other/Capture/frame.RAF")
+            ),
+            None
+        );
+        assert_eq!(
+            verified_session(&rows, &root.join("Output/frame.RAF")),
+            None
+        );
+        assert_eq!(verified_session(&[], &p), None);
+    }
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn reads_real_exif_camera_date_not_import_time() {
+        use image::{codecs::jpeg::JpegEncoder, ImageEncoder};
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("date.jpg");
+        // IFD0 ExifIFD pointer (26); Exif IFD DateTimeOriginal ASCII (44).
+        let mut exif = vec![
+            73, 73, 42, 0, 8, 0, 0, 0, 1, 0, 105, 135, 4, 0, 1, 0, 0, 0, 26, 0, 0, 0, 0, 0, 0, 0,
+            1, 0, 3, 144, 2, 0, 20, 0, 0, 0, 44, 0, 0, 0, 0, 0, 0, 0,
+        ];
+        exif.extend(b"2026:06:07 23:59:58\0");
+        let mut bytes = Vec::new();
+        let mut encoder = JpegEncoder::new(&mut bytes);
+        encoder.set_exif_metadata(exif).unwrap();
+        encoder.encode_image(&image::RgbImage::new(8, 8)).unwrap();
+        fs::write(&path, bytes).unwrap();
+        assert_eq!(
+            capture_date(&path),
+            chrono::NaiveDate::from_ymd_opt(2026, 6, 7)
+        );
+        image::RgbImage::new(8, 8)
+            .save(tmp.path().join("no-date.jpg"))
+            .unwrap();
+        assert!(capture_date(&tmp.path().join("no-date.jpg")).is_none());
     }
 }

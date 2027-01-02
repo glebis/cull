@@ -16,7 +16,7 @@
     let destroyed=false;
     const cards=$derived($images.filter(i=>ids.includes(i.image.id)).slice(0,8));
     const groups=$derived(groupExportPaths(plan?.rows??[]));
-    const canExport=$derived(!!plan && !plan.failed && plan.ready>0 && !running && !busy);
+    const canExport=$derived(!!plan && !plan.failed && !plan.blocked && plan.ready>0 && !running && !busy);
     const tokens=[
         ['Source session','{source_session}'], ['Session','{session}'],['Collection','{collection}'],['Source folder','{source_folder}'],
         ['Capture date','{capture_date:yyyyMMdd}'],['Session date','{session_date:yyyyMMdd}'],['Export date','{export_date:yyyyMMdd}'],
@@ -93,7 +93,7 @@
 <div class="file-export" class:modal>
     <div class="workspace">
         <main class="content" aria-label="Export source and receipt">
-            <header><div><h2>Export files</h2><p>{ids.length ? `${ids.length} images · ${scope}` : 'Select images in Grid first.'}</p></div>
+            <header><div><h2>Export files</h2><p>{ids.length ? `${ids.length} ${ids.length===1?'image':'images'} · ${scope}` : 'Select images in Grid first.'}</p></div>
                 {#if onproof}<button class="quiet" disabled={running} onclick={onproof}>Create proof PDF / slides</button>{/if}
                 {#if onclose}<button aria-label="Close export" disabled={running} onclick={onclose}>Close</button>{/if}
             </header>
@@ -112,6 +112,8 @@
                 <section class="summary" aria-label="Export preflight">
                     <h3>Preflight</h3>
                     <p>{plan.ready} ready · {plan.failed} need attention · {displayBytes(plan.bytes)}</p>
+                    <p>{plan.free_bytes===null?'Free space unavailable':'Free space: '+displayBytes(plan.free_bytes)}</p>
+                    {#if plan.blocked}<p class="warning" role="alert">{plan.blocked}</p>{/if}
                     {#each groups as group (group.path)}
                         <div class="path-row"><span>{group.path}<small>{group.example}</small></span><strong>{group.count}</strong></div>
                     {/each}
@@ -167,7 +169,7 @@
                 <label class="token-row"><span>Insert variable</span><select aria-label="Insert folder variable" onchange={e=>{if(e.currentTarget.value)insertToken(e.currentTarget.value);e.currentTarget.value=''}}>
                     <option value="">Choose variable…</option>{#each tokens as [label,value]}<option {value}>{label}</option>{/each}
                 </select></label>
-                <p class="hint">Use / between folder levels. Source session and capture date require verified metadata; missing values block preflight.</p>
+                <p class="hint">Use / between folder levels. Source session uses verified Capture One import provenance; capture date uses camera-local EXIF. Missing values block preflight. Use Job for an explicit label.</p>
                 {#if (template+naming).includes('{job}')}<label>Job name<input bind:value={job} oninput={invalidate} placeholder="Enter shoot or client name"/></label>{/if}
                 <label>File names <input aria-label="Filename template" bind:value={naming} oninput={invalidate}/></label>
                 <p class="hint">Keep both when a filename exists. Preview resolves the exact names; no overwriting originals or exports.</p>

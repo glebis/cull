@@ -344,8 +344,13 @@ def test_compare_shift_period_cycles_to_image_only(page: Page) -> None:
 
 
 def test_export_shift_period_cycles_to_image_only(page: Page) -> None:
+    press(page, "Meta+1")
+    press(page, "Home")
+    if page.locator(".thumb.focused").get_attribute("aria-selected") != "true":
+        press(page, "Space")
     press(page, "Meta+7")
     wait_mode(page, "export")
+    page.get_by_role("button", name="Create proof PDF / slides").click()
     expect(page.locator(".master-panel")).to_be_visible(timeout=10_000)
     expect(page.locator(".preview-card").first).to_be_visible(timeout=10_000)
 
@@ -3402,13 +3407,16 @@ def test_review_shell(page: Page) -> None:
     page.get_by_role("button", name="Lineage", exact=False).click()
     wait_mode(page, "lineage")
     dispatch_key(page, "7", meta=True)
-    expect(page.get_by_text("Preview only. Select images in Grid to export them.")).to_be_visible()
-    expect(page.get_by_role("button",name=re.compile("^Export (set|PDF)$"))).to_be_disabled()
+    expect(page.get_by_text("Select images in Grid first.")).to_be_visible()
+    expect(page.get_by_role("button",name="Preview destinations")).to_be_disabled()
+    page.get_by_role("button",name="Create proof PDF / slides").click()
+    expect(page.get_by_text("Select images in Grid to create a proof.")).to_be_visible()
+    expect(page.get_by_role("button",name="Create proof PDF")).to_be_disabled()
     press(page, "Meta+1")
     press(page, "Home")
     press(page, "Space")
     dispatch_key(page, "7", meta=True)
-    expect(page.get_by_text("Exporting from 1 selected image")).to_be_visible()
+    expect(page.get_by_text("1 image · Selected images", exact=True)).to_be_visible()
     for failure in (False, True):
         wait_for_app(page, URL + ("?privacyError=1" if failure else ""))
         press(page, "Meta+Shift+P")

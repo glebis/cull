@@ -10,7 +10,7 @@ export interface FileExportRow {
 }
 export interface FileExportReceipt {
     id:string;destination:string;rows:FileExportRow[];ready:number;bytes:number;
-    saved:number;failed:number;complete:boolean;receipt_error:string|null;
+    saved:number;failed:number;complete:boolean;receipt_error:string|null;free_bytes:number|null;blocked:string|null;
 }
 export const chooseFileExportFolder=()=>invoke<Destination|null>('choose_file_export_folder');
 export const previewFileExport=(request:FileExportRequest)=>invoke<FileExportReceipt>('preview_file_export',{request});
