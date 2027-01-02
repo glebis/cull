@@ -187,6 +187,31 @@ impl FilterNode {
         }
     }
 
+    pub(crate) fn content_rank(&self) -> Option<(String, Vec<SqlValue>)> {
+        match self {
+            FilterNode::Rule {
+                field: Field::SearchText,
+                op: RuleOp::Contains | RuleOp::Eq,
+                value: FilterValue::String(term),
+            } if !term.trim().is_empty() => {
+                let (predicate, params) = indexed_content_predicate(term);
+                Some((format!("CASE WHEN {predicate} THEN 1 ELSE 0 END"), params))
+            }
+            FilterNode::Group { children, .. } => {
+                let mut expressions = Vec::new();
+                let mut params = Vec::new();
+                for child in children {
+                    if let Some((expression, bind)) = child.content_rank() {
+                        expressions.push(expression);
+                        params.extend(bind);
+                    }
+                }
+                (!expressions.is_empty()).then(|| (expressions.join(" + "), params))
+            }
+            _ => None,
+        }
+    }
+
     pub fn to_sql_clause(&self) -> std::result::Result<(String, Vec<SqlValue>), String> {
         match self {
             FilterNode::Group { op, children } => {
@@ -516,6 +541,107 @@ fn catalog_field_clause(
     }
 }
 
+fn literal_like_pattern(term: &str) -> String {
+    let escaped = term
+        .trim()
+        .replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_");
+    format!("%{escaped}%")
+}
+
+/// Search stored content separately from filename and generator metadata.
+/// Never runs analysis, downloads weights, or probes unindexed originals.
+fn indexed_content_predicate(term: &str) -> (String, Vec<SqlValue>) {
+    let sql = r"(
+        EXISTS (
+            SELECT 1 FROM image_metadata im
+            WHERE im.image_id = i.id
+              AND im.value LIKE ? ESCAPE '\'
+        )
+        OR EXISTS (
+            SELECT 1 FROM image_tags it
+            JOIN tags t ON t.id = it.tag_id
+            WHERE it.image_id = i.id
+              AND (t.name LIKE ? ESCAPE '\' OR t.normalized_name LIKE ? ESCAPE '\')
+        )
+        OR EXISTS (
+            SELECT 1 FROM media_assets ma
+            JOIN pdf_pages pp ON pp.media_asset_id = ma.id
+            WHERE ma.primary_image_id = i.id
+              AND pp.extracted_text LIKE ? ESCAPE '\'
+        )
+        OR EXISTS (
+            SELECT 1 FROM catalog_field_values cv
+            WHERE cv.subject_type = 'image' AND cv.subject_id = i.id
+              AND cv.status = 'approved' AND cv.display_value LIKE ? ESCAPE '\'
+        )
+        OR EXISTS (
+            SELECT 1 FROM detections d
+            WHERE d.image_id = i.id AND d.model_name IN ('yolov8m', 'yolo11m')
+              AND (lower(d.class_name) = ? OR lower(d.class_name) || 's' = ?
+                OR (d.class_name = 'person' AND ? = 'people')
+                OR (d.class_name = 'bus' AND ? = 'buses'))
+        )
+    )";
+    let mut params: Vec<_> =
+        std::iter::repeat_n(SqlValue::Text(literal_like_pattern(term)), 5).collect();
+    params.extend(std::iter::repeat_n(
+        SqlValue::Text(term.trim().to_ascii_lowercase()),
+        4,
+    ));
+    (sql.to_string(), params)
+}
+
+/// One literal text predicate for Grid, smart collections and Selection Mode.
+/// The caller provides its existing file-path predicate, to preserve scope.
+pub(crate) fn indexed_search_predicate(
+    term: &str,
+    path_predicate: &str,
+) -> (String, Vec<SqlValue>) {
+    if term.trim().is_empty() {
+        return ("1=1".to_string(), vec![]);
+    }
+
+    let (content, content_params) = indexed_content_predicate(term);
+    let sql = format!(
+        r"(
+        {path_predicate}
+        OR COALESCE(i.source_label, '') LIKE ? ESCAPE '\'
+        OR COALESCE(i.ai_prompt, '') LIKE ? ESCAPE '\'
+        OR COALESCE(i.raw_metadata, '') LIKE ? ESCAPE '\'
+        OR EXISTS (
+            SELECT 1 FROM image_metadata im
+            WHERE im.image_id = i.id AND im.key LIKE ? ESCAPE '\'
+        )
+        OR EXISTS (
+            SELECT 1 FROM image_tags it
+            WHERE it.image_id = i.id AND it.source LIKE ? ESCAPE '\'
+        )
+        OR EXISTS (
+            SELECT 1 FROM generation_runs gr
+            WHERE gr.id = i.generation_run_id
+              AND (
+                gr.prompt LIKE ? ESCAPE '\'
+                OR gr.negative_prompt LIKE ? ESCAPE '\'
+                OR gr.provider LIKE ? ESCAPE '\'
+                OR gr.model LIKE ? ESCAPE '\'
+                OR gr.raw_metadata_json LIKE ? ESCAPE '\'
+              )
+        )
+        OR EXISTS (
+            SELECT 1 FROM media_assets ma
+            WHERE ma.primary_image_id = i.id AND ma.title LIKE ? ESCAPE '\'
+        )
+        OR {content}
+    )"
+    );
+    let mut params: Vec<_> =
+        std::iter::repeat_n(SqlValue::Text(literal_like_pattern(term)), 12).collect();
+    params.extend(content_params);
+    (sql, params)
+}
+
 fn text_search_clause(
     op: &RuleOp,
     value: &FilterValue,
@@ -526,58 +652,10 @@ fn text_search_clause(
     if term.trim().is_empty() {
         return Ok(("1=1".to_string(), vec![]));
     }
-
-    let sql = "(
-        f.path LIKE ?
-        OR i.ai_prompt LIKE ?
-        OR i.raw_metadata LIKE ?
-        OR EXISTS (
-            SELECT 1 FROM image_metadata im
-            WHERE im.image_id = i.id
-              AND (im.key LIKE ? OR im.value LIKE ?)
-        )
-        OR EXISTS (
-            SELECT 1 FROM image_tags it
-            JOIN tags t ON t.id = it.tag_id
-            WHERE it.image_id = i.id
-              AND (
-                t.name LIKE ?
-                OR t.normalized_name LIKE ?
-                OR it.source LIKE ?
-              )
-        )
-        OR EXISTS (
-            SELECT 1 FROM generation_runs gr
-            WHERE gr.id = i.generation_run_id
-              AND (
-                gr.prompt LIKE ?
-                OR gr.negative_prompt LIKE ?
-                OR gr.provider LIKE ?
-                OR gr.model LIKE ?
-                OR gr.raw_metadata_json LIKE ?
-              )
-        )
-        OR EXISTS (
-            SELECT 1 FROM media_assets ma
-            WHERE ma.primary_image_id = i.id
-              AND ma.title LIKE ?
-        )
-        OR EXISTS (
-            SELECT 1 FROM media_assets ma
-            JOIN pdf_pages pp ON pp.media_asset_id = ma.id
-            WHERE ma.primary_image_id = i.id
-              AND pp.extracted_text LIKE ?
-        )
-    )";
-
-    let pattern = format!("%{}%", term.trim());
-    let params = std::iter::repeat(SqlValue::Text(pattern))
-        .take(15)
-        .collect();
-
+    let (sql, params) = indexed_search_predicate(term, r"COALESCE(f.path, '') LIKE ? ESCAPE '\'");
     match op {
-        RuleOp::Contains | RuleOp::Eq => Ok((sql.to_string(), params)),
-        RuleOp::NotContains | RuleOp::Neq => Ok((format!("NOT {}", sql), params)),
+        RuleOp::Contains | RuleOp::Eq => Ok((sql, params)),
+        RuleOp::NotContains | RuleOp::Neq => Ok((format!("NOT {sql}"), params)),
         _ => Err(format!("Unsupported operator {:?} for search_text", op)),
     }
 }
@@ -913,8 +991,10 @@ mod tests {
         assert!(sql.contains("generation_runs"), "sql: {}", sql);
         assert!(sql.contains("media_assets"), "sql: {}", sql);
         assert!(sql.contains("pdf_pages"), "sql: {}", sql);
-        assert_eq!(params.len(), 15);
-        assert!(params.iter().all(|p| match p {
+        assert!(sql.contains("detections"));
+        assert!(sql.contains("catalog_field_values"));
+        assert_eq!(params.len(), 21);
+        assert!(params[..17].iter().all(|p| match p {
             SqlValue::Text(text) => text == "%astra%",
             _ => false,
         }));
