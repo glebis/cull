@@ -209,7 +209,7 @@ draft (tasks `imageview-m2u`, `imageview-b1k`). Parsing lives in
 4. `Home` resets zoom to 1×
 5. `Escape` returns to Grid
 6. Double-click returns to Grid
-7. Bottom overlay shows filename, dimensions, format, zoom%
+7. Bottom overlay shows filename, dimensions and zoom%; explicit format appears only if it differs from the filename extension (normalized JPG/JPEG, TIF/TIFF)
 8. When generation metadata exists, prompt + provider/model/seed tags show
 
 ### S04 — Compare mode
@@ -263,6 +263,7 @@ draft (tasks `imageview-m2u`, `imageview-b1k`). Parsing lives in
 3. Press `u` → badge cleared
 4. Works in Grid, Loupe, Compare, Canvas
 5. Undo reverts the decision
+6. In Loupe a successful Accept advances exactly once to the next visible photo, if one exists. Return to the accepted photo before clearing/reverting its decision. Reject hides it when rejected images are excluded; no neighboring decision is changed.
 
 ---
 
@@ -363,7 +364,8 @@ draft (tasks `imageview-m2u`, `imageview-b1k`). Parsing lives in
 1. Press `c` in Loupe → crop overlay appears
 2. Drag handles to adjust crop area
 3. `Enter` applies crop
-4. `Escape` cancels crop
+4. `Escape` cancels crop, preserving the original photo and keeping Loupe open
+5. Right-click and macOS Control-click neither start nor change a crop draft; the ordinary image context menu is suppressed while cropping and works again when crop is exited
 
 ### S25 — Rotation (Loupe)
 1. Press `[` → image rotates 90° counter-clockwise

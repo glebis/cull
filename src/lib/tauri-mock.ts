@@ -106,6 +106,7 @@ function mockThumbnailPath(i: number): string {
 function makeMockImage(i: number) {
   const develop = typeof window !== 'undefined' && new URLSearchParams(location.search).has('developFixture') && i < 2;
   const fullJpeg = develop && i === 1 && new URLSearchParams(location.search).has('fullJpeg');
+  const mismatchedFormat = typeof window !== 'undefined' && i === 1 && new URLSearchParams(location.search).has('loupeFormatMismatch');
   const selection: MockSelectionState | null = i > 0 && i % 3 === 0 ? {
     image_id: `img-${i}`,
     project_id: null,
@@ -119,7 +120,7 @@ function makeMockImage(i: number) {
       sha256_hash: `hash${i}`,
       width: fullJpeg ? 11648 : 1920,
       height: fullJpeg ? 8736 : 1080,
-      format: develop ? (i === 0 ? 'raf' : 'jpg') : 'png',
+      format: develop ? (i === 0 ? 'raf' : 'jpg') : mismatchedFormat ? 'jpg' : 'png',
       file_size: 2048000,
       created_at: '2026-01-01',
       imported_at: '2026-05-01',
