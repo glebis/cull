@@ -16,9 +16,9 @@ describe('export presentation modes', () => {
         expect(exportSource).toContain('class:images-only={imageOnly}');
         expect(exportSource).toContain('{#if !imageOnly}');
         expect(exportSource).toContain('class="image-only-grid"');
-        expect(exportSource).toContain('{#each selectedImages as selectedImage}');
+        expect(exportSource).toContain('{#each selectedImages as selectedImage (selectedImage.image.id)}');
         expect(exportSource).toContain('alt=""');
-        expect(exportSource).toContain('.export-view.images-only .export-toolbar');
-        expect(exportSource).toContain('.export-view.images-only .preview-label');
+        const imageOnlyBranch = exportSource.split('{:else if selectionComplete && manifest}')[1].split('{:else}')[0];
+        expect(imageOnlyBranch).not.toMatch(/<button|<select|preview-label|render-target/);
     });
 });

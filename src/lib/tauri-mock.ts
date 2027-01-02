@@ -1112,7 +1112,7 @@ const MOCK_HANDLERS: Record<string, (...args: any[]) => any> = {
       assets: args.imageIds.map((id: string) => ({
         id: `asset-${id}`,
         kind: 'source' as const,
-        uri: `cull://image/${id}`,
+        uri: `cull://images/${id}/original`,
         mime: 'image/png',
         width: 1920,
         height: 1080,
@@ -1124,9 +1124,9 @@ const MOCK_HANDLERS: Record<string, (...args: any[]) => any> = {
   },
 
   get_export_asset: (_: any, args: { uri: string }) => {
-    const idMatch = args.uri.match(/cull:\/\/image\/(.+)/);
+    const idMatch = args.uri.match(/cull:\/\/images\/([^/]+)\//);
     const id = idMatch?.[1] ?? 'unknown';
-    return { path: `/mock/export-${id}.png`, mime: 'image/png', width: 1920, height: 1080 };
+    return { path: `/mock/export-${id}.png`, mime: 'image/png', width: 800, height: 450 };
   },
 
   save_export_image: () => '/mock/exported-slide.png',

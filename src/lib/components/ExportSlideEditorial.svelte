@@ -16,6 +16,7 @@
 	class="editorial-slide"
 	style:width="{target.width}px"
 	style:height="{target.height}px"
+	style:--page-scale={Math.min(target.width, target.height) / 1000}
 	style:background={defaults.colors.background}
 	style:color={defaults.colors.foreground}
 	style:padding="{defaults.safe_area.top}px {defaults.safe_area.right}px {defaults.safe_area.bottom}px {defaults.safe_area.left}px"
@@ -24,9 +25,9 @@
 		<h1 class="headline">{slide.text.headline}</h1>
 	{/if}
 
-	<div class="divider" style:background={defaults.colors.accent}></div>
+	{#if slide.text.headline}<div class="divider" style:background={defaults.colors.accent}></div>{/if}
 
-	<div class="image-frame" style:border-color="{defaults.colors.accent}33">
+	<div class="image-frame">
 		<img
 			src={imageSrc}
 			alt={slide.metadata.alt || ''}
@@ -51,32 +52,32 @@
 		flex-direction: column;
 		align-items: center;
 		justify-content: center;
-		gap: 20px;
+		gap: calc(18px * var(--page-scale));
 		box-sizing: border-box;
 	}
 
 	.headline {
 		font-family: var(--font-serif);
-		font-size: 56px;
+		font-size: calc(40px * var(--page-scale));
 		font-weight: 700;
 		line-height: 1.15;
 		text-align: center;
 		margin: 0;
 		max-width: 90%;
+		overflow-wrap:anywhere;
 	}
 
 	.divider {
-		width: 60px;
-		height: 2px;
+		width: calc(55px * var(--page-scale));
+		height: calc(1.5px * var(--page-scale));
 		flex-shrink: 0;
 		margin: 4px 0;
 	}
 
 	.image-frame {
-		max-width: 80%;
-		max-height: 50%;
+		width: 88%;
+		height: 70%;
 		overflow: hidden;
-		border: 1px solid;
 		flex-shrink: 1;
 		min-height: 0;
 	}
@@ -84,27 +85,29 @@
 	.image-frame img {
 		width: 100%;
 		height: 100%;
-		object-fit: cover;
+		object-fit: contain;
 		display: block;
 	}
 
 	.body {
 		font-family: var(--font-serif);
-		font-size: 28px;
+		font-size: calc(22px * var(--page-scale));
 		font-weight: 400;
 		line-height: 1.6;
 		text-align: center;
 		margin: 0;
 		max-width: 85%;
+		overflow-wrap:anywhere;
 	}
 
 	.caption {
 		font-family: var(--font);
-		font-size: 16px;
+		font-size: calc(17px * var(--page-scale));
 		font-weight: 400;
-		text-transform: uppercase;
-		letter-spacing: 0.1em;
-		opacity: 0.5;
+		letter-spacing: 0;
+		opacity: 0.75;
+		overflow-wrap:anywhere;
+		max-width: 85%;
 		text-align: center;
 	}
 </style>

@@ -1,635 +1,306 @@
 <script lang="ts">
     import { exportImageOnly, images, selectedIds, showToast, zenMode } from '$lib/stores';
-    import { createExportManifest, getExportAsset, listExportPresets } from '$lib/export-api';
-    import type { ExportManifest, ExportTarget, PresetInfo } from '$lib/export-types';
-    import {
-        EXPORT_INTENTS,
-        EXPORT_LAYOUT_DENSITIES,
-        EXPORT_TARGET_OPTIONS,
-        PDF_TEMPLATE_OPTIONS,
-        buildExportMasterSummary,
-        describePdfTextAmount,
-        getExportIntent,
-        getExportLayoutDensity,
-        getExportTargetOption,
-        getPdfTemplateOption,
-        hasPdfOutput,
-        type ExportIntentId,
-        type ExportLayoutDensityId,
-        type ExportOutputKey,
-        type ExportSectionId,
-        type ExportTargetId,
-        type PdfLayout,
-        type PdfTemplateId,
-        type PdfTextAmount,
-        type SlideTemplate,
-    } from '$lib/export-master';
+    import { createExportManifest, getExportAsset } from '$lib/export-api';
+    import type { ExportManifest, Slide } from '$lib/export-types';
+    import { PROOF_TARGETS, proofTarget, orderProofManifest, type ProofTargetId, type ProofTemplate } from '$lib/proof-export';
     import { convertFileSrc, invoke } from '@tauri-apps/api/core';
+    import { revealItemInDir } from '@tauri-apps/plugin-opener';
     import { toPng } from 'html-to-image';
+    import { tick, untrack, onDestroy } from 'svelte';
     import { buildHtmlToImageOptions, formatExportError, imageSourceForExportAsset } from '$lib/export-renderer';
     import ExportSlideBleed from './ExportSlideBleed.svelte';
     import ExportSlideEditorial from './ExportSlideEditorial.svelte';
     import ExportSlideTerminal from './ExportSlideTerminal.svelte';
 
-    type TextField = 'headline' | 'body' | 'caption';
-    type PerImageText = Record<string, { headline: string; body: string; caption: string }>;
+    type TextField = keyof Slide['text'];
+    type TextOverrides = Record<string, Partial<Slide['text']>>;
 
-    const OUTPUT_OPTIONS: { id: ExportOutputKey; label: string; note: string }[] = [
-        { id: 'originals', label: 'Originals', note: 'Keep untouched source files in the set.' },
-        { id: 'web', label: 'Web', note: 'Website-ready files with predictable dimensions.' },
-        { id: 'social', label: 'Social', note: 'Frames for Instagram, Facebook, LinkedIn, and similar channels.' },
-        { id: 'pdf', label: 'PDF', note: 'Portfolio, lookbook, review, or contact-sheet document.' },
-        { id: 'contact', label: 'Contact sheet', note: 'Dense review pages with identifiers and ratings.' },
-        { id: 'csv', label: 'CSV', note: 'Metadata, filenames, ratings, captions, and decisions.' },
-    ];
-
-    let manifest: ExportManifest | null = $state(null);
-    let presets: PresetInfo[] = $state([]);
+    let loadedManifest: ExportManifest | null = $state(null);
     let imageSrcs: Record<string, string> = $state({});
-    let template: SlideTemplate = $state('editorial');
-    let densityId: ExportLayoutDensityId = $state('basic');
-    let intentId: ExportIntentId = $state('portfolio-pdf');
-    let selectedOutputs: ExportOutputKey[] = $state(['pdf', 'web', 'csv']);
-    let targetId: ExportTargetId = $state('portfolio-pdf');
-    let pdfTemplateId: PdfTemplateId = $state('artistic');
-    let pdfTextAmount: PdfTextAmount = $state('extended');
-    let pdfLayout: PdfLayout = $state('sequence spreads');
-    let pdfHtmlTemplate = $state(getPdfTemplateOption('artistic').htmlScaffold);
-    let openSections: ExportSectionId[] = $state([]);
-    let perImageText: PerImageText = $state({});
+    let template: ProofTemplate = $state('editorial');
+    let targetId: ProofTargetId = $state('portfolio_pdf');
+    let perImageText: TextOverrides = $state({});
     let exporting = $state(false);
-    let exportProgress = $state({ current: 0, total: 0, label: '' });
+    let progress = $state({ current: 0, total: 0, label: '' });
     let renderRefs: Record<string, HTMLDivElement> = $state({});
     let manifestRevision = 0;
     let manifestLoading = $state(false);
-    let manifestError = $state(false);
-    let selectedHereCount = $derived($images.filter(img=>$selectedIds.has(img.image.id)).length);
+    let manifestError = $state('');
+    let result = $state<{ title: string; path: string; detail: string; failed?: boolean } | null>(null);
+    let lastAttempted = '';
+    let destroyed = false;
+    let queueWidth = $state(0);
+    let textOpen = $state(false);
     let imageOnly = $derived($zenMode && $exportImageOnly);
 
-    let selectedImages = $derived(
-        $selectedIds.size > 0
-            ? $images.filter(img => $selectedIds.has(img.image.id))
-            : $images.slice(0, 10)
-    );
-    let activeDensity = $derived(getExportLayoutDensity(densityId));
-    let activeIntent = $derived(getExportIntent(intentId));
-    let activeTargetOption = $derived(getExportTargetOption(targetId));
-    let activePdfTemplate = $derived(getPdfTemplateOption(pdfTemplateId));
-    let selectedPreset = $derived(activeTargetOption.presetId);
-    let showPdfTemplate = $derived(hasPdfOutput(selectedOutputs));
-    let masterSummary = $derived(buildExportMasterSummary({
-        intentId,
-        targetId,
-        outputs: selectedOutputs,
-        pdfTemplateId,
-        pdfTextAmount,
-        pdfLayout,
-    }));
-
-    function getActiveTarget(): ExportTarget | undefined {
-        return manifest !== null ? manifest.targets[0] : undefined;
-    }
-    let activeTarget = $derived(getActiveTarget());
-
-    let imageOnlySrcByImageId = $derived.by(() => {
-        const srcs: Record<string, string> = {};
-        if (!manifest) return srcs;
-
-        manifest.source.image_ids.forEach((imageId, index) => {
-            const slide = manifest?.slides[index];
-            if (!slide) return;
-            srcs[imageId] = imageSrcs[slide.image.asset_id] ?? '';
+    let selectedImages = $derived.by(() => {
+        const seen = new Set<string>();
+        return $images.filter(img => {
+            const id = img.image.id;
+            if (!$selectedIds.has(id) || seen.has(id)) return false;
+            seen.add(id);
+            return true;
         });
-        return srcs;
     });
+    let selectionComplete = $derived($selectedIds.size > 0 && selectedImages.length === $selectedIds.size);
+    let selectionKey = $derived(JSON.stringify(selectedImages.map(img => img.image.id)));
+    let selectedTarget = $derived(proofTarget(targetId));
+    let manifest = $derived.by((): ExportManifest | null => loadedManifest && ({
+        ...loadedManifest,
+        slides: loadedManifest.slides.map((slide, i) => ({
+            ...slide,
+            text: {...slide.text, ...perImageText[loadedManifest!.source.image_ids[i]]},
+        })),
+    }));
+    let activeTarget = $derived(manifest?.targets[0]);
+    let previewScale = $derived(activeTarget
+        ? Math.min(1, Math.max(100, Math.min(340, (queueWidth || 360) - 28)) / activeTarget.width, 420 / activeTarget.height)
+        : .2);
+    let canExport = $derived(!exporting && !manifestLoading && !manifestError
+        && selectionComplete && !!manifest && !!activeTarget && !imageOnly);
+    let imageOnlySrcByImageId = $derived.by(() => Object.fromEntries(
+        loadedManifest?.source.image_ids.map((id, i) => [
+            id, imageSrcs[loadedManifest!.slides[i].image.asset_id] ?? '',
+        ]) ?? []
+    ));
 
-    let previewScale = $derived(
-        activeTarget ? Math.min(260 / activeTarget.width, 340 / activeTarget.height, 1) : 0.25
-    );
+    function imageLabel(path: string) { return path.split('/').pop() ?? 'image'; }
 
-    function sectionHidden(section: ExportSectionId) {
-        if (section === 'pdf-template' && showPdfTemplate) return false;
-        return activeDensity.hiddenSections.includes(section);
+    function getSlideText(id: string, index: number) {
+        return manifest?.slides[index]?.text ?? {...{ headline: '', body: '', caption: '' }, ...perImageText[id]};
     }
 
-    function sectionOpen(section: ExportSectionId) {
-        return openSections.includes(section);
+    function updateText(id: string, field: TextField, value: string) {
+        perImageText = {...perImageText, [id]: {...perImageText[id], [field]: value}};
     }
 
-    function toggleSection(section: ExportSectionId) {
-        if (openSections.includes(section)) {
-            openSections = openSections.filter(item => item !== section);
-        } else {
-            openSections = [...openSections, section];
-        }
-    }
-
-    function ensureSectionOpen(section: ExportSectionId) {
-        if (!openSections.includes(section)) {
-            openSections = [...openSections, section];
-        }
-    }
-
-    function applyDensity(nextId: ExportLayoutDensityId) {
-        const next = getExportLayoutDensity(nextId);
-        densityId = next.id;
-        openSections = [...next.openSections];
-    }
-
-    function applyIntent(nextId: ExportIntentId) {
-        const next = getExportIntent(nextId);
-        intentId = next.id;
-        selectedOutputs = [...next.outputs];
-        targetId = next.targetId;
-        template = next.slideTemplate;
-
-        if (next.pdfTemplateId) {
-            applyPdfTemplate(next.pdfTemplateId);
-        }
-
-        if (hasPdfOutput(next.outputs) && densityId !== 'basic') ensureSectionOpen('pdf-template');
-    }
-
-    function toggleOutput(output: ExportOutputKey) {
-        const next = selectedOutputs.includes(output)
-            ? selectedOutputs.filter(item => item !== output)
-            : [...selectedOutputs, output];
-        selectedOutputs = next.length > 0 ? next : ['web'];
-
-        if (output === 'pdf' && selectedOutputs.includes('pdf')) {
-            targetId = 'portfolio-pdf';
-        } else if (output === 'pdf' && targetId === 'portfolio-pdf') {
-            targetId = 'instagram-feed';
-        }
-    }
-
-    function applyTarget(nextId: ExportTargetId) {
-        targetId = nextId;
-        if (nextId === 'portfolio-pdf' && !selectedOutputs.includes('pdf')) {
-            selectedOutputs = [...selectedOutputs, 'pdf'];
-        }
-        if (nextId === 'portfolio-pdf' && densityId !== 'basic') ensureSectionOpen('pdf-template');
-    }
-
-    function applyPdfTemplate(nextId: PdfTemplateId) {
-        const next = getPdfTemplateOption(nextId);
-        pdfTemplateId = next.id;
-        pdfTextAmount = next.defaultTextAmount;
-        pdfLayout = next.defaultLayout;
-        pdfHtmlTemplate = next.htmlScaffold;
-        template = next.slideTemplate;
-    }
-
-    function imageLabel(path: string) {
-        return path.split('/').pop() ?? 'image';
-    }
-
-    function getSlideText(imageId: string, index: number) {
-        return perImageText[imageId] ?? manifest?.slides[index]?.text ?? { headline: '', body: '', caption: '' };
-    }
-
-    function applyPerImageText(nextManifest: ExportManifest): ExportManifest {
-        const slides = nextManifest.slides.map((slide, index) => {
-            const imageId = nextManifest.source.image_ids[index];
-            const override = perImageText[imageId];
-            if (!override) return slide;
-
-            return {
-                ...slide,
-                text: {
-                    ...slide.text,
-                    headline: override.headline || slide.text.headline,
-                    body: override.body || slide.text.body,
-                    caption: override.caption || slide.text.caption,
-                },
-            };
-        });
-
-        return { ...nextManifest, slides };
-    }
-
-    function updateImageText(imageId: string, field: TextField, value: string) {
-        const current = perImageText[imageId] ?? { headline: '', body: '', caption: '' };
-        perImageText = {
-            ...perImageText,
-            [imageId]: { ...current, [field]: value },
-        };
-
-        if (manifest) {
-            manifest = applyPerImageText(manifest);
-        }
-    }
-
-    async function loadPresets() {
-        presets = await listExportPresets();
-    }
-
-    async function buildManifest() {
+    async function buildManifest(ids: string[] = JSON.parse(selectionKey), preset = targetId, layout = template) {
         const revision = ++manifestRevision;
-        manifestError = false;
-        manifestLoading = selectedImages.length > 0;
-        manifest = null;
-        if(!selectedImages.length)return;
-        const imageIds = selectedImages.map(img => img.image.id);
-        try{
-            const nextManifest = await createExportManifest(imageIds, [selectedPreset], undefined, template);
+        manifestError = '';
+        loadedManifest = null;
+        imageSrcs = {};
+        if (!ids.length || !selectionComplete) { manifestLoading = false; return; }
+        manifestLoading = true;
+        try {
+            const next = orderProofManifest(await createExportManifest(ids, [preset], undefined, layout), ids, preset);
             const nextSrcs: Record<string, string> = {};
-            for (const asset of nextManifest.assets) {
-                if(revision!==manifestRevision)return;
-                if (asset.kind === 'source') {
-                    const resp = await getExportAsset(asset.uri, 'preview');
-                    nextSrcs[asset.id] = imageSourceForExportAsset(resp, convertFileSrc);
-                }
+            for (const asset of next.assets) {
+                if (destroyed || revision !== manifestRevision) return;
+                const response = await getExportAsset(asset.uri, 'preview');
+                const src = imageSourceForExportAsset(response, convertFileSrc);
+                if (!src) throw new Error('A selected preview is unavailable.');
+                nextSrcs[asset.id] = src;
             }
-            if(revision!==manifestRevision)return;
+            if (destroyed || revision !== manifestRevision) return;
             imageSrcs = nextSrcs;
-            manifest = applyPerImageText(nextManifest);
-        }catch{
-            if(revision===manifestRevision)manifestError=true;
-        }finally{
-            if(revision===manifestRevision)manifestLoading=false;
+            loadedManifest = next;
+        } catch (error) {
+            if (revision === manifestRevision && !destroyed) {
+                manifestError = formatExportError(error);
+            }
+        } finally {
+            if (revision === manifestRevision && !destroyed) manifestLoading = false;
         }
+    }
+
+    function proofStillCurrent(id: string, revision: number) {
+        return !destroyed && !imageOnly && manifestRevision === revision && loadedManifest?.id === id && selectionComplete;
     }
 
     async function exportSlides() {
-        if (exporting || manifestLoading || !manifest || !activeTarget || selectedHereCount===0) return;
-        const plan = manifest;
-        const target = activeTarget;
-        const elements = plan.slides.map(slide=>renderRefs[slide.id]);
-        if(elements.some(el=>!el)){
-            showToast('Wait for the export preview to finish loading.', { type: 'warning' });
-            return;
-        }
+        if (!canExport || !manifest || !activeTarget) return;
+        // A second attempt gets a new manifest/export folder. Partial and prior
+        // generated files are never silently overwritten on retry.
         exporting = true;
-        exportProgress = { current: 0, total: plan.slides.length + (target.mime === 'application/pdf' ? 1 : 0), label: 'Preparing export' };
-
+        const chosenKey = selectionKey;
+        const preset = targetId;
+        const layout = template;
+        result = null;
+        const pngPaths: string[] = [];
         try {
-            const pngPaths: string[] = [];
+            if (lastAttempted === manifest.id) {
+                await buildManifest(JSON.parse(chosenKey), preset, layout);
+                await tick();
+            }
+            if (destroyed || imageOnly || !manifest || !activeTarget || manifestLoading || manifestError
+                || !selectionComplete || selectionKey !== chosenKey || preset !== targetId || layout !== template) {
+                throw new Error(manifestError || 'The selected proof changed. Review it before saving.');
+            }
+            const plan = manifest;
+            const target = activeTarget;
+            const pdf = selectedTarget.pdf;
+            const revision = manifestRevision;
+            const elements = plan.slides.map(slide => renderRefs[slide.id]);
+            if (elements.some(el => !el?.isConnected)) throw new Error('Wait for the proof preview to finish loading.');
+            const ensureCurrent = () => {
+                if (!proofStillCurrent(plan.id, revision) || selectionKey !== chosenKey) {
+                    throw new Error('The proof selection changed; stopped before writing another file.');
+                }
+            };
+            lastAttempted = plan.id;
+            progress = { current: 0, total: plan.slides.length + (pdf ? 1 : 0), label: 'Preparing proof' };
             const pdfSlideIds: string[] = [];
-
             for (const [index, slide] of plan.slides.entries()) {
+                ensureCurrent();
                 const el = elements[index];
-                exportProgress = { ...exportProgress, current: index, label: `Rendering slide ${index + 1}` };
-
-                const dataUrl = await toPng(
-                    el,
-                    buildHtmlToImageOptions(target.width, target.height)
-                );
-
-                const base64 = dataUrl.split(',')[1];
+                const image = el.querySelector('img');
+                if (!image) throw new Error(`Page ${index + 1} has no preview image.`);
+                if (typeof image.decode === 'function') await image.decode();
+                if (!image.complete || !image.naturalWidth) throw new Error(`Page ${index + 1} preview could not be decoded.`);
+                progress = {...progress, label: `Rendering page ${index + 1}`};
+                const dataUrl = await toPng(el, buildHtmlToImageOptions(target.width, target.height));
+                const base64 = dataUrl.match(/^data:image\/png;base64,(.+)$/)?.[1];
+                if (!base64) throw new Error('The proof renderer did not return a PNG.');
+                ensureCurrent();
                 const path = await invoke<string>('save_export_image', {
-                    base64Data: base64,
-                    slideId: slide.id,
-                    targetId: target.id,
-                    manifestId: plan.id,
+                    base64Data: base64, slideId: slide.id, targetId: target.id, manifestId: plan.id,
                 });
                 pngPaths.push(path);
                 pdfSlideIds.push(slide.id);
-                exportProgress = { ...exportProgress, current: index + 1, label: `Saved slide ${index + 1}` };
+                progress = {...progress, current: index + 1, label: `Saved page ${index + 1}`};
             }
-
-            showToast(`Exported ${pngPaths.length} slides`, { type: 'success' });
-
-            if (target.mime === 'application/pdf' && pngPaths.length > 0) {
-                exportProgress = { ...exportProgress, current: plan.slides.length, label: 'Assembling PDF' };
-                const pdfPath = await invoke<string>('assemble_export_pdf', {
-                    slideIds: pdfSlideIds,
-                    widthPx: target.width,
-                    heightPx: target.height,
-                    manifestId: plan.id,
-                    targetId: target.id,
+            if (pdf) {
+                ensureCurrent();
+                progress = {...progress, label: 'Assembling raster PDF'};
+                const path = await invoke<string>('assemble_export_pdf', {
+                    slideIds: pdfSlideIds, widthPx: target.width, heightPx: target.height,
+                    manifestId: plan.id, targetId: target.id,
                 });
-                exportProgress = { ...exportProgress, current: exportProgress.total, label: 'PDF saved' };
-                showToast(`PDF saved: ${pdfPath.split('/').pop()}`, { type: 'success' });
+                result = { title: `Proof PDF · ${pngPaths.length} ${pngPaths.length === 1 ? 'page' : 'pages'}`,
+                    path, detail: 'PDF and its PNG pages saved in Cull’s export folder.' };
+            } else {
+                result = { title: `${pngPaths.length} PNG ${pngPaths.length === 1 ? 'slide' : 'slides'} saved`,
+                    path: pngPaths[0], detail: 'Saved in Cull’s export folder.' };
             }
-        } catch (e) {
-            showToast(`Export failed: ${formatExportError(e, exportProgress.label)}`, { type: 'error' });
+            showToast(result.title, { type: 'success' });
+        } catch (error) {
+            const message = formatExportError(error, progress.label || 'Proof');
+            result = { title: 'Proof export incomplete', path: pngPaths[0] ?? '',
+                detail: pngPaths.length ? `${message}. ${pngPaths.length} PNG ${pngPaths.length === 1 ? 'page was' : 'pages were'} saved.` : message,
+                failed: true };
+            showToast(result.detail, { type: 'error' });
         } finally {
             exporting = false;
-            exportProgress = { current: 0, total: 0, label: '' };
+            progress = { current: 0, total: 0, label: '' };
         }
     }
 
-    function handleExportLaunch() {
-        void exportSlides();
+    async function revealResult(path: string) {
+        try { await revealItemInDir(path); }
+        catch (error) { showToast(`Couldn’t reveal proof: ${formatExportError(error)}`, { type: 'error' }); }
     }
 
     $effect(() => {
-        loadPresets();
+        const key = selectionKey;
+        const complete = selectionComplete;
+        const preset = targetId;
+        const layout = template;
+        untrack(() => void buildManifest(complete ? JSON.parse(key) : [], preset, layout));
     });
 
-    $effect(() => {
-        void buildManifest();
-    });
-
+    function handleExportLaunch() { void exportSlides(); }
     $effect(() => {
         window.addEventListener('cull-export-launch', handleExportLaunch);
         return () => window.removeEventListener('cull-export-launch', handleExportLaunch);
     });
+    onDestroy(() => { destroyed = true; ++manifestRevision; });
 </script>
 
 <div class="export-view" class:images-only={imageOnly}>
     {#if !imageOnly}
         <div class="export-master">
-            <aside class="master-panel" aria-label="Export master">
-                <div class="master-header">
-                    <div>
-
-                        <h2>What are you making?</h2>
-                    </div>
-                    <button class="export-btn" onclick={exportSlides} disabled={exporting || manifestLoading || !manifest || selectedHereCount===0}>
-                        {exporting ? 'Exporting...' : activeTarget?.mime === 'application/pdf' ? 'Export PDF' : 'Export set'}
+            <aside class="master-panel" aria-label="Proof controls">
+                <header class="master-header">
+                    <h2>Proofs &amp; slides</h2>
+                    <p class="export-scope">{selectionComplete
+                        ? `${selectedImages.length} selected ${selectedImages.length === 1 ? 'image' : 'images'}`
+                        : $selectedIds.size > 0 ? 'Some selected images are not loaded. Return to Grid and select a visible set.'
+                        : 'Select images in Grid to create a proof.'}</p>
+                    <p class="preview-notice">Uses Cull’s 800 px image previews. Not full-resolution originals or Develop edits. One image per page or slide.</p>
+                    <button class="export-btn" onclick={exportSlides} disabled={!canExport}>
+                        {exporting ? 'Creating…' : selectedTarget.pdf ? 'Create proof PDF' : 'Save PNG slides'}
                     </button>
-                </div>
+                    <p class="destination">Saves in Cull’s export folder.{selectedTarget.pdf ? ' PNG pages are retained with the PDF.' : ''}</p>
+                </header>
 
-                <p class="export-scope">{selectedHereCount
-                    ? `Exporting from ${selectedHereCount} selected ${selectedHereCount===1?'image':'images'}`
-                    : 'Preview only. Select images in Grid to export them.'}</p>
-                {#if manifestError}<p class="export-scope" role="status">Couldn’t load the preview. <button onclick={()=>void buildManifest()}>Retry</button></p>{/if}
-                <div class="density-row" aria-label="Layout density">
-                    <span>Layout density</span>
-                    <div class="density-tabs">
-                        {#each EXPORT_LAYOUT_DENSITIES as density}
-                            <button
-                                class:active={densityId === density.id}
-                                title={density.description}
-                                onclick={() => applyDensity(density.id)}
-                            >
-                                {density.label}
-                            </button>
-                        {/each}
-                    </div>
-                </div>
-
-                <div class="answer-grid">
-                    {#each EXPORT_INTENTS as intent}
-                        <button
-                            class="answer-card"
-                            class:active={intentId === intent.id}
-                            onclick={() => applyIntent(intent.id)}
-                        >
-                            <span>{intent.label}</span>
-                            <small>{intent.prompt}</small>
+                <fieldset disabled={exporting}>
+                    <label class="control">
+                        <span>Output</span>
+                        <select bind:value={targetId}>
+                            {#each PROOF_TARGETS as option}
+                                <option value={option.id}>{option.label} · {option.width}×{option.height}</option>
+                            {/each}
+                        </select>
+                    </label>
+                    <label class="control">
+                        <span>Composition</span>
+                        <select bind:value={template}>
+                            <option value="editorial">Editorial</option>
+                            <option value="bleed">Full bleed · crops to fit</option>
+                            <option value="terminal">Terminal</option>
+                        </select>
+                    </label>
+                    <section class="text-section">
+                        <button class="text-toggle" onclick={() => textOpen = !textOpen} aria-expanded={textOpen} disabled={!selectionComplete || exporting}>
+                            <span>Page text</span><span>{textOpen ? '−' : '+'}</span>
                         </button>
-                    {/each}
-                </div>
-
-                <div class="block-stack">
-                    {#if !sectionHidden('outputs')}
-                        <section class="master-block" data-section="outputs">
-                            <button class="block-header" onclick={() => toggleSection('outputs')} aria-expanded={sectionOpen('outputs')}>
-                                <span>Outputs</span>
-                                <strong>{selectedOutputs.join(' + ')}</strong>
-                            </button>
-                            {#if sectionOpen('outputs')}
-                                <div class="block-body option-grid">
-                                    {#each OUTPUT_OPTIONS as output}
-                                        <label class="check-option">
-                                            <input
-                                                type="checkbox"
-                                                checked={selectedOutputs.includes(output.id)}
-                                                onchange={() => toggleOutput(output.id)}
-                                            />
-                                            <span>
-                                                <strong>{output.label}</strong>
-                                                <small>{output.note}</small>
-                                            </span>
-                                        </label>
-                                    {/each}
-                                </div>
-                            {/if}
-                        </section>
-                    {/if}
-
-                    {#if !sectionHidden('targets')}
-                        <section class="master-block" data-section="targets">
-                            <button class="block-header" onclick={() => toggleSection('targets')} aria-expanded={sectionOpen('targets')}>
-                                <span>Target formats</span>
-                                <strong>{activeTargetOption.label}</strong>
-                            </button>
-                            {#if sectionOpen('targets')}
-                                <div class="block-body target-grid">
-                                    {#each EXPORT_TARGET_OPTIONS as option}
-                                        <button
-                                            class="target-option"
-                                            class:active={targetId === option.id}
-                                            onclick={() => applyTarget(option.id)}
-                                        >
-                                            <span>{option.label}</span>
-                                            <strong>{option.width}×{option.height}</strong>
-                                            <small>{option.note}</small>
-                                        </button>
-                                    {/each}
-                                </div>
-                            {/if}
-                        </section>
-                    {/if}
-
-                    {#if !sectionHidden('pdf-template')}
-                        <section class="master-block" data-section="pdf-template">
-                            <button class="block-header" onclick={() => toggleSection('pdf-template')} aria-expanded={sectionOpen('pdf-template')}>
-                                <span>PDF HTML template</span>
-                                <strong>{activePdfTemplate.label}</strong>
-                            </button>
-                            {#if sectionOpen('pdf-template')}
-                                <div class="block-body pdf-template-grid">
-                                    <div class="template-options">
-                                        {#each PDF_TEMPLATE_OPTIONS as pdfOption}
-                                            <button
-                                                class="template-option"
-                                                class:active={pdfTemplateId === pdfOption.id}
-                                                onclick={() => applyPdfTemplate(pdfOption.id)}
-                                            >
-                                                <span>{pdfOption.label}</span>
-                                                <small>{pdfOption.description}</small>
-                                            </button>
-                                        {/each}
+                        {#if textOpen && selectionComplete}
+                            <div class="image-text-list">
+                                {#each selectedImages as img, i (img.image.id)}
+                                    {@const text = getSlideText(img.image.id, i)}
+                                    <div class="image-text-row">
+                                        <span class="image-name" title={img.path}>{i + 1}. {imageLabel(img.path)}</span>
+                                        <input aria-label={`Headline for ${imageLabel(img.path)}`} placeholder="Headline" value={text.headline}
+                                            oninput={e => updateText(img.image.id, 'headline', e.currentTarget.value)} />
+                                        <textarea aria-label={`Notes for ${imageLabel(img.path)}`} placeholder="Notes" value={text.body}
+                                            oninput={e => updateText(img.image.id, 'body', e.currentTarget.value)} rows="2"></textarea>
+                                        <input aria-label={`Caption for ${imageLabel(img.path)}`} placeholder="Caption" value={text.caption}
+                                            oninput={e => updateText(img.image.id, 'caption', e.currentTarget.value)} />
                                     </div>
-                                    <div class="template-editor">
-                                        <div class="compact-fields">
-                                            <label>
-                                                Text amount
-                                                <select
-                                                    value={pdfTextAmount}
-                                                    onchange={(e) => pdfTextAmount = e.currentTarget.value as PdfTextAmount}
-                                                >
-                                                    <option value="minimal">Minimal captions</option>
-                                                    <option value="standard">Standard notes</option>
-                                                    <option value="extended">Extended statements</option>
-                                                </select>
-                                            </label>
-                                            <label>
-                                                Page rhythm
-                                                <select
-                                                    value={pdfLayout}
-                                                    onchange={(e) => pdfLayout = e.currentTarget.value as PdfLayout}
-                                                >
-                                                    <option value="one image per page">One image per page</option>
-                                                    <option value="gallery grid">Gallery grid</option>
-                                                    <option value="sequence spreads">Sequence spreads</option>
-                                                    <option value="cover + chapters">Cover + chapters</option>
-                                                </select>
-                                            </label>
-                                        </div>
-                                        <label>
-                                            Editable HTML scaffold
-                                            <textarea bind:value={pdfHtmlTemplate} spellcheck="false"></textarea>
-                                        </label>
-                                    </div>
-                                </div>
-                            {/if}
-                        </section>
-                    {/if}
-
-                    {#if !sectionHidden('text')}
-                        <section class="master-block" data-section="text">
-                            <button class="block-header" onclick={() => toggleSection('text')} aria-expanded={sectionOpen('text')}>
-                                <span>Per-image text</span>
-                                <strong>{selectedImages.length} images</strong>
-                            </button>
-                            {#if sectionOpen('text')}
-                                <div class="block-body image-text-list">
-                                    {#each selectedImages as selectedImage, i}
-                                        {@const imageText = getSlideText(selectedImage.image.id, i)}
-                                        <div class="image-text-row">
-                                            <span class="image-index">{i + 1}</span>
-                                            <div class="image-text-fields">
-                                                <label>
-                                                    <span>{imageLabel(selectedImage.path)}</span>
-                                                    <input
-                                                        value={imageText.headline}
-                                                        placeholder="Headline"
-                                                        oninput={(e) => updateImageText(selectedImage.image.id, 'headline', e.currentTarget.value)}
-                                                    />
-                                                </label>
-                                                <input
-                                                    value={imageText.caption}
-                                                    placeholder="Caption"
-                                                    oninput={(e) => updateImageText(selectedImage.image.id, 'caption', e.currentTarget.value)}
-                                                />
-                                                <textarea
-                                                    value={imageText.body}
-                                                    placeholder="Notes or statement"
-                                                    oninput={(e) => updateImageText(selectedImage.image.id, 'body', e.currentTarget.value)}
-                                                ></textarea>
-                                            </div>
-                                        </div>
-                                    {/each}
-                                </div>
-                            {/if}
-                        </section>
-                    {/if}
-
-                    {#if !sectionHidden('metadata')}
-                        <section class="master-block" data-section="metadata">
-                            <button class="block-header" onclick={() => toggleSection('metadata')} aria-expanded={sectionOpen('metadata')}>
-                                <span>Metadata</span>
-                                <strong>CSV + captions</strong>
-                            </button>
-                            {#if sectionOpen('metadata')}
-                                <div class="block-body metadata-grid">
-                                    <label class="check-option">
-                                        <input type="checkbox" checked />
-                                        <span>
-                                            <strong>Include filenames and ratings</strong>
-                                            <small>Use Cull metadata in the manifest and contact sheets.</small>
-                                        </span>
-                                    </label>
-                                    <label class="check-option">
-                                        <input type="checkbox" checked />
-                                        <span>
-                                            <strong>Include alt text field</strong>
-                                            <small>Carry generated or edited alt text into the export manifest.</small>
-                                        </span>
-                                    </label>
-                                </div>
-                            {/if}
-                        </section>
-                    {/if}
-
-                    {#if !sectionHidden('advanced')}
-                        <section class="master-block" data-section="advanced">
-                            <button class="block-header" onclick={() => toggleSection('advanced')} aria-expanded={sectionOpen('advanced')}>
-                                <span>Advanced</span>
-                                <strong>{selectedPreset}</strong>
-                            </button>
-                            {#if sectionOpen('advanced')}
-                                <div class="block-body advanced-grid">
-                                    <label>
-                                        Slide renderer
-                                        <select value={template} onchange={(e) => template = e.currentTarget.value as SlideTemplate}>
-                                            <option value="bleed">Bleed</option>
-                                            <option value="editorial">Editorial</option>
-                                            <option value="terminal">Terminal</option>
-                                        </select>
-                                    </label>
-                                    <label>
-                                        Backend preset
-                                        <select value={targetId} onchange={(e) => applyTarget(e.currentTarget.value as ExportTargetId)}>
-                                            {#each EXPORT_TARGET_OPTIONS as option}
-                                                <option value={option.id}>{option.presetId}</option>
-                                            {/each}
-                                        </select>
-                                    </label>
-                                    <div class="preset-count">{presets.length} backend presets available</div>
-                                    {#if activeDensity.showPromptDrawer}
-                                        <textarea class="prompt-drawer" readonly value={pdfHtmlTemplate}></textarea>
-                                    {/if}
-                                </div>
-                            {/if}
-                        </section>
-                    {/if}
-                </div>
-            </aside>
-
-            <main class="export-queue" aria-label="Export preview queue">
-                <div class="queue-header">
-                    <div>
-                        <span class="eyebrow">Current preset</span>
-                        <h3>{activeIntent.label}</h3>
-                    </div>
-                    <div class="queue-summary">{masterSummary}</div>
-                </div>
-
-                {#if exporting && exportProgress.total > 0}
-                    <div class="export-progress" role="status" aria-live="polite">
-                        <span>{exportProgress.label}</span>
-                        <span>{exportProgress.current}/{exportProgress.total}</span>
-                        <div class="export-progress-track" role="progressbar" aria-valuemin="0" aria-valuemax={exportProgress.total} aria-valuenow={exportProgress.current}>
-                            <div class="export-progress-fill" style="width: {(exportProgress.current / exportProgress.total) * 100}%"></div>
-                        </div>
+                                {/each}
+                            </div>
+                        {/if}
+                    </section>
+                </fieldset>
+                {#if result}
+                    <div class="result" class:failed={result.failed} role="status">
+                        <strong>{result.title}</strong>
+                        <span>{result.detail}</span>
+                        {#if result.path}<button onclick={() => revealResult(result!.path)} class="secondary-btn">Reveal in Finder</button>{/if}
                     </div>
                 {/if}
+            </aside>
 
-                {#if selectedImages.length === 0}
-                    <div class="empty-state">
-                        <span class="empty-title">No images selected</span>
-                        <span class="empty-hint">Select images in the grid view, then switch to export</span>
+            <main class="export-queue" aria-label="Proof preview" bind:clientWidth={queueWidth}>
+                <header class="queue-header">
+                    <h3>Preview</h3>
+                    <span>{selectedTarget.pdf ? 'Raster PDF' : 'PNG'} · {selectedTarget.width}×{selectedTarget.height}</span>
+                </header>
+                {#if exporting && progress.total > 0}
+                    <div class="export-progress" role="status"><span>{progress.label}</span><progress max={progress.total} value={progress.current}></progress><span>{progress.current}/{progress.total}</span></div>
+                {/if}
+                {#if !selectionComplete}
+                    <div class="empty-state"><span class="empty-title">No proof to preview</span><span>Return to Grid and select the images you want to use.</span></div>
+                {:else if manifestError}
+                    <div class="empty-state" role="alert"><span class="empty-title">Couldn’t load the proof</span><span>{manifestError}</span>
+                        <button class="secondary-btn" onclick={() => void buildManifest()} disabled={exporting}>Retry</button>
                     </div>
                 {:else if manifest && activeTarget}
-                    <div class="preview-grid">
-                        {#each manifest.slides as slide, i}
+                    <div class="preview-grid" style:--page-width={`${activeTarget.width * previewScale}px`}>
+                        {#each manifest.slides as slide, i (manifest.id + ':' + slide.id)}
                             <div class="preview-card">
-                                <div class="preview-label">Slide {i + 1} · {activeTarget.width}×{activeTarget.height} · {describePdfTextAmount(pdfTextAmount)}</div>
-                                <div
-                                    class="preview-container"
-                                    style:width="{activeTarget.width * previewScale}px"
-                                    style:height="{activeTarget.height * previewScale}px"
-                                >
-                                    <div
-                                        class="render-target"
-                                        style:width="{activeTarget.width}px"
-                                        style:height="{activeTarget.height}px"
-                                        style:transform="scale({previewScale})"
-                                        style:transform-origin="top left"
-                                        bind:this={renderRefs[slide.id]}
-                                    >
+                                <div class="preview-label" title={selectedImages[i]?.path}>{i + 1}. {imageLabel(selectedImages[i]?.path ?? '')}</div>
+                                <div class="preview-container" style:width={`${activeTarget.width * previewScale}px`} style:height={`${activeTarget.height * previewScale}px`}>
+                                    <div class="render-target"
+                                        style:width={`${activeTarget.width}px`} style:height={`${activeTarget.height}px`}
+                                        style:transform={`scale(${previewScale})`} style:transform-origin="top left"
+                                        bind:this={renderRefs[slide.id]}>
                                         {#if template === 'bleed'}
-                                            <ExportSlideBleed {slide} defaults={manifest.defaults} target={activeTarget} imageSrc={imageSrcs[slide.image.asset_id] ?? ''} />
+                                            <ExportSlideBleed {slide} defaults={manifest.defaults} target={activeTarget} imageSrc={imageSrcs[slide.image.asset_id] ?? ''}/>
                                         {:else if template === 'editorial'}
-                                            <ExportSlideEditorial {slide} defaults={manifest.defaults} target={activeTarget} imageSrc={imageSrcs[slide.image.asset_id] ?? ''} />
+                                            <ExportSlideEditorial {slide} defaults={manifest.defaults} target={activeTarget} imageSrc={imageSrcs[slide.image.asset_id] ?? ''}/>
                                         {:else}
-                                            <ExportSlideTerminal {slide} defaults={manifest.defaults} target={activeTarget} imageSrc={imageSrcs[slide.image.asset_id] ?? ''} />
+                                            <ExportSlideTerminal {slide} defaults={manifest.defaults} target={activeTarget} imageSrc={imageSrcs[slide.image.asset_id] ?? ''}/>
                                         {/if}
                                     </div>
                                 </div>
@@ -637,518 +308,62 @@
                         {/each}
                     </div>
                 {:else}
-                    <div class="empty-state">
-                        <span class="empty-title">Loading...</span>
-                    </div>
+                    <div class="empty-state" role="status">Loading previews…</div>
                 {/if}
             </main>
         </div>
-    {:else if selectedImages.length === 0}
-        <div class="empty-state">
-            <span class="empty-title">No images selected</span>
-            <span class="empty-hint">Select images in the grid view, then switch to export</span>
-        </div>
-    {:else if manifest}
+    {:else if selectionComplete && manifest}
         <div class="image-only-grid">
-            {#each selectedImages as selectedImage}
+            {#each selectedImages as selectedImage (selectedImage.image.id)}
                 {@const src = imageOnlySrcByImageId[selectedImage.image.id] ?? ''}
-                {#if src}
-                    <img src={src} alt="" draggable="false" />
-                {/if}
+                {#if src}<img src={src} alt="" draggable="false" />{/if}
             {/each}
         </div>
     {:else}
-        <div class="empty-state">
-            <span class="empty-title">Loading...</span>
-        </div>
+        <div class="empty-state" role="status">{manifestError || (selectionComplete ? 'Loading previews…' : 'Select images in Grid to create a proof.')}</div>
     {/if}
 </div>
 
 <style>
-    .export-scope {color:var(--text-caption);margin:0 0 8px}
-    .export-view {
-        grid-area: main;
-        display: flex;
-        flex-direction: column;
-        min-width: 0;
-        min-height: 0;
-        overflow: hidden;
-        background: var(--bg);
-        color: var(--text);
-    }
-
-    .export-master {
-        flex: 1;
-        min-height: 0;
-        display: grid;
-        grid-template-columns: minmax(380px, 460px) minmax(0, 1fr);
-        border-top: 1px solid var(--border);
-    }
-
-    /* Image-only contract: .export-view.images-only .export-toolbar and .export-view.images-only .preview-label stay hidden. */
-    .export-view.images-only .master-panel,
-    .export-view.images-only .preview-label {
-        display: none;
-    }
-
-    .master-panel {
-        min-height: 0;
-        overflow-y: auto;
-        border-right: 1px solid var(--border);
-        background: var(--surface);
-    }
-
-    .master-header,
-    .queue-header {
-        display: flex;
-        align-items: flex-start;
-        justify-content: space-between;
-        gap: 16px;
-        padding: 16px;
-        border-bottom: 1px solid var(--border);
-    }
-
-    .master-header h2,
-    .queue-header h3 {
-        margin: 4px 0 0;
-        color: var(--text);
-        font-size: 16px;
-        line-height: 1.25;
-        letter-spacing: 0;
-    }
-
-
-    .export-btn {
-        flex: 0 0 auto;
-        background: var(--green);
-        color: var(--bg);
-        border: none;
-        font-family: var(--font);
-        font-size: 12px;
-        font-weight: 700;
-        padding: 8px 14px;
-        border-radius: var(--radius);
-        cursor: pointer;
-    }
-
-    .export-btn:disabled {
-        opacity: 0.45;
-        cursor: not-allowed;
-    }
-
-    .density-row {
-        display: grid;
-        grid-template-columns: auto 1fr;
-        align-items: center;
-        gap: 12px;
-        padding: 12px 16px;
-        border-bottom: 1px solid var(--border);
-        color: var(--text-secondary);
-        font-size: 11px;
-    }
-
-    .density-tabs {
-        display: grid;
-        grid-template-columns: repeat(4, minmax(0, 1fr));
-        gap: 2px;
-        padding: 2px;
-        border: 1px solid var(--border);
-        border-radius: var(--radius);
-        background: var(--bg);
-    }
-
-    .density-tabs button,
-    .answer-card,
-    .target-option,
-    .template-option,
-    .block-header {
-        font-family: var(--font);
-        cursor: pointer;
-    }
-
-    .density-tabs button {
-        min-width: 0;
-        border: none;
-        border-radius: 3px;
-        background: transparent;
-        color: var(--text-secondary);
-        padding: 6px 4px;
-        font-size: 11px;
-    }
-
-    .density-tabs button.active {
-        background: var(--border);
-        color: var(--text);
-    }
-
-    .answer-grid {
-        display: grid;
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-        gap: 8px;
-        padding: 16px;
-        border-bottom: 1px solid var(--border);
-    }
-
-    .answer-card {
-        min-height: 96px;
-        display: flex;
-        flex-direction: column;
-        gap: 8px;
-        text-align: left;
-        padding: 12px;
-        border: 1px solid var(--border);
-        border-radius: var(--radius);
-        background: var(--bg);
-        color: var(--text);
-    }
-
-    .answer-card.active,
-    .target-option.active,
-    .template-option.active {
-        border-color: var(--blue);
-        box-shadow: inset 0 0 0 1px var(--blue);
-    }
-
-    .answer-card span,
-    .target-option span,
-    .template-option span {
-        font-size: 12px;
-        font-weight: 700;
-        line-height: 1.3;
-    }
-
-    small {
-        color: var(--text-secondary);
-        font-size: 10px;
-        line-height: 1.45;
-    }
-
-    .block-stack {
-        display: flex;
-        flex-direction: column;
-    }
-
-    .master-block {
-        border-bottom: 1px solid var(--border);
-    }
-
-    .block-header {
-        width: 100%;
-        display: grid;
-        grid-template-columns: auto minmax(0, 1fr);
-        gap: 12px;
-        align-items: center;
-        text-align: left;
-        border: none;
-        background: transparent;
-        color: var(--text);
-        padding: 12px 16px;
-    }
-
-    .block-header span {
-        font-size: 12px;
-        font-weight: 700;
-    }
-
-    .block-header strong {
-        min-width: 0;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-        color: var(--text-secondary);
-        font-size: 10px;
-        font-weight: 400;
-        text-align: right;
-    }
-
-    .block-body {
-        padding: 0 16px 16px;
-    }
-
-    .option-grid,
-    .metadata-grid {
-        display: grid;
-        gap: 8px;
-    }
-
-    .check-option {
-        display: grid;
-        grid-template-columns: 18px minmax(0, 1fr);
-        gap: 10px;
-        padding: 10px;
-        border: 1px solid var(--border);
-        border-radius: var(--radius);
-        background: var(--bg);
-        color: var(--text);
-        font-size: 12px;
-    }
-
-    .check-option span {
-        display: grid;
-        gap: 3px;
-    }
-
-    input,
-    select,
-    textarea {
-        width: 100%;
-        min-width: 0;
-        box-sizing: border-box;
-        border: 1px solid var(--border);
-        border-radius: var(--radius);
-        background: var(--bg);
-        color: var(--text);
-        font-family: var(--font);
-        font-size: 11px;
-    }
-
-    input,
-    select {
-        min-height: 30px;
-        padding: 6px 8px;
-    }
-
-    input[type='checkbox'] {
-        width: 14px;
-        min-height: 14px;
-        margin-top: 2px;
-        accent-color: var(--blue);
-    }
-
-    textarea {
-        min-height: 84px;
-        resize: vertical;
-        padding: 8px;
-        line-height: 1.45;
-    }
-
-    .target-grid {
-        display: grid;
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-        gap: 8px;
-    }
-
-    .target-option,
-    .template-option {
-        display: grid;
-        gap: 6px;
-        text-align: left;
-        padding: 10px;
-        border: 1px solid var(--border);
-        border-radius: var(--radius);
-        background: var(--bg);
-        color: var(--text);
-    }
-
-    .target-option strong {
-        color: var(--orange);
-        font-size: 10px;
-    }
-
-    .pdf-template-grid {
-        display: grid;
-        grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);
-        gap: 10px;
-    }
-
-    .template-options,
-    .template-editor,
-    .image-text-fields,
-    .advanced-grid {
-        display: grid;
-        gap: 8px;
-    }
-
-    .compact-fields {
-        display: grid;
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-        gap: 8px;
-    }
-
-    label {
-        display: grid;
-        gap: 5px;
-        color: var(--text-secondary);
-        font-size: 10px;
-    }
-
-    .image-text-list {
-        display: grid;
-        gap: 10px;
-        max-height: 360px;
-        overflow-y: auto;
-        padding-right: 4px;
-    }
-
-    .image-text-row {
-        display: grid;
-        grid-template-columns: 24px minmax(0, 1fr);
-        gap: 10px;
-    }
-
-    .image-index {
-        display: grid;
-        place-items: center;
-        width: 24px;
-        height: 24px;
-        border: 1px solid var(--border);
-        border-radius: var(--radius);
-        color: var(--purple);
-        font-size: 10px;
-        font-weight: 700;
-    }
-
-    .preset-count {
-        color: var(--text-secondary);
-        font-size: 10px;
-    }
-
-    .prompt-drawer {
-        min-height: 140px;
-        color: var(--text-secondary);
-    }
-
-    .export-queue {
-        min-width: 0;
-        min-height: 0;
-        display: flex;
-        flex-direction: column;
-        overflow: hidden;
-        background: var(--bg);
-    }
-
-    .queue-summary {
-        max-width: 560px;
-        color: var(--text-secondary);
-        font-size: 11px;
-        line-height: 1.5;
-        text-align: right;
-    }
-
-    .export-progress {
-        display: grid;
-        grid-template-columns: 1fr auto;
-        gap: 6px 12px;
-        padding: 8px 16px;
-        border-bottom: 1px solid var(--border);
-        color: var(--text-secondary);
-        font-size: 11px;
-    }
-
-    .export-progress-track {
-        grid-column: 1 / -1;
-        height: 4px;
-        overflow: hidden;
-        border-radius: var(--radius);
-        background: var(--border);
-    }
-
-    .export-progress-fill {
-        height: 100%;
-        background: var(--green);
-        transition: width 0.2s ease;
-    }
-
-    .preview-grid {
-        flex: 1;
-        min-height: 0;
-        overflow-y: auto;
-        padding: 18px;
-        display: grid;
-        grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
-        gap: 18px;
-        align-content: flex-start;
-    }
-
-    .preview-card {
-        min-width: 0;
-        display: flex;
-        flex-direction: column;
-        gap: 6px;
-    }
-
-    .preview-label {
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-        color: var(--text-secondary);
-        font-size: 10px;
-        text-transform: uppercase;
-    }
-
-    .preview-container {
-        overflow: hidden;
-        border: 1px solid var(--border);
-        border-radius: var(--radius);
-        background: var(--surface);
-    }
-
-    .render-target {
-        position: relative;
-    }
-
-    .image-only-grid {
-        flex: 1;
-        min-height: 0;
-        display: grid;
-        grid-template-columns: repeat(auto-fit, minmax(min(100%, 360px), 1fr));
-        grid-auto-rows: minmax(0, 1fr);
-        gap: 2px;
-        padding: 0;
-        overflow: hidden;
-        background: var(--bg);
-    }
-
-    .image-only-grid img {
-        width: 100%;
-        height: 100%;
-        min-width: 0;
-        min-height: 0;
-        object-fit: contain;
-        display: block;
-        background: var(--bg);
-    }
-
-    .empty-state {
-        grid-area: main;
-        display: flex;
-        flex: 1;
-        flex-direction: column;
-        align-items: center;
-        justify-content: center;
-        gap: 8px;
-    }
-
-    .empty-title {
-        color: var(--text-secondary);
-        font-size: 14px;
-        font-weight: 700;
-        text-transform: uppercase;
-    }
-
-    .empty-hint {
-        color: var(--text-secondary);
-        font-size: 12px;
-        opacity: 0.55;
-    }
-
-    @media (max-width: 1100px) {
-        .export-master {
-            grid-template-columns: 1fr;
-            grid-template-rows: minmax(420px, 52vh) minmax(0, 1fr);
-        }
-
-        .master-panel {
-            border-right: none;
-            border-bottom: 1px solid var(--border);
-        }
-
-        .answer-grid {
-            grid-template-columns: repeat(3, minmax(0, 1fr));
-        }
-
-        .answer-card {
-            min-height: 88px;
-        }
+    .export-view { grid-area:main; min-width:0; min-height:0; display:flex; flex-direction:column; overflow:hidden; background:var(--bg); color:var(--text); font:inherit; }
+    .export-master { display:grid; grid-template-columns:minmax(255px, 320px) minmax(0, 1fr); flex:1; min-height:0; min-width:0; }
+    .master-panel { background:var(--surface); min-height:0; min-width:0; overflow:auto; border-right:1px solid var(--border); }
+    .master-header { padding:16px; border-bottom:1px solid var(--border); display:grid; gap:9px; }
+    .master-header h2,.queue-header h3 { margin:0; font-size:15px; font-weight:600; }
+    .export-scope,.preview-notice,.destination { margin:0; line-height:1.55; font-size:12px; }
+    .preview-notice,.destination { color:var(--text-secondary); font-size:11px; }
+    .export-btn,.secondary-btn { background:var(--green); color:var(--bg); border:0; border-radius:var(--radius); min-height:34px; font:inherit; font-size:12px; font-weight:600; cursor:pointer; padding:6px 12px; }
+    .secondary-btn { background:var(--surface); color:var(--text); border:1px solid var(--border); align-self:start; }
+    .export-btn:disabled,button:disabled,fieldset:disabled { opacity:.55; cursor:default; }
+    button:focus-visible,select:focus-visible,input:focus-visible,textarea:focus-visible { outline:2px solid var(--blue); outline-offset:2px; }
+    fieldset { display:flex; flex-direction:column; gap:12px; border:0; margin:0; padding:16px; min-width:0; }
+    .control { display:grid; gap:5px; font-size:12px; }
+    select,input,textarea { box-sizing:border-box; width:100%; min-width:0; font:inherit; font-size:12px; padding:7px; color:var(--text); background:var(--bg); border:1px solid var(--border); border-radius:var(--radius); }
+    textarea { resize:vertical; }
+    .text-section { border-top:1px solid var(--border); padding-top:6px; min-width:0; }
+    .text-toggle { color:var(--text); border:0; width:100%; background:none; display:flex; justify-content:space-between; text-align:left; font:inherit; font-size:12px; min-height:32px; cursor:pointer; }
+    .image-text-list { display:grid; gap:14px; }
+    .image-text-row { min-width:0; display:grid; gap:5px; }
+    .image-name { color:var(--text-secondary); font-size:11px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+    .result { margin:8px 16px 16px; padding:10px; border:1px solid var(--border); border-radius:var(--radius); display:grid; gap:6px; font-size:11px; overflow-wrap:anywhere; }
+    .result strong { color:var(--green); }.result.failed strong { color:var(--red); }
+    .export-queue { display:flex; flex-direction:column; min-height:0; min-width:0; overflow:hidden; }
+    .queue-header { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:6px; padding:16px; border-bottom:1px solid var(--border); }
+    .queue-header span,.export-progress { color:var(--text-secondary); font-size:11px; }
+    .export-progress { display:flex; align-items:center; gap:8px; padding:8px 16px; }
+    progress { flex:1; min-width:0; accent-color:var(--green); }
+    .preview-grid { flex:1; min-height:0; overflow:auto; display:grid; grid-template-columns:repeat(auto-fill, minmax(min(100%, var(--page-width)),1fr)); align-content:start; justify-items:center; gap:18px; padding:16px; }
+    .preview-card { display:flex; flex-direction:column; min-width:0; gap:6px; max-width:100%; }
+    .preview-label { color:var(--text-secondary); font-size:11px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:var(--page-width); }
+    .preview-container { overflow:hidden; background:var(--surface); outline:1px solid var(--border); border-radius:2px; }
+    .render-target { position:relative; }
+    .image-only-grid { flex:1; min-height:0; display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,360px),1fr)); grid-auto-rows:minmax(0,1fr); gap:2px; overflow:hidden; }
+    .image-only-grid img { display:block; min-width:0; min-height:0; width:100%; height:100%; object-fit:contain; }
+    .empty-state { flex:1; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:9px; padding:20px; text-align:center; font-size:12px; color:var(--text-secondary); overflow-wrap:anywhere; }
+    .empty-title { color:var(--text); font-size:14px; font-weight:600; }
+    @media (max-width:760px) {
+        .export-master { grid-template-columns:minmax(0,1fr); grid-template-rows:minmax(0, 42%) minmax(0,1fr); }
+        .master-panel { border-right:0; border-bottom:1px solid var(--border); }
+        .master-header { padding:12px; }
     }
 </style>
