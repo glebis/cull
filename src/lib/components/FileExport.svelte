@@ -111,7 +111,7 @@
             {#if plan && !attempted}
                 <section class="summary" aria-label="Export preflight">
                     <h3>Preflight</h3>
-                    <p>{plan.ready} ready · {plan.failed} need attention · {displayBytes(plan.bytes)}</p>
+                    <p>{plan.ready} ready · {plan.failed} need attention · {displayBytes(plan.bytes)}</p><p class="hint">One registered file per selected image · {plan.rows.length} planned files</p>
                     <p>{plan.free_bytes===null?'Free space unavailable':'Free space: '+displayBytes(plan.free_bytes)}</p>
                     {#if plan.blocked}<p class="warning" role="alert">{plan.blocked}</p>{/if}
                     {#each groups as group (group.path)}
@@ -148,7 +148,7 @@
                 </section>
             {:else if latest}
                 <details><summary>Last export · {latest.saved} copied · {latest.failed} failed</summary>
-                    <p>{latest.destination}</p><button disabled={running} onclick={()=>latest&&reveal(latest.id)}>Show in Finder</button>
+                    <p>{latest.destination}</p><p class="hint">Last saved receipt only. Retry requires the live export plan and an unexpired destination grant; it cannot resume after restarting Cull.</p><p class="hint">Use the destination path above to open this saved folder in Finder.</p>
                     {#each latest.rows as row}<div class="path-row"><span>{row.destination||row.source||row.image_id}{#if row.error}<small>{row.error}</small>{/if}</span><strong>{row.status}</strong></div>{/each}
                 </details>
             {/if}
@@ -157,11 +157,11 @@
             <fieldset disabled={busy||running||attempted}>
                 <h3>Output</h3>
                 <label>Export as<select aria-label="Export as"><option>Original files</option><option disabled>Edited copies (use Develop)</option></select></label>
-                <p class="hint">Exact source bytes. Cull edits are not included. Embedded metadata, including GPS, is retained.</p>
+                <p class="hint">Exact source bytes, one registered file per selected image. RAW+JPEG copies require both file records selected. Cull edits are not included; embedded metadata, including GPS, is retained.</p>
                 <h3>Save to</h3>
                 <p class="hint">Folder</p>
                 <div class="destination"><span>{destination?.path??'No folder chosen'}</span><button onclick={selectDestination}>Choose…</button></div>
-                <label>Subfolders <select aria-label="Subfolder preset" onchange={e=>{const val=e.currentTarget.value;if(val!=='custom'){template=val;invalidate()}}}>
+                <label>Subfolders <select aria-label="Subfolder preset" value={["","{source_session}","{source_session}/{recipe}","{collection}/{recipe}","{capture_date:yyyyMMdd}","{export_date:yyyyMMdd}"].includes(template)?template:"custom"} onchange={e=>{const val=e.currentTarget.value;if(val!=='custom'){template=val;invalidate()}}}>
                     <option value="">Same folder</option><option value={'{source_session}'}>Original session</option><option value={'{source_session}/{recipe}'}>Original session / recipe</option>
                     <option value={'{collection}/{recipe}'}>Collection / recipe</option><option value={'{capture_date:yyyyMMdd}'}>Capture date</option><option value={'{export_date:yyyyMMdd}'}>Export date</option><option value="custom">Custom</option>
                 </select>
@@ -174,6 +174,7 @@
                 <label>File names <input aria-label="Filename template" bind:value={naming} oninput={invalidate}/></label>
                 <p class="hint">Keep both when a filename exists. Preview resolves the exact names; no overwriting originals or exports.</p>
             </fieldset>
+            <p class="hint">Destination authorization expires after 30 minutes idle; live copying renews it between files.</p>
         </aside>
     </div>
     <footer><span>{plan?attempted?`${plan.saved} copied · ${plan.failed} failed`:`${plan.ready} ready · ${displayBytes(plan.bytes)}`:`${ids.length} selected`}</span>

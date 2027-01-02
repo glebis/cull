@@ -484,6 +484,12 @@ fn plan(db: &crate::db_core::db::Database, grant: Grant, req: Request) -> Res<Pl
             if !meta.is_file() || meta.file_type().is_symlink() {
                 return Err("Source is not a regular file".into());
             }
+            if item.missing_at.is_some() || super::today::thumbnail_is_offline(&meta) {
+                return Err(
+                    "Source is offline or a cloud placeholder. Make it available locally first."
+                        .into(),
+                );
+            }
             if meta.len() != item.image.file_size {
                 return Err("Source size changed since import".into());
             }
@@ -546,6 +552,13 @@ fn plan(db: &crate::db_core::db::Database, grant: Grant, req: Request) -> Res<Pl
                 }
             }
             if template.contains("{capture_date") {
+                let current = fs::symlink_metadata(path).map_err(err)?;
+                if !current.is_file()
+                    || current.file_type().is_symlink()
+                    || super::today::thumbnail_is_offline(&current)
+                {
+                    return Err("Source became offline before reading EXIF".into());
+                }
                 if let Some(date) = capture_date(path) {
                     add_calendar_tokens(&mut tokens, date, "capture");
                 }
@@ -635,13 +648,26 @@ fn publish(grant: &Grant, entry: &Entry) -> Res<()> {
         }
     }
     let source = Path::new(&entry.row.source);
+    let source_metadata = fs::symlink_metadata(source).map_err(err)?;
+    if !source_metadata.is_file()
+        || source_metadata.file_type().is_symlink()
+        || super::today::thumbnail_is_offline(&source_metadata)
+    {
+        return Err(
+            "Source is offline or a cloud placeholder. Make it available locally first.".into(),
+        );
+    }
     let mut input = fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW)
         .open(source)
         .map_err(err)?;
     let meta = input.metadata().map_err(err)?;
-    if !meta.is_file() || meta.len() != entry.row.bytes {
+    if !meta.is_file()
+        || meta.len() != entry.row.bytes
+        || super::today::thumbnail_is_offline(&meta)
+        || (meta.dev(), meta.ino()) != (source_metadata.dev(), source_metadata.ino())
+    {
         return Err("Source changed since preview".into());
     }
     let tmp = CString::new(format!(".cull-export-{}.part", unique_id())).map_err(err)?;
@@ -771,6 +797,10 @@ pub async fn run_file_export_next(state: State<'_, AppState>, plan_id: String) -
         let Some(index) = p.entries.iter().position(|e| e.row.status == "ready") else {
             return Ok(p.receipt());
         };
+        // A live explicit job renews its idle deadline between files; expired
+        // idle plans cannot restart without another native picker.
+        verify_root(&p.grant)?;
+        p.grant.picked = Instant::now();
         p.running = true;
         (p.grant.clone(), p.entries[index].clone(), index)
     };
