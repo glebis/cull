@@ -46,6 +46,14 @@ Cull preflight failed: app source must not import tauri-mock.
 components must keep using the real Tauri backend.
 EOF
     exit 1
+  else
+    # rg uses 1 for a successful scan with no matches. Errors, including a
+    # missing executable (127), must never masquerade as an empty result.
+    local status=$?
+    if [ "$status" -ne 1 ]; then
+      printf 'Cull preflight failed: ripgrep mock-import scan exited %s. Install or repair rg and retry.\n' "$status" >&2
+      return "$status"
+    fi
   fi
 }
 
