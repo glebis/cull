@@ -40,6 +40,14 @@ class GateTest(unittest.TestCase):
         (self.out / "manual.json").write_text(json.dumps(self.manual))
         return gate.validate(self.out, self.current)
 
+    def test_file_and_proof_export_are_required_independently(self):
+        required = dict(gate.AUTOMATED)
+        self.assertEqual(required["browser-file-export"], ("python3", "tests/e2e/file_export.py"))
+        self.assertEqual(required["browser-proof-export"], ("python3", "tests/e2e/proof_export.py"))
+        self.auto["automated"] = [s for s in self.auto["automated"] if s["id"] != "browser-file-export"]
+        with self.assertRaisesRegex(ValueError, "Missing or repeated"):
+            self.verify()
+
     def test_completeness_only_not_release_authorization(self):
         result = self.verify()
         self.assertEqual(result["state"], "ready-for-release-review")

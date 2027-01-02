@@ -325,7 +325,7 @@ describe('command palette helpers', () => {
         ]);
     });
 
-    it('assigns Cmd+0 to Actual Size and moves Export View to Cmd+7', () => {
+    it('assigns Cmd+0 to Actual Size and moves Export files to Cmd+7', () => {
         resetCommandContext();
         const items = getCommandPaletteItems('commands');
         const exportView = items.find(i => i.id === 'view.export');
@@ -337,7 +337,8 @@ describe('command palette helpers', () => {
         expect(fitIn?.defaultShortcut).toBeUndefined();
         expect(exportView?.defaultShortcut).toBe('Cmd+7');
         expect(getShortcutConflict('Cmd+0', 'view.grid', items, {})).toBe('Actual Size');
-        expect(getShortcutConflict('Cmd+7', 'view.grid', items, {})).toBe('Export View');
+        expect(exportView?.title).toBe('Export files');
+        expect(getShortcutConflict('Cmd+7', 'view.grid', items, {})).toBe('Export files');
         expect(findDuplicateCommandHotkeys(items, {})).toEqual([]);
     });
 

@@ -32,6 +32,8 @@ AUTOMATED = (
     ("browser-photo-targeting", ("python3", "tests/e2e/photo_targeting.py")),
     ("browser-recent-titles", ("python3", "tests/e2e/recent_titles.py")),
     ("browser-clipboard-control", ("python3", "tests/e2e/clipboard_control.py")),
+    ("browser-file-export", ("python3", "tests/e2e/file_export.py")),
+    ("browser-proof-export", ("python3", "tests/e2e/proof_export.py")),
     ("packaged-native-smoke", ("bash", "tests/native/run-packaged-interaction-smoke.sh")),
 )
 MANUAL = (
