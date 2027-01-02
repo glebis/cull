@@ -5,6 +5,8 @@ subcommands), **MCP** (server for agents), **URL scheme**, and the **GUI**. Thes
 scenarios emphasize the three that automation and users actually exercise today —
 CLI, MCP, and UI.
 
+For a feature/milestone release, run the [major-update qualification matrix](docs/major-update-qualification.md), combining the complete automated checks and separately recorded native/signed-candidate evidence.
+
 Scenario prefixes:
 - **C##** — CLI / headless
 - **M##** — MCP server & agents

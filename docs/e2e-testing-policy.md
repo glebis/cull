@@ -3,6 +3,10 @@
 Cull has one browser E2E smoke suite, run by `npm run test:e2e` / `bash tests/e2e/run-e2e.sh`.
 The runner starts Vite with `CULL_E2E_MOCK=1` and executes `tests/e2e/smoke.py` against the browser-only Tauri mock.
 
+## Major-update qualification
+
+For every major product update, the [critical-path matrix and qualification gate](major-update-qualification.md) require the full browser suite **and** standalone fixture tests, normal release preflight, real packaged smoke, and manual signed-candidate evidence. A passing automation run alone is not release certification.
+
 ## Packaged production interaction gate
 
 Every pull request and push to `main` runs a separate macOS gate against a
