@@ -2948,6 +2948,75 @@ def test_today_picks_previews_share_feedback(page: Page) -> None:
     page.keyboard.press("Escape")
 
 
+def test_today_unavailable_picks(page: Page) -> None:
+    try:
+        for width in (1280, 620):
+            page.set_viewport_size({"width":width,"height":800})
+            wait_for_app(page, URL+"?todayCloudView=1")
+            page.evaluate("""localStorage.setItem('cull.today.v1', JSON.stringify({
+                name:'Picks', sets:{Picks:['missing-a','missing-b','missing-c'], Other:['missing-a']},
+                history:[], notes:{}, locale:'en-US', marked:[],
+                pickPaths:{'missing-a':'/mock/Original portrait.jpg','missing-b':'/mock/Original park.jpg'}
+            }))""")
+            page.get_by_role("button", name="Today", exact=True).click()
+            dialog=page.get_by_role("dialog", name="Today media review")
+            dialog.get_by_role("button", name="Picks 3", exact=True).click()
+            panel=dialog.get_by_role("region", name="Picks and sharing")
+            missing=panel.get_by_role("region", name="Unavailable picks")
+            expect(missing.get_by_role("heading", name="Unavailable 3")).to_be_visible(timeout=8000)
+            expect(panel.get_by_text("0 found · 3 unavailable", exact=True)).to_be_visible()
+            expect(missing.get_by_text("1. Original portrait.jpg", exact=True)).to_be_visible()
+            expect(missing.get_by_text("2. Original park.jpg", exact=True)).to_be_visible()
+            expect(missing.get_by_text("3. Filename not recorded", exact=True)).to_be_visible()
+            expect(panel.locator(".pick-open")).to_have_count(0)
+            expect(panel.get_by_role("button",name=re.compile("Prepare share"))).to_have_count(0)
+            assert missing.evaluate("el=>el.scrollWidth<=el.clientWidth")
+            panel.screenshot(path=str(SHOTS/f"today-unavailable-picks-{width}.png"))
+            original=page.evaluate("JSON.parse(localStorage.getItem('cull.today.v1'))")
+            assert original['sets']['Picks']==['missing-a','missing-b','missing-c']
+            missing.get_by_role("button",name="Remove unavailable",exact=True).click()
+            expect(panel.get_by_text("Removed 3 from this collection.",exact=True)).to_be_visible()
+            undo=panel.get_by_role("button",name="Undo",exact=True)
+            expect(undo).to_be_focused()
+            current=page.evaluate("JSON.parse(localStorage.getItem('cull.today.v1'))")
+            assert current['sets']['Picks']==[] and current['sets']['Other']==['missing-a']
+            undo.click()
+            expect(missing.get_by_text("1. Original portrait.jpg",exact=True)).to_be_visible()
+            current=page.evaluate("JSON.parse(localStorage.getItem('cull.today.v1'))")
+            assert current['sets']['Picks']==original['sets']['Picks']
+            assert current['pickPaths']['missing-b']==original['pickPaths']['missing-b']
+            expect(missing.get_by_role("button",name="Remove unavailable")).to_be_focused()
+            # Mixed source: cloud-known or present files remain normal picks. The
+            # first available row cannot move above an invisible missing row.
+            panel.get_by_role("button",name="Remove pick 3",exact=True).click()
+            dialog.get_by_role("button",name="Picks 2",exact=True).click()
+            for n in (1,2):
+                dialog.locator(".grid .card").nth(n-1).hover()
+                dialog.get_by_role("button",name=f"Keep {n}",exact=True).click()
+            dialog.get_by_role("button",name="Picks 4",exact=True).click()
+            expect(panel.get_by_text("2 found · 2 unavailable",exact=True)).to_be_visible()
+            expect(panel.get_by_role("button",name="3. a.png",exact=True)).to_be_visible()
+            expect(panel.get_by_role("button",name="4. b.png · In iCloud",exact=True).locator("svg.pick-cloud")).to_be_visible()
+            expect(panel.get_by_role("button",name="Move pick 3 up",exact=True)).to_be_disabled()
+            expect(panel.get_by_role("button",name="Move pick 4 up",exact=True)).to_be_enabled()
+            expect(panel.get_by_role("button",name="Download and prepare share",exact=True)).to_be_disabled()
+            panel.get_by_role("button",name="Move pick 4 up",exact=True).click()
+            current=page.evaluate("JSON.parse(localStorage.getItem('cull.today.v1'))")
+            assert current['sets']['Picks']==['missing-a','missing-b','b','a']
+            panel.screenshot(path=str(SHOTS/f"today-mixed-picks-{width}.png"))
+            missing.get_by_role("button",name="Remove unavailable",exact=True).click()
+            expect(panel.get_by_role("button",name="1. b.png · In iCloud",exact=True)).to_be_visible()
+            expect(panel.get_by_role("button",name="Download and prepare share",exact=True)).to_be_enabled()
+            page.keyboard.press("Meta+z")
+            expect(panel.get_by_role("button",name="3. b.png · In iCloud",exact=True)).to_be_visible()
+            assert page.evaluate("window.__CULL_CLOUD_REQUESTS__ || 0")==0
+            assert page.evaluate("window.__CULL_FINDER_FILES__ || []")==[]
+            assert page.evaluate("window.__CULL_VIEW_REQUESTS__ || []")==[]
+            page.keyboard.press("Escape")
+    finally:
+        page.set_viewport_size({"width":1280,"height":800})
+
+
 def test_today_card_detail_cycle(page: Page) -> None:
     page.goto(URL+"?todayCloud=1")
     page.get_by_role("button", name="Today", exact=True).click()
@@ -3555,6 +3624,7 @@ def main() -> int:
         smoke.step("Today iCloud file details and aligned full screen", lambda: test_today_cloud_file_details_and_fullscreen_alignment(page))
         smoke.step("Today cloud preview recovery", lambda: test_today_cloud_recovery(page))
         smoke.step("Today Picks previews and share feedback", lambda: test_today_picks_previews_share_feedback(page))
+        smoke.step("Today unavailable picks and safe cleanup", lambda: test_today_unavailable_picks(page))
         smoke.step("Today card detail cycle", lambda: test_today_card_detail_cycle(page))
         smoke.step("Today unfocused voice date", lambda: test_today_voice_date(page))
         smoke.step("Today microphone", lambda: test_today_microphone(page))

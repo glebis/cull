@@ -387,6 +387,10 @@
         height: 12px;
         stroke-width: 2.4;
     }
+    .badge.accept, .badge.reject {
+        border-start-start-radius: 0;
+        border-end-start-radius: 0;
+    }
     .badge.accept {
         border-left-color: var(--green);
         border-bottom-color: var(--green);
