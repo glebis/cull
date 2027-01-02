@@ -2435,7 +2435,7 @@ export type TodayFeed = { projects_unavailable?:boolean; items: TodayItem[]; fol
 export type TodayDraft = { key: string; paths: string[] };
 export const todayScan = (quick=false) => invoke<TodayFeed>('today_scan',{quick});
 export const todayFolder = (remove: string | null) => invoke<void>('today_folder', { remove });
-export type RelatedChat = {id:string;title:string;evidence:'folder'|'reference'|'reply'|'verified'};
+export type RelatedChat = {id:string;title:string;provider:'codex';evidence:'folder'|'reference'|'reply'|'verified'};
 export const todayRelated = (id:string) => invoke<RelatedChat[]>('today_related',{id});
 export const todayContext = (id:string, relatedId:string|null=null) => invoke<string|null>('today_context',{id,relatedId});
 export const todayChat = (id: string, relatedId:string|null=null,draft?:string) => invoke<void>('today_chat', {id,relatedId,draft});

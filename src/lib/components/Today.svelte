@@ -992,6 +992,10 @@
         }finally{sharePending=false}
 
     }
+    function returnToDay(kind:'today'|'yesterday'='today'){
+        day=reviewDay(kind);rangeEnd='';search='';scope='all';limit=48;status='';
+        void refresh();
+    }
     async function execute(ids:string[]){
         if(stale||dictationChanged){status='View changed. Re-enter the command.';return}
         const a=parseAction(input,typed??ids);
@@ -1000,8 +1004,7 @@
         switch(a.kind){
             case 'today':
             case 'yesterday':
-                day=reviewDay(a.kind);rangeEnd='';search='';scope='all';
-                void refresh(); // Filtering is immediate. Keep the dock available during the scan.
+                returnToDay(a.kind);
                 break;
             case 'keep':case 'drop':case 'first':change(changeSet(picks,a.kind,a.ids));break;
             case 'mark':case 'unmark':setMarks(changeSet(marked,a.kind==='mark'?'keep':'drop',a.ids));break;
@@ -1258,7 +1261,7 @@
 {/snippet}
 <dialog bind:this={dialog} data-today aria-label="Today media review" onclose={close}>
     <header>
-        <h2>Today</h2>
+        <h2><button class="today-heading" type="button" aria-label="Show today" title="Return to today" onclick={()=>returnToDay()}>Today</button></h2>
         <div class="browse-tools">
         <ReviewDatePicker value={day} end={rangeEnd} onchange={(next,last)=>{day=next;rangeEnd=last;limit=48}}/>
         <div class="media-filters" role="group" aria-label="Media filters">
@@ -1517,8 +1520,13 @@
                     </div>
                 {/if}
             {/snippet}
+            {#snippet chatProvider(provider:string)}
+                {#if provider==='codex'}
+                    <span class="chat-provider" data-provider="codex" title="Codex" aria-label="Codex" role="img">Cx</span>
+                {/if}
+            {/snippet}
             {#if current.thread}
-                {#if current.title}<div class="related-title">{current.title}</div>{/if}
+                {#if current.title}<div class="chat-title-row">{@render chatProvider('codex')}<div class="related-title">{current.title}</div></div>{/if}
                 <button class="chat" onclick={()=>run(()=>todayChat(active))}>Open in Codex ↗</button>
                 {@render contextAction(null)}
             {/if}
@@ -1529,7 +1537,7 @@
             {:else if hasFileMatch && related.length===1}
                 {@const match = related[0]}
                 <div class="match">
-                    <span class="related-title" title={match.title??''}>{match.title || 'Untitled chat'}</span>
+                    <div class="chat-title-row">{@render chatProvider(match.provider)}<span class="related-title" title={match.title??''}>{match.title || 'Untitled chat'}</span></div>
                     <span class="related-evidence">{evidenceText[match.evidence]}</span>
                     <button class="chat" disabled={busy} onclick={()=>run(()=>todayChat(active,match.id))}>Open in Codex ↗</button>
                     {@render contextAction(match.id)}
@@ -1542,9 +1550,9 @@
                         {#each related as chat (chat.id)}
                             {@const title = chat.title || 'Untitled chat'}
                             <li>
-                                <button class="related-link" type="button" title={title} disabled={busy} onclick={()=>run(()=>todayChat(active,chat.id))}>
+                                <button class="related-link" type="button" title={title} aria-label={title} disabled={busy} onclick={()=>run(()=>todayChat(active,chat.id))}>
                                     <span class="related-copy">
-                                        <span class="related-title">{title}</span>
+                                        <span class="chat-title-row">{@render chatProvider(chat.provider)}<span class="related-title">{title}</span></span>
                                         {#if evidenceText[chat.evidence]}<span class="related-evidence">{evidenceText[chat.evidence]}</span>{/if}
                                     </span>
                                     <svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9 9 3M4 3h5v5"/></svg>
@@ -1803,6 +1811,8 @@
     header,form,.row {display:flex;align-items:center;gap:var(--spacing);flex-wrap:wrap}
     h2,h3 {font-weight:600;margin:8px 0}
     h2 {margin-right:4px}
+    .today-heading {padding:0;font:inherit;letter-spacing:inherit;text-align:left;border-radius:3px}
+    .today-heading:hover:not(:disabled) {background:transparent;color:var(--blue)}
     header {gap:8px 12px}
     .browse-tools,.window-tools {display:flex;align-items:center;gap:4px;flex-shrink:0}
     .window-tools {margin-left:auto}
@@ -1956,6 +1966,8 @@
     .related-list {list-style:none;padding:0;margin:0;display:grid;gap:2px}
     .related-link {display:grid;grid-template-columns:minmax(0,1fr) 12px;align-items:start;gap:8px;min-height:32px;text-align:left;padding:6px 4px;margin-inline:-4px;max-width:none;width:calc(100% + 8px);border-radius:3px;line-height:1.4}
     .related-evidence {display:block;color:var(--text-secondary);font-size:11px;margin-top:3px}
+    .chat-title-row {display:flex;align-items:flex-start;gap:6px;min-width:0}
+    .chat-provider {flex:0 0 18px;font-size:10px;font-weight:600;line-height:16px;text-align:center;border:1px solid var(--border);border-radius:3px;color:var(--text-secondary);box-sizing:border-box}
     .related-title {line-clamp:2;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;overflow-wrap:anywhere;min-width:0}
     .related-link svg {margin-top:3px;color:var(--text-secondary)}
     .related-link:hover:not(:disabled),.related-link:focus-visible {background:color-mix(in srgb,var(--text) 7%,var(--surface))}

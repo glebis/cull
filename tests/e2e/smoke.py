@@ -2571,7 +2571,10 @@ def test_today_chat_list(page: Page) -> None:
             title = first.locator(".related-title")
             assert title.evaluate("el => el.scrollWidth <= el.clientWidth")
             assert abs(title.bounding_box()["x"] - second.locator(".related-title").bounding_box()["x"]) < 1
-            assert abs(title.bounding_box()["x"] - panel.locator(".related-context").bounding_box()["x"]) < 1
+            icon = first.locator('[data-provider=codex]')
+            expect(icon).to_have_attribute("title", "Codex")
+            expect(second.locator('[data-provider=codex]')).to_be_visible()
+            assert abs(icon.bounding_box()["x"] - panel.locator(".related-context").bounding_box()["x"]) < 1
             assert second.bounding_box()["y"] >= first.bounding_box()["y"] + first.bounding_box()["height"]
             panel.locator(".related-chats").screenshot(path=str(SHOTS / f"related-chats-{width}.png"))
             summary.focus()
@@ -2813,8 +2816,12 @@ def test_today_filters(page: Page) -> None:
             expect(dialog.get_by_text("No media matches.")).to_be_visible()
             expect(dialog.locator(".dock .hint")).to_have_count(0)
             expect(dialog.get_by_label("Media command")).to_be_visible()
-            dialog.get_by_role("button", name="Show all dates").click()
+            dialog.get_by_role("button", name="Show today").click()
             expect(project).to_be_visible()
+            expect(dialog.locator(".dock .hint")).to_have_count(1)
+            date.click()
+            expect(calendar.locator("[aria-current=date]")).to_be_focused()
+            page.keyboard.press("Escape")
             date.click()
             expect(calendar).to_be_visible()
             page.keyboard.press("Escape")

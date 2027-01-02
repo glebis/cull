@@ -868,15 +868,15 @@ const MOCK_HANDLERS: Record<string, (...args: any[]) => any> = {
     id,size_bytes:2048,cloud:new URLSearchParams(location.search).has('todayCloudView')?id!=='a'&&!/^(local|middle)-/.test(id)&&!(window as any).__CULL_VIEW_READY__?.includes(id):id==='clip'&&new URLSearchParams(location.search).has('cachedCloud'),path:'/mock/'+id+(['clip','red','blue'].includes(id)?'.mp4':'.png'),modified:new URLSearchParams(location.search).has('todayDateRange') ? (()=>{const d=new Date();d.setHours(id==='a'?23:0,id==='a'?59:0,0,0);d.setDate(d.getDate()+(['f','b','a','clip'].indexOf(id)-2));return d.getTime()})() : Date.now(),video:['clip','red','blue'].includes(id),generated:id==='a',codex_project:id!=='a',thread:id==='a'?id:null,title:'Test '+id
   }))}) },
   today_related: (_:any,args:{id:string}) => new URLSearchParams(location.search).has('todayPlaylist') && args.id==='red'
-    ? [{id:'red-chat',title:'Red clip',evidence:'reply'}]
+    ? [{id:'red-chat',title:'Red clip',provider:'codex',evidence:'reply'}]
     : new URLSearchParams(location.search).has('todayEvidence')
-    ? [{id:'verified',title:'Fixture delivery',evidence:'verified'}, {id:'linked',title:'Fixture reply',evidence:'reply'}]
+    ? [{id:'verified',title:'Fixture delivery',provider:'codex',evidence:'verified'}, {id:'linked',title:'Fixture reply',provider:'codex',evidence:'reply'}]
     : new URLSearchParams(location.search).has('todayChatList')
     ? [
-        {id:'long-project',title:'Review the last three days of work and choose the strongest footage for a short studio reel',evidence:'folder'},
-        {id:'project',title:'Project review',evidence:'folder'},
+        {id:'long-project',title:'Review the last three days of work and choose the strongest footage for a short studio reel',provider:'codex',evidence:'folder'},
+        {id:'project',title:'Project review',provider:'codex',evidence:'folder'},
       ]
-    : [{id:'project',title:'Project thread',evidence:'folder'}],
+    : [{id:'project',title:'Project thread',provider:'codex',evidence:'folder'}],
   today_copy_files: (_:any,args:{ids:string[]})=>{(window as any).__CULL_FINDER_FILES__=args.ids},
   today_context: () => 'Make a new cover with blue lettering',
   today_chat: (_:any,args:unknown)=>{(window as any).__CULL_CHAT_OPEN__=args},
