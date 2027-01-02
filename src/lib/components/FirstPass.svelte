@@ -5,7 +5,7 @@
  import {images,selectedIds} from '$lib/stores';
  import {readPass,writePass,previewPicks,savePicks,analyzeImageQuality,listCollections,createCollection,type ImageWithFile} from '$lib/api';
  import {safeAssetPreviewPath} from '$lib/view-utils';
- import {reviewScope,nextWarning,type Choice,type Frame,type Review,type Picks} from '$lib/first-pass';
+ import {reviewUpdates,reviewScope,nextWarning,type Choice,type Frame,type Review,type Picks} from '$lib/first-pass';
  import FirstPassPair from './FirstPassPair.svelte';
  let {close}:{close:()=>void}=$props();
  let dialog:HTMLDialogElement;
@@ -47,10 +47,13 @@
     const i=queue.findIndex(f=>f.id===current);
     if(i>=0&&queue[i+step])inspect(queue[i+step].id);
  }
+ const updates = reviewUpdates(() => busy, () => {
+    if (dialog?.open) void refresh();
+ });
  async function run(fn:()=>Promise<void>){
    if(busy)return;
    busy=true;error='';
-   try{await fn()}catch(e){error=String(e)}finally{busy=false}
+   try{await fn()}catch(e){error=String(e)}finally{busy=false;updates.flush()}
  }
  async function refresh(){
     await run(async()=>{
@@ -58,6 +61,8 @@
        if(data.preview_token!==review.preview_token)picks=null;
        review=data;
        if(current&&!queue.some(f=>f.id===current))current=null;
+       if(mode==='deferred'&&!deferred.length)mode='pass';
+       if(complete&&queue.length)complete=false;
        try{
          const last=JSON.parse(localStorage.getItem(undoKey())??'null');
          undo=last?.token===review.preview_token?last:null;
@@ -73,9 +78,10 @@
      assets=new Map(rows.map(i=>[i.image.id,i]));
      ids=Array.from(assets.keys());
    }catch(e){error=String(e);return}
-   void refresh();
-   const listener=listen('first-pass-changed',()=>{if(!busy)void refresh()});
-   return ()=>{void listener.then(stop=>stop())};
+   const listener = listen('first-pass-changed', updates.request);
+   // Subscribe before reading so a change during the initial load cannot be lost.
+   void listener.then(updates.request, updates.request);
+   return () => { void listener.then(stop => stop(), () => {}); };
  });
  function remember(value:typeof undo){
     undo=value;

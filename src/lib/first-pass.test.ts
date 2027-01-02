@@ -1,5 +1,5 @@
 import {describe,it,expect} from 'vitest';
-import {nextWarning,reviewScope,zoom,type Frame} from './first-pass';
+import {reviewUpdates,nextWarning,reviewScope,zoom,type Frame} from './first-pass';
 import type {ImageWithFile} from './api';
 
 describe('First pass',()=>{
@@ -21,4 +21,30 @@ describe('First pass',()=>{
    expect(left.x-right.x).toBe(24);
    expect((80-left.x)/left.s).toBe(60);
  });
+});
+
+describe('first-pass refresh notifications', () => {
+    it('coalesces MCP changes during work and drains again after a racing refresh', () => {
+        let busy = true;
+        let reads = 0;
+        const updates = reviewUpdates(() => busy, () => {
+            busy = true;
+            reads++;
+        });
+        updates.request();
+        updates.request();
+        expect(reads).toBe(0);
+        busy = false;
+        updates.flush();
+        expect(reads).toBe(1);
+        updates.request();
+        busy = false;
+        updates.flush();
+        expect(reads).toBe(2);
+        busy = false;
+        updates.flush();
+        expect(reads).toBe(2);
+        updates.request();
+        expect(reads).toBe(3);
+    });
 });

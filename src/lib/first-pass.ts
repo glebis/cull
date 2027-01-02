@@ -29,3 +29,19 @@ export type Transform={x:number;y:number;s:number};
 export function zoom(t:Transform,factor:number,x:number,y:number):Transform{
     return {x:x+(t.x-x)*factor,y:y+(t.y-y)*factor,s:t.s*factor};
 }
+
+// A snapshot can be out of date before its companion collection read finishes.
+// Remember invalidations until the dialog can read again, including during writes.
+export function reviewUpdates(isBusy: () => boolean, refresh: () => void) {
+    let pending = false;
+    function flush() {
+        if (!pending || isBusy()) return;
+        pending = false;
+        refresh();
+    }
+    function request() {
+        pending = true;
+        flush();
+    }
+    return { request, flush };
+}
