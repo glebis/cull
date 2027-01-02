@@ -132,6 +132,7 @@
                     <p>{plan.saved} of {plan.rows.length} copied · {plan.failed} failed · {plan.ready} remaining</p>
                     <p>{plan.destination}</p>
                     {#if running}
+                        <p role="status">Copying {plan.rows.find(r=>r.status==='ready')?.destination.split('/').at(-1)??'file'}</p>
                         <progress value={plan.saved+plan.failed} max={plan.rows.length}></progress>
                         <button onclick={()=>stopping=true} disabled={stopping}>{stopping?'Stopping after current file…':'Stop after current file'}</button>
                     {:else}
@@ -157,7 +158,7 @@
             <fieldset disabled={busy||running||attempted}>
                 <h3>Output</h3>
                 <label>Export as<select aria-label="Export as"><option>Original files</option><option disabled>Edited copies (use Develop)</option></select></label>
-                <p class="hint">Exact source bytes, one registered file per selected image. RAW+JPEG copies require both file records selected. Cull edits are not included; embedded metadata, including GPS, is retained.</p>
+                <p class="hint">Exact copies. No Cull edits; EXIF and GPS retained. One file per selected record; select RAW and JPEG separately.</p>
                 <h3>Save to</h3>
                 <p class="hint">Folder</p>
                 <div class="destination"><span>{destination?.path??'No folder chosen'}</span><button onclick={selectDestination}>Choose…</button></div>
@@ -169,7 +170,7 @@
                 <label class="token-row"><span>Insert variable</span><select aria-label="Insert folder variable" onchange={e=>{if(e.currentTarget.value)insertToken(e.currentTarget.value);e.currentTarget.value=''}}>
                     <option value="">Choose variable…</option>{#each tokens as [label,value]}<option {value}>{label}</option>{/each}
                 </select></label>
-                <p class="hint">Use / between folder levels. Source session uses verified Capture One import provenance; capture date uses camera-local EXIF. Missing values block preflight. Use Job for an explicit label.</p>
+                <p class="hint">Use / for folder levels. Source session needs verified import provenance; capture date needs camera-local EXIF. Missing values block copying. Use Job for an explicit label.</p>
                 {#if (template+naming).includes('{job}')}<label>Job name<input bind:value={job} oninput={invalidate} placeholder="Enter shoot or client name"/></label>{/if}
                 <label>File names <input aria-label="Filename template" bind:value={naming} oninput={invalidate}/></label>
                 <p class="hint">Keep both when a filename exists. Preview resolves the exact names; no overwriting originals or exports.</p>

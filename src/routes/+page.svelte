@@ -125,7 +125,8 @@
     let todayReview:ReturnType<typeof Today>|undefined = $state();
     function openToday(item?:TodayItem){ void todayReview?.show(item); }
     async function loadRecent(){ return await todayReview?.recentItems() ?? []; }
-    let noSidebar = $derived(immersive || !$sidebarVisible);
+    let viewportWidth = $state(1200);
+    let noSidebar = $derived(immersive || !$sidebarVisible || ($viewMode==='export' && viewportWidth<900));
     let reviewProposal = $derived(agentProposals.find(p => p.id === reviewProposalId) ?? null);
     let agentCandidateCount = $derived(proposalCandidateIds().length);
     let agentProposalViewContext = $derived(currentAgentProposalViewContext());
@@ -1206,7 +1207,7 @@
     });
 </script>
 
-<svelte:window onkeydown={handleWindowKeydown} oncontextmenu={suppressBrowserMenu} onclickcapture={guardMenuActivation} />
+<svelte:window bind:innerWidth={viewportWidth} onkeydown={handleWindowKeydown} oncontextmenu={suppressBrowserMenu} onclickcapture={guardMenuActivation} />
 
 {#if previewDisplayWindow}
     <PreviewDisplay />

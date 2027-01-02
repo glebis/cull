@@ -241,7 +241,7 @@ def test_view_switching(page: Page) -> None:
         ("Meta+4", "canvas", ".canvas-viewport", "Canvas"),
         ("Meta+5", "lineage", ".lineage-view", "Lineage"),
         ("Meta+6", "embeddings", ".embedding-explorer", "Embeddings"),
-        ("Meta+7", "export", ".export-view", "Export"),
+        ("Meta+7", "export", ".file-export", "Export"),
     ]
     for shortcut, mode, selector, label in cases:
         if shortcut == "Meta+7":
