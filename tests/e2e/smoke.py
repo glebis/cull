@@ -2659,6 +2659,16 @@ def test_today_filters(page: Page) -> None:
             dialog = page.get_by_role("dialog", name="Today media review")
             project = dialog.get_by_role("button", name="Open 2 b.png")
             expect(project).to_be_visible()
+            # The tile shortcuts only describe actions on visible media.
+            expect(dialog.locator(".dock .hint")).to_have_count(1)
+            search = dialog.get_by_label("Search folders or chat titles")
+            search.fill("no-match-clipboard-today-fixture")
+            expect(dialog.locator(".grid article")).to_have_count(0)
+            expect(dialog.locator(".dock .hint")).to_have_count(0)
+            expect(dialog.get_by_label("Media command")).to_be_visible()
+            search.fill("")
+            expect(project).to_be_visible()
+            expect(dialog.locator(".dock .hint")).to_have_count(1)
             assert project.evaluate("(el) => getComputedStyle(el.parentElement).borderTopWidth") == "0px"
             assert project.evaluate("(el) => getComputedStyle(el.parentElement).boxShadow") == "none"
             project.click()
@@ -2701,6 +2711,8 @@ def test_today_filters(page: Page) -> None:
             page.keyboard.press("Enter")
             expect(calendar).not_to_be_visible()
             expect(dialog.get_by_text("No media matches.")).to_be_visible()
+            expect(dialog.locator(".dock .hint")).to_have_count(0)
+            expect(dialog.get_by_label("Media command")).to_be_visible()
             dialog.get_by_role("button", name="Show all dates").click()
             expect(project).to_be_visible()
             date.click()

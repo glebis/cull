@@ -1736,7 +1736,7 @@
         {#if editing}
             {#if !action && !recording && !finishing && !dictationChanged}<span class="intent">Check the command and visible file numbers.</span>{/if}
             <button onclick={()=>{cancelInput();focusDock('.command')}}>Cancel</button>
-        {:else if !feedMessage && !playlist}
+        {:else if !feedMessage && !playlist && grid.length > 0}
             <span class="hint">/ Command　 ·　 On a tile　 Space preview　 X mark　 &gt; cycle details</span>
         {/if}
     </div>
