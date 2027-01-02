@@ -23,16 +23,31 @@ function sourceFiles(dir: string): string[] {
 }
 
 describe('open-source release legal and privacy contract', () => {
-  test('authorship record quotes provider output-rights claims with official sources', () => {
-    const authorship = read('AUTHORSHIP.md');
-    const audit = read('docs/OPEN_SOURCE_AUDIT.md');
+  test('authorship records human responsibility, AI assistance and licensing references', () => {
+    const authorship = read('AUTHORSHIP.md').trim();
+    expect(authorship.split(/\r?\n/)).toHaveLength(10);
+    expect(authorship).toContain('Gleb Kalinin founded Cull and maintains the project');
+    expect(authorship).toContain('product and design direction');
+    expect(authorship).toContain('AI coding tools including Claude, Codex and GLM');
+    expect(authorship).toContain('Gleb selects, reviews and integrates changes');
+    expect(authorship).toContain('Apache License 2.0');
+    expect(authorship).toContain('Third-party components and assets retain their own licenses');
 
-    for (const text of [authorship, audit]) {
-      expect(text).toContain('"own the Output"');
-      expect(text).toContain('"retain ownership rights"');
-      expect(text).toContain('https://openai.com/policies/row-terms-of-use/');
-      expect(text).toContain('https://www.anthropic.com/news/expanded-legal-protections-api-improvements');
+    for (const path of ['docs/adr/', 'LICENSE', 'NOTICE', 'docs/ASSETS.md']) {
+      expect(authorship).toContain(`](${path})`);
+      expect(existsSync(path), path).toBe(true);
     }
+  });
+
+  test('legal audit qualifies contractual output rights and cites provider sources', () => {
+    const audit = read('docs/OPEN_SOURCE_AUDIT.md').replace(/\s+/g, ' ');
+    expect(audit).toContain('supporting evidence, not as a substitute for copyrightability or source-provenance review');
+    expect(audit).toContain('as between the user and OpenAI and to the extent permitted by law');
+    expect(audit).toContain('"own the Output"');
+    expect(audit).toContain('https://openai.com/policies/row-terms-of-use/');
+    expect(audit).toContain('Anthropic states that its Commercial Terms');
+    expect(audit).toContain('"retain ownership rights"');
+    expect(audit).toContain('https://www.anthropic.com/news/expanded-legal-protections-api-improvements');
   });
 
   test('public privacy claims distinguish local core behavior from opt-in cloud features', () => {
