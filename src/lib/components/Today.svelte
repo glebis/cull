@@ -1508,7 +1508,7 @@
                     onclick={()=>run(()=>showContext(thread))}>Context &amp; regenerate</button>
                 {#if contextThread===thread}
                     <div class="session-context">
-                        {#if contextText}<strong>Prompt or request from this turn</strong><p>{contextText}</p>
+                        {#if contextText}<strong>Prompt or request from this turn</strong><p data-native-text-menu>{contextText}</p>
                         {:else}<p>No request matched this file in the local session.</p>{/if}
                         <label>Regeneration draft
                             <textarea rows="4" bind:value={regeneration}></textarea>
@@ -1558,7 +1558,7 @@
             <details>
                 <summary>File details</summary>
                 <div class="file-path-row">
-                    <p class="file-path" title={current.path}>{current.path}</p>
+                    <p class="file-path" data-native-text-menu title={current.path}>{current.path}</p>
                     <button type="button" class="icon copy-path" aria-label="Copy file path" title="Copy file path" onclick={()=>void copyPreviewPath(current!.path)}>
                         <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1"/><path d="M10.5 3.5v-1h-8v8h1"/></svg>
                     </button>

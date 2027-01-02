@@ -362,15 +362,10 @@ fn generate_referenced_thumbnail(
 ) -> Result<PathBuf, String> {
     let extension = path.extension().and_then(|ext| ext.to_str()).unwrap_or("");
     if crate::extensions::is_raw_extension(extension) {
-        let decoded = crate::db_core::image_decode::decode_image(
-            path,
-            crate::db_core::import::is_module_raw_enabled(db),
-        )?;
-        crate::db_core::thumbnails::generate_thumbnail_from_image(
-            &decoded.image,
-            app_data_dir,
-            image_id,
-        )
+        if !crate::db_core::import::is_module_raw_enabled(db) {
+            return Err(format!("RAW support is disabled for .{} files", extension));
+        }
+        crate::db_core::thumbnails::generate_raw_thumbnail(path, app_data_dir, image_id)
     } else if crate::extensions::is_document_extension(extension) {
         crate::db_core::thumbnails::generate_document_thumbnail(path, app_data_dir, image_id)
     } else {
@@ -611,7 +606,8 @@ mod tests {
         let (dir, db, source) = setup();
         let image_path = dir.path().join("photo.raf");
         let app_data_dir = dir.path().join("app-data");
-        fs::write(&image_path, test_raf_bytes()).unwrap();
+        let raf = test_raf_bytes();
+        fs::write(&image_path, &raf).unwrap();
         let image_path = fs::canonicalize(image_path).unwrap();
         let cancelled = Arc::new(AtomicBool::new(false));
 
@@ -637,11 +633,23 @@ mod tests {
         )
         .unwrap();
 
-        assert!(thumbnail.exists());
+        assert_eq!(image::image_dimensions(&thumbnail).unwrap(), (800, 600));
+        let records = db.get_images_by_ids(&[image_id.as_str()]).unwrap();
+        let image = &records[0].image;
+        assert_eq!((image.width, image.height), (1024, 768));
+        assert_eq!(image.file_size, raf.len() as u64);
+        assert_eq!(
+            image.sha256_hash,
+            crate::db_core::import::hash_file_cancellable(&image_path, &|| false).unwrap()
+        );
+        assert_eq!(fs::read(&image_path).unwrap(), raf);
+
+        db.set_setting("module_raw", "false").unwrap();
+        assert!(generate_referenced_thumbnail(&db, &image_path, &app_data_dir, image_id).is_err());
     }
 
     fn test_raf_bytes() -> Vec<u8> {
-        let image = image::RgbImage::from_pixel(8, 8, image::Rgb([90, 120, 150]));
+        let image = image::RgbImage::from_pixel(1024, 768, image::Rgb([90, 120, 150]));
         let mut jpeg = Vec::new();
         image::DynamicImage::ImageRgb8(image)
             .write_with_encoder(JpegEncoder::new(&mut Cursor::new(&mut jpeg)))

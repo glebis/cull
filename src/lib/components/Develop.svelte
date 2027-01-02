@@ -1,5 +1,10 @@
 <script lang="ts">
     import './develop-range.css';
+    import { activeSession } from '$lib/stores';
+    import { saveRating } from '$lib/rating-actions';
+    import { savePhotoDecision } from '$lib/photo-decision';
+    import { resolveImageOriginalPath } from '$lib/api';
+    import { copyAdjustments, pasteAdjustments, hasCopiedAdjustments } from '$lib/develop-clipboard';
     import {afterExposure,decodePreview,paintedHighlights,type PreviewSource} from '$lib/capture-highlights';
     import RetouchEditor from './RetouchEditor.svelte';
     import {emptyWork,hasWork,paintedSource,projection,type LocalEdits} from '$lib/retouch';
@@ -20,6 +25,9 @@
     import { fresh, grade, rotatedBounds, levelDelta, parseCube, restore, type Recipe } from '$lib/develop';
     import { getRafSensorPreview } from '$lib/api';
     import { parseRafSensorPreview } from '$lib/raf-sensor-preview';
+    import { developGeometry, fitDevelopView, panDevelop, stepDevelopZoom,
+        toggleDevelopInspection, zoomDevelop, type DevelopView, type Point } from '$lib/develop-zoom';
+    import { installDevelopZoomGestures } from '$lib/develop-zoom-gestures';
 
     let {id,hash,filename,raf,close,initial}: {initial?:HTMLImageElement,id:string;hash:string;filename:string;raf:boolean;close:()=>void}=$props();
     const key=untrack(()=>recipeKey(hash,id));
@@ -28,7 +36,7 @@
     let recipe=$state<Recipe>(fresh());
     let editingLocal=$state(false);
     let route=$state<Route>(untrack(()=>raf?'apple':'jpeg')),lens=$state(true),supported=$state(false);
-    let actual=$state(''),warning=$state(''),message=$state(''),saved=$state(''),canSave=false;
+    let actual=$state(''),warning=$state(''),message=$state(''),saved=$state(''),canSave=$state(false);
     let busy=$state(false),exporting=$state(false),before=$state(false),ready=$state(false),dims=$state('');
     let hasImage=$state(false);
     let actions=$state<HTMLDivElement>();
@@ -189,6 +197,68 @@
     let line=$state<{id:number;x:number;y:number;u:number;v:number}|null>(null);
     const same=(a:unknown,b:unknown)=>JSON.stringify(a)===JSON.stringify(b);
     let viewW=$state(0),viewH=$state(0);
+    // View-only state: never resize the graded bitmap, invalidate its histogram,
+    // persist a recipe, or enter undo history merely to inspect the photo.
+    let inspectionBounds:HTMLDivElement;
+    let viewportWidth=$state(0),viewportHeight=$state(0);
+    let renderedSize=$state({width:0,height:0});
+    const viewport=$derived({width:viewportWidth,height:viewportHeight});
+    let inspection=$state<DevelopView>(fitDevelopView());
+    const inspectionMode=$derived(tool!=='trim'&&!delivery&&!picking&&!sampling);
+    const inspectionInteractive=$derived(inspectionMode&&ready&&!busy&&!exporting&&!editingLocal);
+    const zoomGeometry=$derived(inspectionMode&&!showingLoupe?developGeometry(inspection,viewport,renderedSize):null);
+    const zoomReadout=$derived(zoomGeometry?Math.max(1,Math.round(zoomGeometry.scale*100))+'% preview':'—');
+    const atFit=$derived(!zoomGeometry||zoomGeometry.scale<=zoomGeometry.fit+1e-8);
+    let zoomDrag=$state<{id:number;x:number;y:number}|null>(null);
+    let zoomGestures:ReturnType<typeof installDevelopZoomGestures>|undefined;
+    function canInspect(){
+        return !!zoomGeometry&&inspectionInteractive&&!actions?.matches(':popover-open');
+    }
+    function fitInspection(){resetInspectionGestures();inspection=fitDevelopView()}
+    function scaleInspection(scale:number,point?:Point){
+        if(canInspect()&&!zoomDrag)inspection=zoomDevelop(inspection,viewport,renderedSize,scale,point);
+    }
+    function stepInspection(direction:1|-1){
+        if(canInspect()&&!zoomDrag)inspection=stepDevelopZoom(inspection,viewport,renderedSize,direction);
+    }
+    function toggleInspection(point?:Point){
+        if(canInspect()&&!zoomDrag)inspection=toggleDevelopInspection(inspection,viewport,renderedSize,point);
+    }
+    function panInspection(delta:Point){
+        if(canInspect())inspection=panDevelop(inspection,viewport,renderedSize,delta);
+    }
+    function stopInspectionDrag(){
+        const previous=zoomDrag;
+        zoomDrag=null;
+        if(previous&&canvas?.hasPointerCapture?.(previous.id))canvas.releasePointerCapture(previous.id);
+    }
+    function resetInspectionGestures(){
+        stopInspectionDrag();zoomGestures?.reset();
+    }
+    // Fit-only tools use their own coordinate systems and interactions. The
+    // inspector's framing is suspended, not destroyed, while using them.
+    $effect(()=>{if(!inspectionInteractive)untrack(resetInspectionGestures)});
+    $effect(()=>{if(viewport.width&&viewport.height)untrack(resetInspectionGestures)});
+    function inspectPointer(e:PointerEvent){
+        if(e.type==='pointerdown'){
+            if(e.button!==0||e.ctrlKey||!e.isPrimary||e.pointerType==='touch'||!zoomGeometry?.canPan)return;
+            stopInspectionDrag();
+            e.preventDefault();canvas.focus({preventScroll:true});
+            canvas.setPointerCapture(e.pointerId);
+            zoomDrag={id:e.pointerId,x:e.clientX,y:e.clientY};
+        }else if(zoomDrag&&zoomDrag.id===e.pointerId){
+            if(e.type!=='pointermove'||!(e.buttons&1)){stopInspectionDrag();return}
+            e.preventDefault();
+            panInspection({x:e.clientX-zoomDrag.x,y:e.clientY-zoomDrag.y});
+            zoomDrag={id:e.pointerId,x:e.clientX,y:e.clientY};
+        }
+    }
+    function inspectDoubleClick(e:MouseEvent){
+        if(!canInspect()||e.button!==0||e.ctrlKey)return;
+        const rect=inspectionBounds.getBoundingClientRect();
+        e.preventDefault();e.stopPropagation();
+        toggleInspection({x:e.clientX-rect.left-rect.width/2,y:e.clientY-rect.top-rect.height/2});
+    }
     let draft=$state<number[]>([0,0,0,0]),aspectLock=$state(0);
     const sourceAspect=$derived(base?(recipe.turns%2?base.height/base.width:base.width/base.height):1);
     const ratio=$derived(aspectLock===-1?1:aspectLock/sourceAspect);
@@ -350,14 +420,44 @@
         leveling=enabled;line=null;message='';
         canvas?.focus({preventScroll:true});
     }
+    import {turnFrame,previewJpeg} from '$lib/portrait-turn';
+    import {detectPortraitTurn} from '$lib/api';
+    let checkingTurn=$state(false),turnNote=$state('');
+    let turnTimer:ReturnType<typeof setTimeout>|undefined;
     function rotate(dir:number){
-        recipe.turns=(recipe.turns+dir+4)%4;
-        if(recipe.cropAspect)recipe.cropAspect=1/recipe.cropAspect;
-        const [l,t,r,b]=recipe.crop;recipe.crop=dir===1?[b,l,t,r]:[t,r,b,l];save();
+        turnNote='';
+        turnFrame(recipe,dir);
+        save();
+    }
+    async function autoRotate(){
+        const start=inspectEdit(),ticket=token;
+        if(!start.ready||!frame||checkingTurn)return;
+        clearTimeout(turnTimer);turnNote='';checkingTurn=true;
+        try{
+            const turns=await detectPortraitTurn(previewJpeg(frame));
+            const now=inspectEdit();
+            if(ticket!==token||!modal?.open||!now.ready||now.revision!==start.revision
+                ||storageSnapshot()!==knownStorage||sampling||delivery)return;
+            if(turns===null)turnNote='Unsure';
+            else if(turns===0)turnNote='Upright';
+            else {
+                rotate(turns);
+                turnNote=turns===2?'180°':turns===3?'90° left':'90° right';
+            }
+        }catch{turnNote='Unavailable'}
+        finally{
+            checkingTurn=false;
+            if(turnNote)turnTimer=setTimeout(()=>turnNote='',2500);
+        }
     }
     function pointer(e:PointerEvent){
         // Neither a secondary click nor macOS Control-click samples the photo.
         if(e.type==='pointerdown'&&(e.button!==0||e.ctrlKey||!e.isPrimary||busy))return;
+        if(inspectionMode){
+            if(canInspect())inspectPointer(e);
+            else stopInspectionDrag();
+            return;
+        }
         if(sampling&&tool!=='trim'&&!delivery&&!picking&&frame&&ready&&e.type==='pointerdown'){
             const rect=canvas.getBoundingClientRect();
             const origin=cropPixels(frame.width,frame.height,recipe);
@@ -396,6 +496,41 @@
         }else message='Draw a longer guide';
         line=null;
     }
+    let pasteReady=$state(hasCopiedAdjustments());
+    let deciding=$state(false);
+    async function photoAction(action:()=>Promise<unknown>){
+        if(deciding)return;
+        actions?.hidePopover();
+        deciding=true;
+        try{await action()}
+        catch(error){message=String(error)}
+        finally{deciding=false}
+    }
+    async function revealPhoto(){
+        const path=await resolveImageOriginalPath(id);
+        const {revealItemInDir}=await import('@tauri-apps/plugin-opener');
+        await revealItemInDir(path);
+    }
+    function transferTone(paste:boolean){
+        actions?.hidePopover();
+        try{
+            if(paste){
+                recipe=pasteAdjustments(recipe);
+                before=false;save();message='Adjustments pasted';
+            }else{
+                copyAdjustments(recipe);pasteReady=true;message='Adjustments copied';
+            }
+        }catch(error){message=String(error)}
+    }
+    let photoSurface:HTMLDivElement;
+    function surfaceMenu(e:MouseEvent){
+        if(!(e.target instanceof Node) || !photoSurface?.contains(e.target))return;
+        if(e.type==='mouseup'&&e.button!==2&&!(e.button===0&&e.ctrlKey))return;
+        e.preventDefault();
+        e.stopPropagation();
+        if(editingLocal||delivery||exporting||tool==='trim'||line||zoomDrag||gesture!==undefined||scrubbing)return;
+        headerMenu(e);
+    }
     // WebKit can light-dismiss an auto popover on the mouse-up following
     // contextmenu. Present it again on that release if it was dismissed.
     function releaseHeader(e:MouseEvent){
@@ -419,7 +554,13 @@
     function keys(e:KeyboardEvent){
         if(editingLocal)return;
         if(actions?.matches(':popover-open')){
-            if(e.key==='Escape'){e.preventDefault();actions.hidePopover()}
+            if(e.key==='Escape'){e.preventDefault();e.stopPropagation();actions.hidePopover()}
+            return;
+        }
+        if((e.key==='ContextMenu'||(e.shiftKey&&e.key==='F10'))&&actions&&!exporting&&!delivery&&tool!=='trim'){
+            e.preventDefault();
+            actions.showPopover();
+            actions.querySelector<HTMLButtonElement>('button:enabled')?.focus();
             return;
         }
         if(sampling&&e.key==='Escape'){e.preventDefault();sampling=false;message='';return}
@@ -438,8 +579,23 @@
             }
             return;
         }
-        if(e.target instanceof HTMLInputElement||e.target instanceof HTMLSelectElement||e.metaKey||e.ctrlKey||e.altKey)return;
+        if(e.target instanceof HTMLInputElement||e.target instanceof HTMLSelectElement||e.target instanceof HTMLTextAreaElement||
+            (e.target instanceof HTMLElement&&e.target.isContentEditable)||e.metaKey||e.ctrlKey||e.altKey||e.isComposing)return;
         if(picking)return;
+        if(canInspect()&&['0','z','+','=','-'].includes(e.key.toLowerCase())){
+            e.preventDefault();e.stopPropagation();
+            if(e.key==='0')fitInspection();
+            else if(e.key.toLowerCase()==='z')toggleInspection();
+            else stepInspection(e.key==='-'?-1:1);
+            return;
+        }
+        if(canInspect()&&e.target===canvas&&zoomGeometry?.canPan&&e.key.startsWith('Arrow')){
+            const step=e.shiftKey?80:24;
+            e.preventDefault();e.stopPropagation();
+            panInspection({x:step*(+(e.key==='ArrowRight')-+(e.key==='ArrowLeft')),
+                y:step*(+(e.key==='ArrowDown')-+(e.key==='ArrowUp'))});
+            return;
+        }
         if(e.key.toLowerCase()==='h'){e.preventDefault();startCrop(true)}
         if(e.key.toLowerCase()==='c'){e.preventDefault();startCrop()}
         if(e.key==='['||e.key===']')angle(recipe.angle+(e.key==='['?-0.1:0.1));
@@ -448,6 +604,11 @@
 
     onMount(()=>{
         modal.showModal();
+        zoomGestures=installDevelopZoomGestures(photoSurface,inspectionBounds,{
+            enabled:()=>canInspect()&&!zoomDrag,
+            magnify:(factor,point)=>{if(zoomGeometry)scaleInspection(zoomGeometry.scale*factor,point)},
+            pan:panInspection
+        });
         showInitial(initial);
         // Inspect only the embedded JPEG. No additional sensor decode or image render.
         if(raf)void invoke<ArrayBuffer>('develop_source',{imageId:id,route:'film',lens:false})
@@ -471,7 +632,7 @@
         window.addEventListener('keydown',shortcut,true);
         window.addEventListener('develop-history',nativeHistory);
         void load(route,false);
-        return ()=>{token++;modal.close();
+        return ()=>{clearTimeout(turnTimer);token++;resetInspectionGestures();zoomGestures?.dispose();modal.close();
             window.removeEventListener('keydown',shortcut,true);
             window.removeEventListener('develop-history',nativeHistory);};
     });
@@ -586,6 +747,7 @@
             showingLoupe=false;
             loupe.width=loupe.height=1;
         }
+        if(untrack(()=>renderedSize.width!==w||renderedSize.height!==h))renderedSize={width:w,height:h};
         dims=w+' × '+h;hasImage=true;ready=true;untrack(layout);
     });
     function showPicker(open:boolean){
@@ -718,7 +880,7 @@
                 <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M16 8H8a5 5 0 0 0 0 10h3M12 3l5 5-5 5"/></svg>
             </button>
 {/snippet}
-<svelte:window onkeydown={keys} onresize={()=>line=null} onpointerdowncapture={startGesture} onpointerup={finishGesture} onpointercancel={finishGesture} onblur={()=>{line=null;finishGesture()}}/>
+<svelte:window onkeydown={keys} oncontextmenu={surfaceMenu} onmouseup={surfaceMenu} onresize={()=>{line=null;resetInspectionGestures()}} onpointerdowncapture={startGesture} onpointerup={finishGesture} onpointercancel={finishGesture} onblur={()=>{line=null;finishGesture();resetInspectionGestures()}}/>
 <dialog bind:this={modal} data-develop aria-label="Develop" oncancel={e=>{e.preventDefault();if(editingLocal)return;if(tool==='trim')finishCrop(false);else if(!exporting)close();}}>
     <header role="toolbar" tabindex="-1" aria-label="Develop tools" data-tauri-drag-region class:shipping={delivery} onmouseup={releaseHeader} oncontextmenu={headerMenu}>
         {#if delivery}
@@ -735,13 +897,23 @@
             <button class="edit-actions" popovertarget="develop-actions" aria-label="Develop actions" title="Develop actions">
                 Develop<svg viewBox="0 0 12 12" aria-hidden="true"><path d="m2 4 4 4 4-4"/></svg>
             </button>
-            <div popover="auto" id="develop-actions" bind:this={actions}
+            <div popover="auto" id="develop-actions" role="group" aria-label="Photo actions" bind:this={actions}
                 onbeforetoggle={e=>{
                     if(e.newState==='closed'){
                         e.currentTarget.style.removeProperty('left');
                         e.currentTarget.style.removeProperty('top');
                     }
                 }}>
+                <button disabled={deciding} onclick={()=>photoAction(()=>savePhotoDecision(id,'accept',{advanceLoupe:false}))}>Accept</button>
+                <button disabled={deciding} onclick={()=>photoAction(()=>savePhotoDecision(id,'reject',{advanceLoupe:false}))}>Reject</button>
+                <div class="photo-rating" role="group" aria-label="Rating">
+                    {#each [0,1,2,3,4,5] as stars}
+                        <button disabled={deciding} aria-label={stars ? 'Rate '+stars+' stars' : 'Clear rating'} onclick={()=>photoAction(()=>saveRating(id,stars,$activeSession?.id??null))}>{stars||'×'}</button>
+                    {/each}
+                </div>
+                <button disabled={busy||!ready||!canSave} title="Copy colour and tone, excluding crop and retouch" onclick={()=>transferTone(false)}>Copy adjustments</button>
+                <button disabled={busy||!ready||!canSave||!pasteReady} onclick={()=>transferTone(true)}>Paste adjustments</button>
+                <button disabled={deciding} onclick={()=>photoAction(revealPhoto)}>Reveal in Finder</button>
                 <button disabled={!ready||busy||picking} onclick={()=>{actions?.hidePopover();showDelivery(true)}}>Export…</button>
                 <button disabled={busy||exporting} onclick={()=>{actions?.hidePopover();reset()}}>Reset edits</button>
             </div>
@@ -797,14 +969,44 @@
                             90°
                         </button>
                     {/each}
+                    <button class="auto-turn" title="Check one portrait on this Mac and rotate if clear. Undo with ⌘Z."
+                        aria-label="Auto rotate portrait" aria-busy={checkingTurn}
+                        disabled={checkingTurn||!ready||busy||exporting||before||sampling||!canSave||!!localError}
+                        onclick={autoRotate}><span aria-live="polite">{checkingTurn?'Checking…':turnNote||'Auto rotate'}</span></button>
+                    {#if inspectionMode}
+                        <div class="develop-zoom" role="group" aria-label="Preview zoom">
+                            <button aria-pressed={atFit} aria-keyshortcuts="0" title="Fit preview (0)"
+                                disabled={!inspectionInteractive||!zoomGeometry} onclick={fitInspection}>Fit</button>
+                            <button aria-pressed={!atFit&&!!zoomGeometry&&Math.abs(zoomGeometry.scale-1)<.00001}
+                                aria-label="100% preview" aria-keyshortcuts="z"
+                                title="100% of rendered preview · not original sensor pixels · Z toggles Fit"
+                                disabled={!inspectionInteractive||!zoomGeometry} onclick={()=>scaleInspection(1)}>100%</button>
+                            <button aria-label="Zoom out" aria-keyshortcuts="-" disabled={!inspectionInteractive||atFit}
+                                onclick={()=>stepInspection(-1)}>−</button>
+                            <output aria-label="Preview magnification"
+                                title="Pinch or ⌘/Ctrl-scroll to zoom · two-finger scroll or drag to pan">{zoomReadout}</output>
+                            <button aria-label="Zoom in" aria-keyshortcuts="+"
+                                disabled={!inspectionInteractive||!zoomGeometry||zoomGeometry.scale>=4}
+                                onclick={()=>stepInspection(1)}>+</button>
+                        </div>
+                    {/if}
                 {/if}
             </div>
             {/if}
-            <div class="stage" aria-busy={busy}
+            <div class="stage" class:inspecting={inspectionMode} role="group" aria-label="Develop photo" aria-busy={busy}
+                bind:this={photoSurface}
                 style:--photo-width={tool==='trim'&&frame?frame.width+'px':null}
                 style:--photo-ratio={tool==='trim'&&frame?frame.width/frame.height:null}>
+                <div class="inspection-bounds" aria-hidden="true" bind:this={inspectionBounds}
+                    bind:clientWidth={viewportWidth} bind:clientHeight={viewportHeight}></div>
                 <canvas bind:this={loupe} style:grid-area="1/1" hidden={!showingLoupe} aria-hidden="true"></canvas>
-                <canvas bind:clientWidth={viewW} bind:clientHeight={viewH} style:grid-area="1/1" bind:this={canvas} tabindex="-1" class:aim={leveling||picking||sampling} onpointerdown={pointer} onpointermove={pointer} onpointerup={pointer} onpointercancel={pointer} onlostpointercapture={pointer} hidden={showingLoupe||!hasImage||(delivery&&!!target&&!invalid)} aria-label="Edited preview"></canvas>
+                <canvas bind:clientWidth={viewW} bind:clientHeight={viewH} style:grid-area="1/1" bind:this={canvas} tabindex="-1" class:aim={leveling||picking||sampling}
+                    class:inspectable={inspectionInteractive} class:zoomed={inspectionInteractive&&!!zoomGeometry?.canPan}
+                    class:panning={!!zoomDrag}
+                    style:width={zoomGeometry?zoomGeometry.fitSize.width+'px':null}
+                    style:height={zoomGeometry?zoomGeometry.fitSize.height+'px':null}
+                    style:transform={zoomGeometry?`translate(${zoomGeometry.pan.x}px,${zoomGeometry.pan.y}px) scale(${zoomGeometry.multiplier})`:null}
+                    ondblclick={inspectDoubleClick} onpointerdown={pointer} onpointermove={pointer} onpointerup={pointer} onpointercancel={pointer} onlostpointercapture={pointer} hidden={showingLoupe||!hasImage||(delivery&&!!target&&!invalid)} aria-label="Edited preview"></canvas>
                 {#if tool==='trim'}
                     <CropFrame {leveling} {viewW} {viewH} crop={draft} {ratio} change={changeCrop} commit={()=>finishCrop(true)}/>
                 {/if}
@@ -1040,6 +1242,14 @@
  main{display:grid;grid-template-columns:minmax(0,1fr) 306px;height:calc(100% - 57px)}
  section{display:flex;flex-direction:column;background:#0d0e0f;min-height:0}
  .stage{flex:1;min-height:0;display:grid;place-items:center;grid-template:100%/100%;padding:16px;container-type:size}
+ .stage.inspecting{overflow:hidden;overscroll-behavior:contain;touch-action:none}
+ .inspection-bounds{grid-area:1/1;width:100%;height:100%;pointer-events:none;visibility:hidden}
+ .stage canvas.inspectable{cursor:zoom-in;touch-action:none}
+ .stage canvas.zoomed{cursor:grab}
+ .stage canvas.panning{cursor:grabbing}
+ .develop-zoom{display:flex;align-items:center;gap:3px;white-space:nowrap;flex:none;padding-inline-start:5px;border-inline-start:1px solid var(--border)}
+ .develop-zoom output{min-width:76px;text-align:center;color:var(--text-caption);font-size:12px;font-variant-numeric:tabular-nums}
+ .photo-tools .develop-zoom button{padding-inline:7px;justify-content:center;min-width:28px}
  .guide{position:fixed;inset:0;width:100vw;height:100vh;z-index:2;pointer-events:none}
  .aim{cursor:crosshair;touch-action:none;outline:1px solid #ebc383}
  .aspect{grid-template-columns:55px 1fr}
@@ -1095,7 +1305,11 @@
  header .edit-actions{display:flex;align-items:center;gap:6px;font-size:15px;font-weight:600;padding-inline:5px;margin-left:-5px}
  .edit-actions svg{width:12px;height:12px;fill:none;stroke:#b7bec3;stroke-width:1.6}
  #develop-actions{position:fixed;inset:47px auto auto 80px;margin:0;padding:4px;border:1px solid #474c50;border-radius:9px;background:#232629;color:#eee;box-shadow:0 6px 24px #0006}
- #develop-actions button{display:block;width:155px;text-align:left;padding:7px 10px}
+ #develop-actions{max-height:calc(100dvh - 12px);overflow:auto}
+ #develop-actions>button{display:block;width:196px;text-align:left;padding:7px 10px}
+ .photo-rating{display:flex;gap:2px;padding:4px 0;margin-bottom:4px;border-block:1px solid #ffffff18}
+ .photo-rating button{flex:1;padding:6px 0}
+ .photo-tools .auto-turn{min-width:88px;justify-content:center}
  .photo-tools .turn{gap:4px;font-size:12px;color:#d4dadc}
  .photo-tools .turn svg{width:19px;height:19px}
  .render-notice{grid-area:1/1;z-index:1;align-self:center;margin:0;display:flex;align-items:center;gap:10px;background:#141719eb;color:#f6f7f8;border:1px solid #ffffff30;border-radius:9px;padding:7px 12px;font-size:13px;box-shadow:0 2px 8px #0004}

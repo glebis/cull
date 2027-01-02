@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { observeFrameSize } from '$lib/frame-resize';
     import { referencedSources } from '$lib/referenced-sources';
     import { onDestroy } from 'svelte';
     import { convertFileSrc } from '@tauri-apps/api/core';
@@ -296,14 +297,10 @@
 
     $effect(() => {
         if (!containerEl) return;
-        const ro = new ResizeObserver((entries) => {
-            for (const entry of entries) {
-                containerWidth = entry.contentRect.width;
-                containerHeight = entry.contentRect.height;
-            }
+        return observeFrameSize(containerEl, rect => {
+            containerWidth = rect.width;
+            containerHeight = rect.height;
         });
-        ro.observe(containerEl);
-        return () => ro.disconnect();
     });
 
     $effect(() => {

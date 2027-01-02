@@ -50,7 +50,7 @@
     import { previewUpdates } from '$lib/preview-sync';
     import { handlePreviewDisplayPreset } from '$lib/preview-display-actions';
     import PreviewDisplay from '$lib/components/PreviewDisplay.svelte';
-    import { hasContextMenu } from '$lib/context-menu-coordinator';
+    import { hasContextMenu, guardMenuActivation, suppressBrowserMenu } from '$lib/context-menu-coordinator';
     import { handleKeydown } from '$lib/keys';
     import { images, focusedIndex, focusedImage, viewMode, sidebarVisible, zenMode, minSizeFilter, showToast, settingsOpen, aboutOpen, agentSkillsOpen, applePhotosCatalogOpen, searchOpen, showMissing, showRejected, smartCollections, activeSmartCollection, activeFolder, activeCollection, activeDetectedClass, staticPublishingEnabled, clientToolsEnabled, voiceDictationEnabled, pluginsEnabled, selectedIds, activeCanvas, activeSession, collections, windowLabel, agentPanelPinned, agentPanelVisible, agentVisualLevel, activeAgentProposalId, activeAgentSelectionPresetId, undoHistoryOpen, cycleAgentVisualLevel, selectionRun } from '$lib/stores';
     import { trashImagesDetailed, deleteImagesPermanently, getAppSetting, setAppSetting, checkLibraryHealth, regenerateThumbnailsByIds, listCollections, listSmartCollections, updatePreviewState, captureAgentWindowSnapshot, completeAgentViewSnapshot, failAgentViewSnapshot, createActionProposal, listActionProposals, applyActionProposal, dismissActionProposal, listAgentSelectionPresets, upsertAgentSelectionPreset, runClaudeAgentChatTurn, cancelClaudeAgentChatTurn, undo, type AgentActionProposal, type AgentChatImageContext, type AgentSelectionPreset, type AgentVisualLevel, type ClaudeAgentStreamEvent, type ImageWithFile, type PreviewState } from '$lib/api';
@@ -82,7 +82,7 @@
     } from '$lib/preview-display-store';
     import { saveAppState, restoreAppStateBeforeImages, applyRestoredViewState, type PersistedState } from '$lib/persistence';
     import { restoreMostRecentActiveRun, initSelectionModeEvents } from '$lib/selection-mode';
-    import { invalidateImageCache, loadImagesForCurrentScope, refreshAfterSessionImport, refreshImageCount, type ImageLoadOptions } from '$lib/image-loading';
+    import { invalidateImageCache, loadImagesForCurrentScope, refreshAfterMcpImport, refreshAfterSessionImport, refreshImageCount, type ImageLoadOptions } from '$lib/image-loading';
     import { clampFocusIndexToList, nextFocusIndexAfterFocusedRemoval } from '$lib/image-removal';
     import { buildAgentSnapshotManifest, collectVisibleImageTargets, drawAnnotatedSnapshot, type AgentSnapshotScope } from '$lib/agent-view-snapshot';
     import { proposalViewContextKey, type AgentProposalViewContext } from '$lib/agent-proposal-context';
@@ -1096,7 +1096,12 @@
 
         const collectionUnlisten = listen<void>("collections-changed", () => { void refreshCollectionCountsAfterRemoval("MCP collection update"); });
         const stopRecovery = listenForRecovery();
-        const watcherUnlisten = listen<void>('images:changed', () => {
+        const watcherUnlisten = listen<'mcp-import' | null>('images:changed', ({payload}) => {
+            if (payload === 'mcp-import') {
+                window.dispatchEvent(new Event('cull:catalog-imported'));
+                void refreshAfterMcpImport().catch(e => console.error('Failed to refresh MCP import:', e));
+                return;
+            }
             loadImages({ resetFocus: false, force: true, invalidateCache: true }).catch(e => console.error('Failed to reload after fs change:', e));
         });
 
@@ -1201,7 +1206,7 @@
     });
 </script>
 
-<svelte:window onkeydown={handleWindowKeydown} />
+<svelte:window onkeydown={handleWindowKeydown} oncontextmenu={suppressBrowserMenu} onclickcapture={guardMenuActivation} />
 
 {#if previewDisplayWindow}
     <PreviewDisplay />

@@ -23,7 +23,7 @@ impl RawDecoder for LibRawDecoder {
             .max_by_key(|t| t.width as u64 * t.height as u64)
             .ok_or_else(|| "No thumbnails found in RAW file".to_string())?;
 
-        let image = image::load_from_memory(&thumb.data)
+        let image = crate::db_core::image_decode::embedded(&thumb.data)
             .map_err(|e| format!("Failed to decode extracted thumbnail: {}", e))?;
 
         let metadata = RawMetadata {

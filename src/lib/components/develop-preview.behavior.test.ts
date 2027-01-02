@@ -16,7 +16,7 @@ afterEach(() => {
     localStorage.clear();
 });
 
-async function readyDevelop() {
+async function readyDevelop(viewport?:{width:number;height:number}) {
     // WKWebView can reject toDataURL on a canvas that ever drew the Loupe asset.
     const initial = new Image();
     Object.defineProperties(initial, {
@@ -24,6 +24,14 @@ async function readyDevelop() {
     });
     const loupe = new Set<HTMLCanvasElement>();
     const rendered = new Set<HTMLCanvasElement>();
+    if(viewport){
+        vi.spyOn(HTMLElement.prototype,'clientWidth','get').mockImplementation(function(this:HTMLElement){
+            return this.classList.contains('inspection-bounds')?viewport.width:0;
+        });
+        vi.spyOn(HTMLElement.prototype,'clientHeight','get').mockImplementation(function(this:HTMLElement){
+            return this.classList.contains('inspection-bounds')?viewport.height:0;
+        });
+    }
     vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
     Object.assign(HTMLDialogElement.prototype, {
         showModal(this: HTMLDialogElement) { this.open = true; },
@@ -77,6 +85,38 @@ it('keeps the Loupe handoff out of PNG export even when both previews have ident
     await fireEvent.click(screen.getByRole('button', {name:'Export PNG copy'}));
     expect(invoke).toHaveBeenCalledWith('develop_export', expect.objectContaining({png:'UkFX'}));
     expect([...loupe][0].hidden).toBe(true);
+});
+
+it('inspects rendered preview pixels without changing the saved recipe or export bitmap',async()=>{
+    const initial={...fresh(),libRawHighlights:true};
+    const stored=JSON.stringify(initial);
+    localStorage.setItem(recipeKey('test','test'),stored);
+    await readyDevelop({width:16,height:12});
+    const readout=()=>screen.getByLabelText('Preview magnification').textContent;
+    const canvas=screen.getByLabelText('Edited preview') as HTMLCanvasElement;
+    const click=(name:string)=>fireEvent.click(screen.getByRole('button',{name}));
+    const bounds=canvas.parentElement!.querySelector('.inspection-bounds')!;
+    bounds.getBoundingClientRect=()=>new DOMRect(0,0,16,12);
+    expect(readout()).toBe('50% preview');
+    await click('100% preview');
+    expect(readout()).toBe('100% preview');
+    expect(canvas.style.transform).toBe('translate(0px,0px) scale(2)');
+    expect([canvas.width,canvas.height]).toEqual([32,24]);
+    await fireEvent(canvas,new WheelEvent('wheel',{bubbles:true,cancelable:true,deltaX:4,deltaY:3}));
+    expect(canvas.style.transform).toBe('translate(-4px,-3px) scale(2)');
+    const transform=canvas.style.transform;
+    await click('Crop & straighten');
+    expect(canvas.style.transform).toBe('');
+    expect(screen.queryByLabelText('Preview magnification')).toBeNull();
+    await click('Cancel');
+    expect(canvas.style.transform).toBe(transform);
+    expect(localStorage.getItem(recipeKey('test','test'))).toBe(stored);
+    expect((screen.getByRole('button',{name:'Undo'}) as HTMLButtonElement).disabled).toBe(true);
+    await click('Export…');
+    expect(canvas.style.transform).toBe('');
+    await click('Export PNG copy');
+    expect(invoke).toHaveBeenCalledWith('develop_export',expect.objectContaining({png:'UkFX'}));
+    expect([canvas.width,canvas.height]).toEqual([32,24]);
 });
 
 it('retains Original after Apply and offers the inverse of a rotated 4:5 crop', async () => {

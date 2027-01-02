@@ -9,6 +9,14 @@ These recipes are independent. Keep the RAF, complete Session, and verified Capt
 
 In **Compare versions**, the circular undo and redo buttons or ⌘Z and ⇧⌘Z step through up to 50 draft changes. One slider drag is one change. Match, retouch, highlight mode, reset and revert can all be undone while the comparison stays open. Save the draft again to keep any changes after undo. Reopening a photo starts a fresh history.
 
+## Inspect the Develop preview
+
+Develop opens at **Fit**. Choose **100%** for one rendered-preview pixel per CSS pixel, double-click (or press Z) to alternate between Fit and 100%, or step in and out with + and −. The percentage always refers to the current rendered preview, not the original RAW sensor (typical Develop previews have a 2048-pixel long edge).
+
+Pinch or hold ⌘/Ctrl/⌥ while scrolling to zoom around the cursor; a line-mode mouse wheel also magnifies. Drag or use ordinary trackpad scrolling to pan at magnification. Zoom never changes the recipe, export bitmap or current photo. Press 0 to Fit. The crop, eyedropper and delivery tools fit the view for precise coordinates, restoring the preceding inspection afterward. Retouch has its own view and pan controls.
+
+For full sensor detail, use the actual-pixel inspection in supported Capture One Session comparisons or view a full-resolution master. Develop preview magnification itself does not provide sensor-resolution detail.
+
 ## Restore contrast in bright teeth
 
 In **Compare versions**, enable **Teeth** on a supported Session layer. Use **Inspect area** to compare the original, an associated Capture One export when available, and your draft. Set **Texture** above zero to separate bright enamel tones. The change follows the original mask, its opacity and your exclusions. It tapers off over warm edges and skips any overlap with the imported Skin mask. Set it back to zero for the original draft rendering.

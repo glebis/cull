@@ -1,7 +1,7 @@
 <script lang="ts">
     import { onMount, tick, untrack } from 'svelte';
     import { open as openDialog } from '@tauri-apps/plugin-dialog';
-    import { setDecision, listCollections, addToCollection, removeFromCollection, createCollection, moveImage, renameImage, listFolders, shareImages, openImagesWithApplication, listOpenWithApplications, resolveImageOriginalPath } from '$lib/api';
+    import { listCollections, addToCollection, removeFromCollection, createCollection, moveImage, renameImage, listFolders, shareImages, openImagesWithApplication, listOpenWithApplications, resolveImageOriginalPath } from '$lib/api';
     import { loadSimilarImages } from '$lib/similarity';
     import type { ImageWithFile, OpenWithApplication } from '$lib/api';
     import { images, focusedIndex, selectedIds, activeCollection, activeSession, collections, folders, showToast, requestTextInput, showRejected } from '$lib/stores';
@@ -10,7 +10,7 @@
     import { filterMoveFolders, folderDisplayName, folderParentPath } from '$lib/move-menu-utils';
     import { withDecision, type ImageDecision } from '$lib/selection-updates';
     import { saveRating } from '$lib/rating-actions';
-    import { applyDecisionToCurrentView } from '$lib/rejected-visibility';
+    import { savePhotoDecision } from '$lib/photo-decision';
     import { requestTrashImages } from '$lib/trash-actions';
     import { commandShortcutHints, eventMatchesShortcut } from '$lib/command-palette';
     import { copyImageWithToast } from '$lib/image-copy-action';
@@ -451,11 +451,10 @@
     }
 
     async function handleDecision(d: ImageDecision) {
+        const target = image;
         onclose();
-        await setDecision(image.image.id, d, $activeSession?.id ?? null);
-        invalidateImageCache();
-        const result = applyDecisionToCurrentView(image.image.id, d);
-        if (!result.hidden) image.selection = withDecision(image, d).selection;
+        const result = await savePhotoDecision(target.image.id, d);
+        if (!result.hidden) target.selection = withDecision(target, d).selection;
     }
 
     async function loadCollections() {

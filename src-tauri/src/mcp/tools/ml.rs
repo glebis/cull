@@ -176,6 +176,9 @@ impl CullMcp {
         let state = self.app_handle.state::<AppState>();
         match crate::services::import::import_folder(&state.db, &state.app_data_dir, params) {
             Ok(result) => {
+                if result.imported > 0 {
+                    let _ = self.app_handle.emit("images:changed", "mcp-import");
+                }
                 let value = serde_json::to_value(&result).unwrap_or_else(|_| serde_json::json!({}));
                 json_response_for_mcp(value, &self.auth).to_string()
             }
@@ -201,6 +204,9 @@ impl CullMcp {
         let state = self.app_handle.state::<AppState>();
         match crate::services::import::import_files(&state.db, &state.app_data_dir, params) {
             Ok(result) => {
+                if result.imported > 0 {
+                    let _ = self.app_handle.emit("images:changed", "mcp-import");
+                }
                 let value = serde_json::to_value(&result).unwrap_or_else(|_| serde_json::json!({}));
                 json_response_for_mcp(value, &self.auth).to_string()
             }

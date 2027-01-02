@@ -296,6 +296,21 @@ export interface RecentScope {
     fresh?: boolean;
 }
 
+/** Display only. The prefix belongs to the title, never to the visit timestamp. */
+export function recentTitle(name: string, year = new Date().getFullYear(), locale?: string) {
+    const match = /^([12]\d{3})(\d{2})(\d{2})\s+(\S.*)$/.exec(name);
+    if (!match) return { title: name };
+    const [, y, m, d, title] = match;
+    const iso = `${y}-${m}-${d}`;
+    const date = new Date(Date.UTC(+y, +m - 1, +d));
+    if (date.toISOString().slice(0, 10) !== iso) return { title: name };
+    const label = date.toLocaleDateString(locale, {
+        day: 'numeric', month: 'short', year: +y === year ? undefined : 'numeric',
+        timeZone: 'UTC', calendar: 'gregory',
+    });
+    return { title, iso, label };
+}
+
 export const RECENT_SCOPES_CAP = 8;
 
 export function recordRecentScope(

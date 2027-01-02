@@ -74,7 +74,7 @@
         clipboardMonitorStatus.set(status);
     }
 
-    import { buildDisplayFolders, buildPinnedCollectionRows, formatSidebarCount, formatFolderCount, visibleFolderRows, matchesSidebarFilter, prunePinnedIds, recordRecentScope, markRecentScopeVisited, pruneRecentScopes, ancestorFolderPaths, kindLabel, type CollectionRow, type RecentScope } from '$lib/sidebar-utils';
+    import { buildDisplayFolders, buildPinnedCollectionRows, formatSidebarCount, formatFolderCount, visibleFolderRows, matchesSidebarFilter, prunePinnedIds, recordRecentScope, markRecentScopeVisited, pruneRecentScopes, ancestorFolderPaths, kindLabel, recentTitle, type CollectionRow, type RecentScope } from '$lib/sidebar-utils';
 
     function prunePinsToExistingCollections(rows: CollectionRow[]) {
         const kept = prunePinnedIds(get(pinnedCollections), rows);
@@ -497,6 +497,7 @@
         clearFolderPreviewTimer();
         window.removeEventListener('detected-classes-changed', handleDetectedClassesChanged);
         window.removeEventListener('cull:decision-changed', handleDecisionChanged);
+        window.removeEventListener('cull:catalog-imported', handleDecisionChanged);
         window.removeEventListener('keydown', handleFolderPreviewKey);
         window.removeEventListener('keyup', handleFolderPreviewKey);
         window.removeEventListener('blur', () => hideFolderPreview());
@@ -522,6 +523,7 @@
         }
         window.addEventListener('detected-classes-changed', handleDetectedClassesChanged);
         window.addEventListener('cull:decision-changed', handleDecisionChanged);
+        window.addEventListener('cull:catalog-imported', handleDecisionChanged);
         window.addEventListener('keydown', handleFolderPreviewKey);
         window.addEventListener('keyup', handleFolderPreviewKey);
         window.addEventListener('blur', () => hideFolderPreview());
@@ -1457,8 +1459,13 @@
     <div class="section recent-rail">
         <div class="section-header">Recent</div>
         {#each recentScopeRows as scopeRow (scopeRow.kind + ':' + scopeRow.id)}
+            {@const display = recentTitle(scopeRow.name)}
+            {@const current = scopeRow.kind === 'collection' ? $activeCollection === scopeRow.id
+                : scopeRow.kind === 'folder' ? $activeFolder === scopeRow.id
+                : $activeSmartCollection?.id === scopeRow.id}
             <button
                 class="section-item recent-scope"
+                aria-current={current ? 'true' : undefined}
                 class:fresh={scopeRow.fresh}
                 onclick={() => openRecentScope(scopeRow)}
                 title={scopeRow.kind === 'folder' ? scopeRow.id : scopeRow.name}
@@ -1466,11 +1473,12 @@
                     ? `${scopeRow.name}, ${kindLabel(scopeRow.kind)}, just imported`
                     : `${scopeRow.name}, ${kindLabel(scopeRow.kind)}`}
             >
-                <span class="item-label">{scopeRow.name}</span>
+                <span class="item-label">{display.title}</span>
+                {#if display.label}
+                    <time datetime={display.iso}>{display.label}</time>
+                {/if}
                 {#if scopeRow.fresh}
                     <span class="just-imported">new</span>
-                {:else}
-                    <span class="scope-kind">{kindLabel(scopeRow.kind)}</span>
                 {/if}
             </button>
         {/each}
@@ -1608,6 +1616,7 @@
                 >
                     <button
                         class="section-item"
+                        title={name}
                         onclick={() => selectCollection(id)}
                         onkeydown={(event) => { if (isContextMenuKey(event)) openCollectionContextMenu(event, id, name, count); }}
                         aria-current={$activeCollection === id ? 'true' : undefined}
@@ -2252,7 +2261,7 @@
     }
     /* Numbers align to one column at the right edge of every folder row,
        regardless of label length. Pad the label so the count never overlaps. */
-    .folder-row .section-item .count {
+    .folder-row:not(.collection-row) .section-item .count {
         position: absolute;
         right: 8px;
         top: 50%;
@@ -2347,19 +2356,55 @@
         padding: 4px 8px;
         font-style: italic;
     }
-    .recent-rail {
-        padding-bottom: 0;
-    }
+    /* Canvas rows still use a scope-kind label. Recent rows do not. */
     .section-item .scope-kind {
         color: var(--text-secondary);
         font-size: 11px;
         margin-left: auto;
         flex: none;
     }
+    .recent-rail {
+        container-type: inline-size;
+        padding-bottom: 0;
+    }
+    .recent-scope[aria-current="true"] {
+        background: color-mix(in srgb, var(--blue) 16%, transparent);
+        box-shadow: inset 2px 0 var(--blue);
+        font-weight: 600;
+    }
+    .recent-scope:focus-visible {
+        outline: 2px solid var(--blue);
+        outline-offset: -2px;
+    }
+    .recent-scope time {
+        font-size: 12px;
+        font-weight: 400;
+        font-variant-numeric: tabular-nums;
+        color: var(--text-caption);
+        flex: none;
+    }
+    @container (max-width: 150px) {
+        .recent-scope time {
+            max-width: 48%;
+            white-space: normal;
+            text-align: right;
+            line-height: 1.25;
+        }
+    }
+    .recent-scope .item-label {
+        flex: 1;
+        white-space: normal;
+        overflow-wrap: anywhere;
+        line-height: 1.3;
+        display: -webkit-box;
+        -webkit-box-orient: vertical;
+        -webkit-line-clamp: 2;
+        line-clamp: 2;
+    }
     /* Fresh = imported, not visited yet. A hairline + tint, cleared by the     */
     /* visit itself — never by a timer, so it can't expire unseen. Deliberately */
     /* distinct from .active (current scope): this row is a pointer, not state. */
-    .recent-scope.fresh {
+    .recent-scope.fresh:not([aria-current="true"]) {
         background: color-mix(in srgb, var(--blue) 6%, transparent);
         box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--blue) 45%, var(--border));
     }
@@ -2482,6 +2527,17 @@
     }
     .class-tag {
         color: var(--purple);
+    }
+    .collection-row .section-item {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) max-content;
+        gap: 8px;
+        line-height: 1.35;
+        min-height: 30px;
+    }
+    .collection-row .count {
+        font-variant-numeric: tabular-nums;
+        text-align: right;
     }
     .collection-row.pinned .section-item {
         color: var(--text);
