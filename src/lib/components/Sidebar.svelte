@@ -6,10 +6,9 @@
     import { importFolder as apiImportFolder, getImageCount, listFolders, deleteFolder as apiDeleteFolder, renameFolder as apiRenameFolder, listCollections, createCollection, createCollectionWithImages, renameCollectionApi, deleteCollectionApi, listCollectionImages, listSmartCollections, updateSmartCollectionApi, deleteSmartCollectionApi, countByDetectedClass, listDetectedClasses, getClipboardMonitorStatus, startClipboardMonitor, stopClipboardMonitor, setClipboardMonitorCaptureExistingOnStart, moveClipboardCaptureFolder, publishClipboardCollection } from '$lib/api';
     import { loadImagesForCurrentScope } from '$lib/image-loading';
     import type { ClipboardMonitorStatus, ClipboardPublishResult, FilterNode, ImageWithFile, SmartCollection } from '$lib/api';
-    import { applyClipboardMonitorCollection } from '$lib/clipboard-monitor';
     import { safeAssetPreviewPath } from '$lib/view-utils';
     import { revealItemInDir } from '@tauri-apps/plugin-opener';
-    import { onDestroy, onMount } from 'svelte';
+    import { onDestroy, onMount, tick } from 'svelte';
     import { get } from 'svelte/store';
 
     let { onToday }: {onToday:()=>void} = $props();
@@ -26,8 +25,19 @@
     let foldersExpanded = $state(false);
     let showSingleSmart = $state(false);
     let clipboardStatus = $state<ClipboardMonitorStatus | null>(null);
+    let clipboardPending = $state(false);
+    let clipboardSetting = $state(false);
+    let clipboardViewing = $state(false);
+    let clipboardError = $state<string | null>(null);
     let clipboardMoving = $state(false);
     let clipboardPublishing = $state(false);
+    let clipboardTrigger = $state<HTMLButtonElement>();
+    let clipboardPanel = $state<HTMLDivElement>();
+    let clipboardListeners: UnlistenFn[] = [];
+    let clipboardDisposed = false;
+    let clipboardStatusRequest = 0;
+    let clipboardBusy = $derived(clipboardPending || clipboardSetting || clipboardMoving || clipboardPublishing);
+    let clipboardCanStart = $derived(!!clipboardStatus?.supported && clipboardStatus.access_status === 'supported');
     // imageview-1i2k.6: footer chip + popover so the monitor is reachable
     // without scrolling to the bottom section.
     let clipboardPopoverOpen = $state(false);
@@ -70,6 +80,7 @@
     let browseCountsRequest = 0;
 
     function setClipboardStatus(status: ClipboardMonitorStatus | null) {
+        if (clipboardStatus?.collection_id !== status?.collection_id) clipboardPublishResult = null;
         clipboardStatus = status;
         clipboardMonitorStatus.set(status);
     }
@@ -87,7 +98,7 @@
     }
     import SessionSwitcher from './SessionSwitcher.svelte';
     import DevicesSection from './DevicesSection.svelte';
-    import { activeCanvas, activeSession, navigateTo, sessions, sessionCanvases, expandedFolders, sidebarSectionsCollapsed, sidebarFilter, pendingGridSearch, recentScopes } from '$lib/stores';
+    import { activeCanvas, activeSession, navigateTo, sessions, sessionCanvases, expandedFolders, sidebarSectionsCollapsed, sidebarFilter, pendingGridSearch, recentScopes, selectionRun } from '$lib/stores';
     import { createCanvas, deleteCanvas, addToCollection, listImagesByFolder, type Canvas } from '$lib/api';
     import { reconcileRenamedCanvas, reconcileRenamedSession, renamedFolderPath } from '$lib/folder-rename-state';
     import { withCanvasPathMigrationBarrier } from '$lib/canvas-save-coordinator';
@@ -95,7 +106,7 @@
     import ModalDialog from './ModalDialog.svelte';
     import RuleBuilder from './RuleBuilder.svelte';
     import { buildCanvasContextActions, buildCollectionContextActions, buildFolderContextActions, buildSmartCollectionContextActions } from '$lib/sidebar-context-actions';
-    import { continueSelectionFromCollection } from '$lib/selection-mode';
+    import { continueSelectionFromCollection, leaveSelectionMode } from '$lib/selection-mode';
 
     // "All Images" is only the active scope when nothing else narrows it —
     // including a detected-class filter, which used to leave both All Images
@@ -493,6 +504,8 @@
     }
 
     onDestroy(() => {
+        clipboardDisposed = true;
+        clipboardListeners.forEach(unlisten => unlisten());
         clearCollectionPreviewTimer();
         clearFolderPreviewTimer();
         window.removeEventListener('detected-classes-changed', handleDetectedClassesChanged);
@@ -505,22 +518,25 @@
 
     onMount(async () => {
         try {
-            setClipboardStatus(await getClipboardMonitorStatus());
-        } catch (e) {
-            console.error('Failed to load clipboard monitor status:', e);
-        }
-        try {
-            await listen('clipboard-monitor:capture', async () => {
-                setClipboardStatus(await getClipboardMonitorStatus());
-                const c = await listCollections($showRejected);
-                collections.set(c);
-                if (clipboardStatus?.collection_id && get(activeCollection) === clipboardStatus.collection_id) {
-                    await loadImagesForCurrentScope({ resetFocus: false, force: true, invalidateCache: true });
-                }
+            const register = async (event: string, handler: () => void) => {
+                const unlisten = await listen(event, handler);
+                if (clipboardDisposed) unlisten();
+                else clipboardListeners.push(unlisten);
+            };
+            await Promise.all([
+                register('clipboard-monitor:status-changed', () => { void refreshClipboardCaptures(); }),
+                register('clipboard-monitor:capture', () => { void refreshClipboardCaptures(); }),
+            ]);
+            const unlisten = await listen<{ message: string }>('clipboard-monitor:error', event => {
+                clipboardError = event.payload.message;
+                void refreshClipboardStatus();
             });
+            if (clipboardDisposed) unlisten();
+            else clipboardListeners.push(unlisten);
         } catch (e) {
-            console.error('Failed to listen for clipboard monitor captures:', e);
+            console.error('Failed to listen for clipboard monitor status:', e);
         }
+        await refreshClipboardStatus();
         window.addEventListener('detected-classes-changed', handleDetectedClassesChanged);
         window.addEventListener('cull:decision-changed', handleDecisionChanged);
         window.addEventListener('cull:catalog-imported', handleDecisionChanged);
@@ -669,7 +685,7 @@
     async function publishCollection(collectionId: string) {
         try {
             const result = await publishClipboardCollection(collectionId);
-            clipboardPublishResult = result;
+            if (result.collection_id === clipboardStatus?.collection_id) clipboardPublishResult = result;
             try {
                 await navigator.clipboard.writeText(result.url);
                 showToast('Collection published; link copied', { detail: result.url, type: 'success', duration: 10000 });
@@ -964,27 +980,73 @@
         }
     }
 
+    async function refreshClipboardStatus(clearError = false) {
+        const request = ++clipboardStatusRequest;
+        try {
+            const status = await getClipboardMonitorStatus();
+            if (clipboardDisposed || request !== clipboardStatusRequest) return;
+            setClipboardStatus(status);
+            if (clearError || status.last_error) clipboardError = status.last_error;
+        } catch (e) {
+            if (request === clipboardStatusRequest) clipboardError = String(e);
+        }
+    }
+
+    async function refreshClipboardCaptures() {
+        await refreshClipboardStatus(true);
+        try {
+            collections.set(await listCollections($showRejected));
+            if (clipboardStatus?.collection_id && get(activeCollection) === clipboardStatus.collection_id) {
+                await loadImagesForCurrentScope({ resetFocus: false, force: true, invalidateCache: true });
+            }
+        } catch (e) {
+            console.error('Failed to refresh captures:', e);
+        }
+    }
+
     async function handleToggleClipboardMonitor() {
+        if (clipboardPending || (!clipboardStatus?.running && (clipboardBusy || !clipboardCanStart))) return;
         const wasRunning = clipboardStatus?.running ?? false;
+        clipboardPending = true;
+        clipboardError = null;
         try {
             const nextStatus = wasRunning
                 ? await stopClipboardMonitor()
                 : await startClipboardMonitor(null);
             setClipboardStatus(nextStatus);
-            const c = await listCollections($showRejected);
-            collections.set(c);
-            if (!wasRunning && nextStatus.collection_id) {
-                await applyClipboardMonitorCollection(nextStatus.collection_id);
-            }
+            clipboardError = nextStatus.last_error;
+            collections.set(await listCollections($showRejected));
         } catch (e) {
-            showToast('Clipboard Monitor failed', { detail: String(e), type: 'error', duration: 8000 });
+            clipboardError = String(e);
+            await refreshClipboardStatus();
+        } finally {
+            clipboardPending = false;
         }
+    }
+
+    async function toggleClipboardPopover() {
+        if (clipboardPopoverOpen) {
+            clipboardPopoverOpen = false;
+            return;
+        }
+        clipboardPopoverOpen = true;
+        void refreshClipboardStatus();
+        await tick();
+        (clipboardPanel?.querySelector<HTMLButtonElement>('.clipboard-primary:not(:disabled)') ?? clipboardPanel)?.focus();
+    }
+
+    function handleClipboardEscape(e: KeyboardEvent) {
+        if (e.key !== 'Escape' || !clipboardPopoverOpen) return;
+        e.preventDefault();
+        e.stopPropagation();
+        clipboardPopoverOpen = false;
+        clipboardTrigger?.focus();
     }
 
     $effect(() => {
         if (!clipboardPopoverOpen) return;
         const onPointerDown = (e: PointerEvent) => {
-            if (!(e.target as HTMLElement).closest('.clipboard-chip, .clipboard-popover')) {
+            if (!(e.target instanceof Element) || !e.target.closest('.clipboard-control')) {
                 clipboardPopoverOpen = false;
             }
         };
@@ -992,44 +1054,76 @@
         return () => window.removeEventListener('pointerdown', onPointerDown);
     });
 
+    async function handleViewClipboardCaptures() {
+        const collectionId = clipboardStatus?.collection_id;
+        if (!collectionId || clipboardViewing) return;
+        clipboardViewing = true;
+        try {
+            if (get(selectionRun)) {
+                const confirmed = await requestConfirm({
+                    title: 'Leave Selection Mode?',
+                    description: 'Your selection stays active and can be resumed. View clipboard captures instead?',
+                    confirmLabel: 'View captures',
+                    cancelLabel: 'Stay in selection',
+                });
+                if (!confirmed) return;
+                await leaveSelectionMode();
+            }
+            await selectCollection(collectionId);
+            navigateTo('grid');
+            clipboardPopoverOpen = false;
+        } catch (e) {
+            clipboardError = String(e);
+        } finally {
+            clipboardViewing = false;
+        }
+    }
+
     async function handleMoveClipboardCaptureFolder() {
-        if (clipboardMoving) return;
-        const selected = await open({ directory: true, multiple: false });
-        if (!selected || Array.isArray(selected)) return;
+        if (clipboardBusy || clipboardStatus?.running) return;
         clipboardMoving = true;
         try {
+            const selected = await open({ directory: true, multiple: false });
+            if (!selected || Array.isArray(selected) || selected === clipboardStatus?.capture_dir) return;
+            const confirmed = await requestConfirm({
+                title: 'Move capture folder?',
+                description: `Existing captured files will move to ${selected}. Stop capture before moving.`,
+                confirmLabel: 'Move files',
+            });
+            if (!confirmed) return;
             setClipboardStatus(await moveClipboardCaptureFolder(selected));
             showToast('Clipboard folder moved', { detail: selected, type: 'success', duration: 8000 });
         } catch (e) {
-            showToast('Move failed', { detail: String(e), type: 'error', duration: 10000 });
+            clipboardError = String(e);
         } finally {
             clipboardMoving = false;
         }
     }
 
     async function handleClipboardCaptureExistingChange(event: Event) {
-        const enabled = (event.currentTarget as HTMLInputElement).checked;
+        const input = event.currentTarget as HTMLInputElement;
+        if (clipboardBusy || clipboardStatus?.running) return;
+        clipboardSetting = true;
         try {
-            setClipboardStatus(await setClipboardMonitorCaptureExistingOnStart(enabled));
+            setClipboardStatus(await setClipboardMonitorCaptureExistingOnStart(input.checked));
         } catch (e) {
-            showToast('Clipboard setting failed', { detail: String(e), type: 'error', duration: 8000 });
+            clipboardError = String(e);
+            input.checked = clipboardStatus?.capture_existing_on_start ?? false;
+        } finally {
+            clipboardSetting = false;
         }
     }
 
     async function handlePublishClipboardCollection() {
-        if (!clipboardStatus?.collection_id || clipboardPublishing) return;
+        if (!clipboardStatus?.collection_id || clipboardBusy) return;
+        const collectionId = clipboardStatus.collection_id;
         clipboardPublishing = true;
         try {
-            clipboardPublishResult = await publishClipboardCollection(clipboardStatus.collection_id);
-            try {
-                await navigator.clipboard.writeText(clipboardPublishResult.url);
-            } catch (e) {
-                showToast('Published clipboard collection', { detail: `Copy failed: ${e}`, type: 'warning', duration: 8000 });
-                return;
-            }
-            showToast('Published clipboard collection', { detail: clipboardPublishResult.url, type: 'success', duration: 10000 });
+            const result = await publishClipboardCollection(collectionId);
+            if (clipboardStatus?.collection_id === collectionId) clipboardPublishResult = result;
+            showToast('Local gallery created', { type: 'success', duration: 4000 });
         } catch (e) {
-            showToast('Publish failed', { detail: String(e), type: 'error', duration: 10000 });
+            clipboardError = String(e);
         } finally {
             clipboardPublishing = false;
         }
@@ -1039,18 +1133,9 @@
         if (!clipboardPublishResult) return;
         try {
             await navigator.clipboard.writeText(clipboardPublishResult.url);
-            showToast('Link copied', { detail: clipboardPublishResult.url, type: 'success', duration: 4000 });
+            showToast('Local link copied', { detail: clipboardPublishResult.url, type: 'success', duration: 4000 });
         } catch (e) {
-            showToast('Copy failed', { detail: String(e), type: 'error', duration: 8000 });
-        }
-    }
-
-    function publishHost(url: string): string {
-        try {
-            const parsed = new URL(url);
-            return parsed.host;
-        } catch {
-            return url;
+            clipboardError = String(e);
         }
     }
 
@@ -1803,109 +1888,69 @@
                 {importTotal > 0 ? `Importing ${importCurrent} of ${importTotal}` : 'Scanning folder'}
             </div>
         {/if}
-        {#if clipboardPopoverOpen}
-            <div
-                class="clipboard-popover cull-surface-enter"
-                role="dialog"
-                aria-label="Clipboard monitor"
-                tabindex="-1"
-                onkeydown={(e: KeyboardEvent) => { if (e.key === 'Escape') { e.stopPropagation(); clipboardPopoverOpen = false; } }}
-            >
-        {#if clipboardStatus}
-            <div class="clipboard-status" class:running={clipboardStatus.running}>
-                <div class="clipboard-status-row">
-                    <span class="clipboard-status-dot" aria-hidden="true"></span>
-                    <span class="clipboard-status-label">
-                        {clipboardStatus.running ? 'Capturing' : 'Not capturing'}
-                    </span>
-                    <span class="clipboard-status-count">
-                        {clipboardStatus.captured_count} captured
-                    </span>
-                </div>
-                <div class="clipboard-status-row muted">
-                    <span class="clipboard-status-folder" title={clipboardStatus.capture_dir}>
-                        {clipboardStatus.capture_dir.split('/').pop() || clipboardStatus.capture_dir}
-                    </span>
-                    {#if clipboardStatus.collection_name}
-                        <span class="clipboard-status-sep">·</span>
-                        <span class="clipboard-status-collection" title={clipboardStatus.collection_name}>
-                            {clipboardStatus.collection_name}
-                        </span>
+        <div class="clipboard-control">
+            {#if clipboardPopoverOpen}
+                <div class="clipboard-popover cull-surface-enter" id="clipboard-panel" role="dialog"
+                    aria-label="Clipboard capture" tabindex="-1" bind:this={clipboardPanel} onkeydown={handleClipboardEscape}>
+                    <p class="clipboard-helper">{clipboardStatus?.running ? 'Saving new images locally.' : 'Save copied images locally.'}</p>
+                    {#if clipboardError || clipboardStatus?.last_error}
+                        <div class="clipboard-error" role="alert">
+                            <strong>Clipboard capture needs attention</strong>
+                            <span>{clipboardError || clipboardStatus?.last_error}</span>
+                            <span>Check the capture folder and try again.</span>
+                        </div>
+                    {/if}
+                    {#if clipboardStatus && !clipboardCanStart && !clipboardStatus.running}
+                        <p class="clipboard-helper">{!clipboardStatus.supported ? 'Not supported on this platform.' : 'Clipboard access unavailable. Check system permissions.'}</p>
+                    {/if}
+                    <button class="clipboard-primary" onclick={handleToggleClipboardMonitor}
+                        disabled={clipboardPending || (!clipboardStatus?.running && (clipboardBusy || !clipboardCanStart))}>
+                        {clipboardPending ? (clipboardStatus?.running ? 'Stopping…' : 'Starting…') : clipboardStatus?.running ? 'Stop capture' : 'Start capture'}
+                    </button>
+                    {#if clipboardStatus?.collection_id}
+                        <button class="clipboard-secondary" onclick={handleViewClipboardCaptures} disabled={clipboardViewing}>View captures <span aria-hidden="true">›</span></button>
+                    {/if}
+                    {#if clipboardStatus}
+                        <details class="clipboard-options">
+                            <summary>Settings</summary>
+                            <div class="clipboard-settings-body">
+                                <div class="clipboard-folder">
+                                    <span>Capture folder</span>
+                                    <span class="clipboard-path" title={clipboardStatus.capture_dir}>{clipboardStatus.capture_dir}</span>
+                                </div>
+                                <button class="clipboard-secondary" onclick={handleMoveClipboardCaptureFolder} disabled={clipboardBusy || clipboardStatus.running}>{clipboardMoving ? 'Moving…' : 'Move captured files…'}</button>
+                                {#if clipboardStatus.running}<p class="clipboard-helper">Stop capture to change settings.</p>{/if}
+                                <label class="clipboard-option">
+                                    <input type="checkbox" checked={clipboardStatus.capture_existing_on_start}
+                                        onchange={handleClipboardCaptureExistingChange} disabled={clipboardBusy || clipboardStatus.running} />
+                                    <span>Also save the current clipboard image</span>
+                                </label>
+                                <p class="clipboard-helper">Source app and URL may be saved when available.</p>
+                                {#if clipboardStatus.collection_id}
+                                    <button class="clipboard-secondary" onclick={handlePublishClipboardCollection} disabled={clipboardBusy}>
+                                        {clipboardPublishing ? 'Creating…' : 'Create local gallery'}
+                                    </button>
+                                    <p class="clipboard-helper">Available on this Mac only.</p>
+                                    {#if clipboardPublishResult?.collection_id === clipboardStatus.collection_id}
+                                        <button class="clipboard-secondary" onclick={copyPublishUrl} title={clipboardPublishResult.url}>Copy local link</button>
+                                    {/if}
+                                {/if}
+                            </div>
+                        </details>
                     {/if}
                 </div>
-                {#if clipboardStatus.access_status !== 'supported'}
-                    <div class="clipboard-status-warning" title={clipboardStatus.access_status}>
-                        Access: {clipboardStatus.access_status}
-                    </div>
-                {/if}
-            </div>
-        {/if}
-        <button
-            class="section-item clipboard-primary"
-            class:active={clipboardStatus?.running}
-            onclick={handleToggleClipboardMonitor}
-            disabled={clipboardMoving || clipboardPublishing}
-            aria-pressed={clipboardStatus?.running ?? false}
-        >
-            <span class="icon">{clipboardStatus?.running ? '■' : '▶'}</span>
-            {clipboardStatus?.running ? 'Stop capture' : 'Start capture'}
-        </button>
-                <details class="clipboard-options">
-                    <summary>Capture settings</summary>
-        <label class="clipboard-option">
-            <input
-                type="checkbox"
-                checked={clipboardStatus?.capture_existing_on_start ?? false}
-                onchange={handleClipboardCaptureExistingChange}
-                disabled={clipboardMoving || clipboardPublishing}
-            />
-            <span>Capture current image on start</span>
-        </label>
-        {#if clipboardStatus}
-            <div class="section-actions">
-                <button
-                    class="section-item compact"
-                    onclick={handleMoveClipboardCaptureFolder}
-                    disabled={clipboardMoving}
-                >
-
-                    {clipboardMoving ? 'Moving...' : 'Move Folder'}
-                </button>
-                <button
-                    class="section-item compact"
-                    onclick={handlePublishClipboardCollection}
-                    disabled={!clipboardStatus.collection_id || clipboardPublishing}
-                >
-
-                    {clipboardPublishing ? 'Publishing...' : 'Publish'}
-                </button>
-            </div>
-            {#if clipboardPublishResult}
-                <button
-                    class="publish-url"
-                    onclick={copyPublishUrl}
-                    title={`Copy link: ${clipboardPublishResult.url}`}
-                >
-                    <span class="publish-url-host">
-                        {publishHost(clipboardPublishResult.url)}
-                    </span>
-                    <span class="publish-url-copy" aria-hidden="true">⧉</span>
-                </button>
             {/if}
-        {/if}
-                </details>
-            </div>
-        {/if}
-        <button
-            class="clipboard-chip"
-            class:running={clipboardStatus?.running}
-            onclick={() => clipboardPopoverOpen = !clipboardPopoverOpen}
-            aria-expanded={clipboardPopoverOpen}
-            title="Clipboard monitor"
-        >
-            <span class="chip-dot" aria-hidden="true"></span>
-            {clipboardStatus?.running ? `Clipboard · ${clipboardStatus.captured_count} captured` : 'Clipboard'}
-        </button>
+            <button class="clipboard-chip" class:running={clipboardStatus?.running}
+                class:open={clipboardPopoverOpen} class:needs-attention={!!(clipboardError || clipboardStatus?.last_error)}
+                bind:this={clipboardTrigger} onclick={toggleClipboardPopover} onkeydown={handleClipboardEscape}
+                aria-expanded={clipboardPopoverOpen} aria-controls={clipboardPopoverOpen ? 'clipboard-panel' : undefined}
+                aria-label={clipboardStatus?.running ? `Clipboard: On, ${clipboardStatus.captured_count} captured` : clipboardError || clipboardStatus?.last_error ? 'Clipboard: Error' : clipboardStatus ? 'Clipboard: Off' : 'Clipboard: Loading'}>
+                <span class="chip-dot" aria-hidden="true"></span>
+                <span>Clipboard</span>
+                <span class="clipboard-chip-status">{clipboardStatus?.running ? `On · ${clipboardStatus.captured_count}` : clipboardError || clipboardStatus?.last_error ? 'Error' : clipboardStatus ? 'Off' : '…'}</span>
+                <span aria-hidden="true">{clipboardPopoverOpen ? '⌄' : '›'}</span>
+            </button>
+        </div>
         <button
             class="import-btn"
             onclick={() => handleImportFolder()}
@@ -1940,9 +1985,8 @@
 {/if}
 
 <style>
-    .quiet-filters summary,.clipboard-options summary {cursor:pointer;color:var(--text);padding:6px 0}
+    .quiet-filters summary {cursor:pointer;color:var(--text);padding:6px 0}
     .quiet-filters[open] summary {margin-bottom:6px}
-    .clipboard-options {margin-top:6px}
     .sidebar {
         width: 220px;
         background: var(--surface);
@@ -2007,135 +2051,6 @@
     .section-item:disabled {
         opacity: 0.5;
         cursor: not-allowed;
-    }
-    .section-item.compact {
-        font-size: 11px;
-        line-height: 1.25;
-        min-height: 32px;
-        padding: 6px 8px;
-        white-space: normal;
-    }
-    .section-actions {
-        display: grid;
-        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-        gap: 4px;
-        padding-top: 4px;
-    }
-    .clipboard-status {
-        background: var(--surface);
-        border-radius: 6px;
-        margin: 4px 8px 6px;
-        padding: 6px 8px;
-    }
-    .clipboard-status-row {
-        align-items: baseline;
-        display: flex;
-        gap: 6px;
-        line-height: 1.3;
-        min-width: 0;
-    }
-    .clipboard-status-row.muted {
-        color: var(--text-secondary);
-        font-size: 11px;
-        margin-top: 2px;
-    }
-    .clipboard-status-dot {
-        background: var(--text-secondary);
-        border-radius: 50%;
-        flex: none;
-        height: 7px;
-        margin-top: 3px;
-        width: 7px;
-    }
-    .clipboard-status.running .clipboard-status-dot {
-        background: var(--green);
-        box-shadow: 0 0 0 2px color-mix(in srgb, var(--green) 25%, transparent);
-    }
-    .clipboard-status-label {
-        color: var(--text);
-        font-size: 12px;
-        font-weight: 500;
-    }
-    .clipboard-status-count {
-        color: var(--text-secondary);
-        font-size: 11px;
-        margin-left: auto;
-    }
-    .clipboard-status-folder,
-    .clipboard-status-collection {
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-    }
-    .clipboard-status-folder {
-        flex: 0 1 auto;
-        max-width: 45%;
-    }
-    .clipboard-status-collection {
-        flex: 1 1 auto;
-        min-width: 0;
-    }
-    .clipboard-status-sep {
-        color: var(--text-secondary);
-        flex: none;
-        opacity: 0.6;
-    }
-    .clipboard-status-warning {
-        color: var(--orange);
-        font-size: 11px;
-        margin-top: 4px;
-    }
-    .clipboard-primary {
-        margin: 2px 8px;
-    }
-    .clipboard-option {
-        align-items: center;
-        color: var(--text-secondary);
-        display: flex;
-        font-size: 11px;
-        gap: 8px;
-        padding: 4px 12px;
-    }
-    .clipboard-option input {
-        accent-color: var(--blue);
-        flex: none;
-        margin: 0;
-    }
-    .clipboard-option:hover {
-        color: var(--text);
-    }
-    .publish-url {
-        align-items: center;
-        background: none;
-        border: none;
-        color: var(--blue);
-        cursor: pointer;
-        display: flex;
-        font-family: inherit;
-        font-size: 11px;
-        gap: 6px;
-        max-width: 100%;
-        overflow: hidden;
-        padding: 4px 12px;
-        text-align: left;
-        width: 100%;
-    }
-    .publish-url:hover {
-        color: var(--text);
-    }
-    .publish-url-host {
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-    }
-    .publish-url-copy {
-        flex: none;
-        font-size: 12px;
-        opacity: 0.7;
-    }
-    .icon {
-        font-size: 8px;
-        flex: none;
     }
     .item-label {
         min-width: 0;
@@ -2425,8 +2340,7 @@
         flex: 0 0 auto;
         position: relative;
     }
-    /* imageview-1i2k.6: persistent clipboard chip + popover — the monitor no
-       longer lives only at the bottom of the scroll area. */
+    .clipboard-control { position: relative; width: 100%; margin-bottom: 6px; }
     .clipboard-chip {
         align-items: center;
         background: none;
@@ -2435,18 +2349,17 @@
         color: var(--text-secondary);
         cursor: pointer;
         display: flex;
+        flex-wrap: wrap;
         font-family: inherit;
         font-size: 11px;
-        gap: 6px;
-        margin-bottom: 6px;
-        padding: 4px 8px;
+        gap: 4px;
+        min-height: 28px;
+        padding: 4px 7px;
         width: 100%;
     }
-    .clipboard-chip:hover,
-    .clipboard-chip:focus-visible {
-        color: var(--text);
-        border-color: var(--text-secondary);
-    }
+    .clipboard-chip.open { border-radius: 0 0 var(--radius) var(--radius); }
+    .clipboard-chip-status { margin-left: auto; font-variant-numeric: tabular-nums; }
+    .clipboard-chip:hover { color: var(--text); border-color: var(--text-secondary); }
     .chip-dot {
         background: var(--text-secondary);
         border-radius: 50%;
@@ -2454,24 +2367,59 @@
         height: 6px;
         width: 6px;
     }
-    .clipboard-chip.running .chip-dot {
-        background: var(--green);
-    }
+    .clipboard-chip.running .chip-dot { background: var(--green); }
+    .clipboard-chip.needs-attention .chip-dot { background: var(--orange); }
     .clipboard-popover {
         background: var(--bg-elevated);
         border: 1px solid var(--border);
-        border-radius: var(--radius);
+        border-radius: var(--radius) var(--radius) 0 0;
         bottom: calc(100% - 1px);
         box-shadow: 0 8px 24px color-mix(in srgb, var(--bg) 80%, transparent);
         display: flex;
         flex-direction: column;
         gap: 4px;
-        left: var(--spacing);
+        left: 0;
+        max-height: min(60vh, 480px);
+        overflow-y: auto;
         padding: 8px;
         position: absolute;
-        right: var(--spacing);
+        right: 0;
         z-index: var(--z-panel);
     }
+    .clipboard-popover p { margin: 0; }
+    .clipboard-helper { color: var(--text-secondary); font-size: 11px; line-height: 1.4; overflow-wrap: anywhere; }
+    .clipboard-primary, .clipboard-secondary, .clipboard-options summary {
+        font: inherit; font-size: 11px; min-height: 28px; cursor: pointer;
+        text-align: left; width: 100%; padding: 4px 6px; box-sizing: border-box;
+    }
+    .clipboard-primary {
+        border: 1px solid color-mix(in srgb, var(--blue) 55%, var(--border));
+        border-radius: var(--radius);
+        color: var(--blue);
+        background: color-mix(in srgb, var(--blue) 10%, transparent);
+        text-align: center;
+    }
+    .clipboard-secondary {
+        border: 0; border-radius: var(--radius);
+        color: var(--text); background: transparent;
+        display: flex; align-items: center; justify-content: space-between;
+    }
+    .clipboard-secondary:hover, .clipboard-options summary:hover { background: var(--surface); }
+    .clipboard-primary:disabled, .clipboard-secondary:disabled { opacity: .5; cursor: default; }
+    .clipboard-control button:focus-visible, .clipboard-options summary:focus-visible, .clipboard-option input:focus-visible {
+        outline: 2px solid var(--blue); outline-offset: -2px;
+    }
+    .clipboard-options summary { color: var(--text-secondary); align-content: center; }
+    .clipboard-settings-body { display: grid; gap: 4px; padding-top: 4px; }
+    .clipboard-folder { color: var(--text-secondary); font-size: 11px; line-height: 1.4; }
+    .clipboard-path { display: block; color: var(--text); overflow-wrap: anywhere; }
+    .clipboard-option {
+        align-items: flex-start; color: var(--text); display: flex;
+        font-size: 11px; line-height: 1.4; gap: 6px; min-height: 28px; padding: 4px 2px;
+    }
+    .clipboard-option input { accent-color: var(--blue); flex: none; margin: 2px 0 0; }
+    .clipboard-error { color: var(--orange); display: grid; gap: 3px; font-size: 11px; overflow-wrap: anywhere; }
+    .clipboard-error strong { font-weight: 500; }
     .import-result {
         font-size: 10px;
         color: var(--green);

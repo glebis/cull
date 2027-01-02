@@ -100,30 +100,28 @@ pub fn start_clipboard_monitor_inner(
         return Ok(status_from_state(state, &monitor));
     }
 
-    {
-        let monitor = state.clipboard_monitor.lock();
+    // Serialize the running check and session setup. Tray/UI/MCP callers
+    // must not create concurrent sessions or replace each other's worker.
+    let session = {
+        let mut monitor = state.clipboard_monitor.lock();
         if monitor.running {
             return Ok(status_from_state(state, &monitor));
         }
-    }
-
-    let session = create_monitor_session(&state.db, &state.app_data_dir, capture_dir.as_deref())?;
-    let capture_path = std::path::PathBuf::from(&session.capture_dir);
-    let capture_existing_on_start = capture_existing_on_start_enabled(&state.db)?;
-
-    {
-        let mut monitor = state.clipboard_monitor.lock();
+        let capture_existing_on_start = capture_existing_on_start_enabled(&state.db)?;
+        let session =
+            create_monitor_session(&state.db, &state.app_data_dir, capture_dir.as_deref())?;
         monitor.running = true;
         monitor.collection_id = Some(session.collection_id.clone());
         monitor.collection_name = Some(session.collection_name.clone());
-        monitor.capture_dir = Some(capture_path);
+        monitor.capture_dir = Some(std::path::PathBuf::from(&session.capture_dir));
         monitor.captured_count = 0;
         monitor.capture_existing_on_start = capture_existing_on_start;
         monitor.baseline_complete = capture_existing_on_start;
         monitor.last_change_count = None;
         monitor.last_hash = None;
         monitor.last_error = None;
-    }
+        session
+    };
 
     #[cfg(target_os = "macos")]
     {
@@ -144,7 +142,9 @@ pub fn start_clipboard_monitor_inner(
                 interval.tick().await;
                 let app_state = app_clone.state::<AppState>();
                 let mut monitor = app_state.clipboard_monitor.lock();
-                if !monitor.running {
+                if !monitor.running
+                    || monitor.collection_id.as_deref() != Some(session.collection_id.as_str())
+                {
                     break;
                 }
                 match crate::services::clipboard_monitor::process_reader_once(
@@ -155,6 +155,7 @@ pub fn start_clipboard_monitor_inner(
                     &mut reader,
                 ) {
                     Ok(Some(result)) => {
+                        monitor.last_error = None;
                         let _ = app_clone.emit("clipboard-monitor:capture", &result);
                         let _ = app_clone.emit("images:changed", ());
                     }
@@ -171,10 +172,8 @@ pub fn start_clipboard_monitor_inner(
         });
     }
 
-    let _ = app.emit(
-        "navigate-collection",
-        serde_json::json!({ "collection_id": session.collection_id }),
-    );
+    // Capture is a background operation; viewing its collection is explicit.
+    let _ = app.emit("clipboard-monitor:status-changed", ());
     let monitor = state.clipboard_monitor.lock();
     Ok(status_from_state(state, &monitor))
 }
@@ -184,19 +183,22 @@ pub async fn stop_clipboard_monitor(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<ClipboardMonitorStatus, String> {
-    let status = stop_clipboard_monitor_inner(state.inner());
+    let status = stop_clipboard_monitor_inner(&app, state.inner());
     let _ = crate::tray::set_clipboard_monitor_checked(&app, status.running);
     Ok(status)
 }
 
-pub fn stop_clipboard_monitor_inner(state: &AppState) -> ClipboardMonitorStatus {
+pub fn stop_clipboard_monitor_inner(app: &AppHandle, state: &AppState) -> ClipboardMonitorStatus {
     let mut monitor = state.clipboard_monitor.lock();
     monitor.running = false;
-    status_from_state(state, &monitor)
+    let status = status_from_state(state, &monitor);
+    let _ = app.emit("clipboard-monitor:status-changed", ());
+    status
 }
 
 #[tauri::command]
 pub async fn set_clipboard_monitor_capture_dir(
+    app: AppHandle,
     state: State<'_, AppState>,
     path: String,
 ) -> Result<ClipboardMonitorStatus, String> {
@@ -210,11 +212,13 @@ pub async fn set_clipboard_monitor_capture_dir(
         .map_err(|e| e.to_string())?;
     let mut monitor = state.clipboard_monitor.lock();
     monitor.capture_dir = Some(capture_dir);
+    let _ = app.emit("clipboard-monitor:status-changed", ());
     Ok(status_from_state(state.inner(), &monitor))
 }
 
 #[tauri::command]
 pub async fn set_clipboard_monitor_capture_existing_on_start(
+    app: AppHandle,
     state: State<'_, AppState>,
     enabled: bool,
 ) -> Result<ClipboardMonitorStatus, String> {
@@ -224,6 +228,7 @@ pub async fn set_clipboard_monitor_capture_existing_on_start(
     if enabled {
         monitor.baseline_complete = true;
     }
+    let _ = app.emit("clipboard-monitor:status-changed", ());
     Ok(status_from_state(state.inner(), &monitor))
 }
 
@@ -257,6 +262,7 @@ pub async fn move_clipboard_capture_folder(
     let _ = app.emit("images:changed", ());
     let mut monitor = state.clipboard_monitor.lock();
     monitor.capture_dir = Some(new_dir);
+    let _ = app.emit("clipboard-monitor:status-changed", ());
     Ok(status_from_state(state.inner(), &monitor))
 }
 

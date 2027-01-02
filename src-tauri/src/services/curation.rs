@@ -2,6 +2,7 @@ use crate::db_core::db::Database;
 use crate::db_core::models::ImageWithFile;
 use crate::db_core::smart_collections::SmartCollection;
 use crate::services::library::enrich_thumbnails;
+use crate::services::undo::{Action, ActionManager};
 use crate::services::{Pagination, ServiceContext, ServiceError};
 
 pub fn set_rating(ctx: &ServiceContext, image_id: &str, rating: u8) -> Result<(), ServiceError> {
@@ -58,13 +59,42 @@ pub fn validate_set_rating(params: &SetRatingParams) -> Result<ValidatedRating, 
 }
 
 pub fn set_validated_rating(db: &Database, rating: &ValidatedRating) -> Result<(), ServiceError> {
-    if !db.image_exists(rating.image_id())? {
-        return Err(ServiceError::NotFound(format!(
-            "Image '{}'",
-            rating.image_id()
-        )));
-    }
-    Ok(db.set_rating(rating.image_id(), rating.rating())?)
+    set_validated_rating_with_manager(db, &ActionManager::new(), rating, None)
+}
+
+pub(crate) fn set_validated_rating_with_manager(
+    db: &Database,
+    manager: &ActionManager,
+    rating: &ValidatedRating,
+    source: Option<&str>,
+) -> Result<(), ServiceError> {
+    manager.execute_curation_with_source(
+        db,
+        Action::SetRating {
+            image_id: rating.image_id().to_string(),
+            rating: rating.rating(),
+        },
+        source,
+    )?;
+    Ok(())
+}
+
+pub(crate) fn set_decision_with_manager(
+    db: &Database,
+    manager: &ActionManager,
+    image_id: &str,
+    decision: &str,
+    source: Option<&str>,
+) -> Result<(), ServiceError> {
+    manager.execute_curation_with_source(
+        db,
+        Action::SetDecision {
+            image_id: image_id.to_string(),
+            decision: decision.to_string(),
+        },
+        source,
+    )?;
+    Ok(())
 }
 
 pub fn set_rating_in_database(
@@ -76,12 +106,22 @@ pub fn set_rating_in_database(
     Ok(validated)
 }
 
+pub(crate) fn set_rating_in_database_with_source(
+    db: &Database,
+    params: &SetRatingParams,
+    source: &str,
+) -> Result<ValidatedRating, ServiceError> {
+    let validated = validate_set_rating(params)?;
+    set_validated_rating_with_manager(db, &ActionManager::new(), &validated, Some(source))?;
+    Ok(validated)
+}
+
 pub fn set_decision(
     ctx: &ServiceContext,
     image_id: &str,
     decision: &str,
 ) -> Result<(), ServiceError> {
-    Ok(ctx.db.set_decision(image_id, decision)?)
+    set_decision_with_manager(ctx.db, &ActionManager::new(), image_id, decision, None)
 }
 
 pub fn create_collection(ctx: &ServiceContext, name: &str) -> Result<String, ServiceError> {
@@ -404,6 +444,55 @@ mod tests {
         set_decision(&c, "d1", "accept").unwrap();
         let imgs = c.db.get_images_by_ids(&["d1"]).unwrap();
         assert_eq!(imgs[0].selection.as_ref().unwrap().decision, "accept");
+    }
+
+    #[test]
+    fn external_decision_logs_and_journals_atomically() {
+        let (db, ..) = make_ctx_parts();
+        insert_img(&db, "d1");
+        let manager = ActionManager::new();
+        set_decision_with_manager(&db, &manager, "d1", "accept", Some("mcp")).unwrap();
+        let event: (String, String, String, String) = db
+            .conn
+            .lock()
+            .query_row(
+                "SELECT event_type, actor_type, actor_id, subject_id FROM session_events",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            (&event.0[..], &event.1[..], &event.2[..], &event.3[..]),
+            ("decision_set", "agent", "mcp", "d1")
+        );
+        assert_eq!(manager.history(&db, 10).len(), 1);
+        assert!(set_decision_with_manager(&db, &manager, "d1", "invalid", Some("mcp")).is_err());
+        assert!(
+            set_decision_with_manager(&db, &manager, "missing", "reject", Some("mcp")).is_err()
+        );
+        db.conn
+            .lock()
+            .execute_batch(
+                "CREATE TRIGGER reject_test_event BEFORE INSERT ON session_events
+             BEGIN SELECT RAISE(ABORT, 'test event failure'); END;",
+            )
+            .unwrap();
+        assert!(set_decision_with_manager(&db, &manager, "d1", "reject", Some("mcp")).is_err());
+        assert_eq!(
+            db.get_selection_for_image("d1").unwrap().unwrap().decision,
+            "accept"
+        );
+        assert_eq!(manager.history(&db, 10).len(), 1);
+        manager.undo(&db).unwrap();
+        assert_eq!(
+            db.get_selection_for_image("d1").unwrap().unwrap().decision,
+            "undecided"
+        );
+        manager.redo(&db).unwrap();
+        assert_eq!(
+            db.get_selection_for_image("d1").unwrap().unwrap().decision,
+            "accept"
+        );
     }
 
     #[test]

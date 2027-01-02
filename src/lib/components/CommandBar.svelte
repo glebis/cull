@@ -1,12 +1,35 @@
+<script module lang="ts">
+    import type { SmartCollection, FilterNode as SearchFilter } from '$lib/api';
+    import type { ReferencedFolderScope } from '$lib/stores';
+    type ScopeSnapshot = {
+        smart: SmartCollection | null;
+        folder: string | null;
+        collection: string | null;
+        detected: string | null;
+        referenced: ReferencedFolderScope | null;
+        batch: string | null;
+    };
+    // Grid's toolbar unmounts while reviewing in Loupe. Preserve only an
+    // owned, currently applied search; never carry a draft into another scope.
+    let suspendedSearch: {
+        before: ScopeSnapshot;
+        id: string;
+        filter: string;
+        query: string;
+        count: number;
+        parsed: SearchFilter;
+        savedId: string | null;
+    } | null = null;
+</script>
 <script lang="ts">
     import { imageCountLabel } from '$lib/library-view-state';
     import { parseNlQuery, countSmartCollection, createSmartCollection, listSmartCollections, startDictation, stopDictation } from '$lib/api';
     import { listen } from '@tauri-apps/api/event';
-    import { smartCollections, activeSmartCollection, activeFolder, activeCollection, activeDetectedClass, searchOpen, viewMode, navigateTo, navigateBack, voiceDictationEnabled, showRejected, pendingGridSearch, selectionRun, selectionScopeTotal } from '$lib/stores';
+    import { smartCollections, activeSmartCollection, activeFolder, activeCollection, activeDetectedClass, activeReferencedFolder, importBatchFilter, searchOpen, voiceDictationEnabled, showRejected, pendingGridSearch, selectionRun, selectionScopeTotal, selectionSourceSearch } from '$lib/stores';
     import type { FilterNode } from '$lib/api';
     import { buildSearchPresetLists, type SearchPreset, type SearchPresetKind } from '$lib/search-presets';
     import RuleBuilder from './RuleBuilder.svelte';
-    import { onMount, onDestroy, tick } from 'svelte';
+    import { onMount, onDestroy, tick, untrack } from 'svelte';
     import { loadImagesForCurrentScope } from '$lib/image-loading';
     import { setSelectionSourceSearch } from '$lib/selection-mode';
 
@@ -19,6 +42,66 @@
     let isDirtyFromManualEdit = $state(false);
     let isApplying = $state(false);
     let isListening = $state(false);
+    let voiceStarting = $state(false);
+    let voiceRequestId = 0;
+    let voiceSession: number | null = null;
+    let voiceFinal = false;
+    let error = $state('');
+    let presetError = $state(false);
+    let pending = $state(false);
+    let appliedQuery = $state('');
+    let appliedFilter: FilterNode | null = $state(null);
+    let lastSavedId: string | null = null;
+    let isSaving = $state(false);
+    let hintEl: HTMLButtonElement | undefined = $state();
+    let selectionActive = $derived($selectionRun?.status === 'active');
+    let previousScope: ScopeSnapshot | null = null;
+    let ownedScopeId: string | null = null;
+    let ownedScopeFilter: string | null = null;
+    let disposed = false;
+
+    function captureScope(): ScopeSnapshot {
+        return {
+            smart: $activeSmartCollection, folder: $activeFolder,
+            collection: $activeCollection, detected: $activeDetectedClass,
+            referenced: $activeReferencedFolder, batch: $importBatchFilter,
+        };
+    }
+
+    function ownsScope() {
+        return !!ownedScopeId && $activeSmartCollection?.id === ownedScopeId
+            && $activeSmartCollection.filter_json === ownedScopeFilter
+            && !$activeCollection && !$activeFolder && !$activeDetectedClass
+            && !$activeReferencedFolder && !$importBatchFilter;
+    }
+
+    function setScope(scope: ScopeSnapshot) {
+        $activeSmartCollection = scope.smart;
+        $activeFolder = scope.folder;
+        $activeCollection = scope.collection;
+        $activeDetectedClass = scope.detected;
+        $activeReferencedFolder = scope.referenced;
+        $importBatchFilter = scope.batch;
+    }
+
+    async function restoreScope() {
+        const restore = previousScope && ownsScope() ? previousScope : null;
+        previousScope = null;
+        ownedScopeId = ownedScopeFilter = null;
+        if (selectionActive) await setSelectionSourceSearch(null);
+        else if (restore) {
+            setScope(restore);
+            await loadImagesForCurrentScope({ force: true, throwOnError: true });
+        }
+    }
+
+    function rememberScope() {
+        if (!previousScope || !ownsScope()) previousScope = captureScope();
+    }
+
+    function errorText(e: unknown) {
+        return e instanceof Error ? e.message : String(e);
+    }
     let applyRequestId = 0;
     let searchPresetRequestId = 0;
     let dictationLocale = $state('en-US');
@@ -32,7 +115,6 @@
     let isLoadingSearchPresets = $state(false);
     let activeAppliedPresetKind: SearchPresetKind | null = $state(null);
 
-    let silenceTimer: ReturnType<typeof setTimeout> | null = null;
     let unlisteners: Array<() => void> = [];
 
     let inputEl: HTMLInputElement | undefined = $state();
@@ -41,40 +123,33 @@
 
     let applyDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 
-    async function rebuildSearchPresetLists(collections = $smartCollections) {
-        const lists = await buildSearchPresetLists(collections, (filterJson) => countSmartCollection(filterJson, $showRejected));
-        savedSearchPresets = lists.saved;
-        autoSearchPresets = lists.auto;
-    }
-
     async function loadSearchPresets() {
         const reqId = ++searchPresetRequestId;
+        const rejected = $showRejected;
         isLoadingSearchPresets = true;
+        presetError = false;
         try {
-            const updated = await listSmartCollections($showRejected);
-            if (reqId !== searchPresetRequestId) return;
+            const updated = await listSmartCollections(rejected);
+            const lists = await buildSearchPresetLists(updated, (filterJson) => countSmartCollection(filterJson, rejected));
+            if (disposed || reqId !== searchPresetRequestId) return;
             $smartCollections = updated;
-            await rebuildSearchPresetLists(updated);
+            savedSearchPresets = lists.saved;
+            autoSearchPresets = lists.auto;
         } catch (e) {
+            if (reqId === searchPresetRequestId) presetError = true;
             console.error('Failed to load search presets:', e);
         } finally {
             if (reqId === searchPresetRequestId) isLoadingSearchPresets = false;
         }
     }
 
-    function activateAdHocFilter(filterJson: string, count: number | null) {
-        // While a Selection Mode run owns the view, applyFilter routes the
-        // query to the scoped source search instead of re-scoping the library.
-        if ($selectionRun && $selectionRun.status === 'active') {
-            void setSelectionSourceSearch(query);
-            matchCount = $selectionScopeTotal ?? 0;
-            return;
-        }
-        $activeSmartCollection = {
+    function activateAdHocFilter(filterJson: string, count: number, savedId: string | null = null) {
+        const saved = savedId && $smartCollections.find(sc => sc.id === savedId);
+        const scope = saved ? { ...saved, image_count: count } : {
             id: '__adhoc__',
             name: query.trim() || 'Search',
             description: null,
-            collection_type: 'smart',
+            collection_type: 'smart' as const,
             filter_json: filterJson,
             nl_query: query.trim() || null,
             is_preset: false,
@@ -82,38 +157,67 @@
             created_at: new Date().toISOString(),
             image_count: count,
         };
-        $activeFolder = null;
-        $activeCollection = null;
-        $activeDetectedClass = null;
+        rememberScope();
+        setScope({ smart: scope, folder: null, collection: null, detected: null, referenced: null, batch: null });
+        ownedScopeId = scope.id;
+        ownedScopeFilter = scope.filter_json;
     }
 
-    async function applyFilter(filterJson: string, reqId: number) {
-        // While a Selection Mode run owns the view, the query is a plain text
-        // search constrained to the stable captured source; the total comes
-        // from the selection page loader, never the visible page.
-        if ($selectionRun && $selectionRun.status === 'active') {
-            await setSelectionSourceSearch(query);
+    async function applyFilter(filterJson: string, reqId: number, savedId: string | null = null) {
+        const q = query.trim();
+        if (selectionActive) {
+            await setSelectionSourceSearch(q);
             if (reqId === applyRequestId) {
                 matchCount = $selectionScopeTotal ?? 0;
+                appliedQuery = q;
                 applied = true;
+                pending = false;
             }
             return;
         }
-        activateAdHocFilter(filterJson, null);
-        const [count] = await Promise.all([
-            countSmartCollection(filterJson, $showRejected),
-            loadImagesForCurrentScope({ force: true }),
-        ]);
-        if (reqId !== applyRequestId) return;
+        const previous = captureScope();
+        const previousOwnedId = ownedScopeId;
+        const previousOwnedFilter = ownedScopeFilter;
+        // Count before changing the displayed scope. Failed parsing/counting
+        // leaves the previous image set intact.
+        const rejected = $showRejected;
+        const count = await countSmartCollection(filterJson, rejected);
+        if (reqId !== applyRequestId || disposed || selectionActive) return;
+        if (rejected !== $showRejected) return handleApply();
+        const current = captureScope();
+        if (current.smart?.id !== previous.smart?.id || current.smart?.filter_json !== previous.smart?.filter_json
+            || current.folder !== previous.folder || current.collection !== previous.collection
+            || current.detected !== previous.detected || current.referenced !== previous.referenced || current.batch !== previous.batch) {
+            pending = applied;
+            return;
+        }
+        activateAdHocFilter(filterJson, count, savedId);
+        try {
+            await loadImagesForCurrentScope({ force: true, throwOnError: true });
+        } catch (e) {
+            if (reqId === applyRequestId && ownsScope()) {
+                setScope(previous);
+                ownedScopeId = previousOwnedId;
+                ownedScopeFilter = previousOwnedFilter;
+                if (!applied) {
+                    previousScope = null;
+                    ownedScopeId = ownedScopeFilter = null;
+                }
+                await loadImagesForCurrentScope({ force: true }).catch(() => {});
+            }
+            throw e;
+        }
+        if (reqId !== applyRequestId || disposed || !ownsScope()) return;
         matchCount = count;
-        activateAdHocFilter(filterJson, count);
         applied = true;
+        pending = false;
+        appliedQuery = q;
+        appliedFilter = JSON.parse(filterJson);
     }
 
     // Open when searchOpen store becomes true
     $effect(() => {
         if ($searchOpen) {
-            loadSearchPresets();
             tick().then(() => inputEl?.focus());
         }
     });
@@ -136,38 +240,51 @@
     });
 
     onMount(async () => {
+        const resume = suspendedSearch;
+        suspendedSearch = null;
+        if ($searchOpen && resume && $activeSmartCollection?.id === resume.id
+            && $activeSmartCollection.filter_json === resume.filter && !selectionActive) {
+            previousScope = resume.before;
+            ownedScopeId = resume.id;
+            ownedScopeFilter = resume.filter;
+            query = appliedQuery = resume.query;
+            parsedFilter = appliedFilter = resume.parsed;
+            matchCount = $activeSmartCollection.image_count ?? resume.count;
+            applied = true;
+            activeAppliedPresetKind = resume.savedId ? 'saved' : null;
+            lastSavedId = resume.savedId;
+        } else if ($searchOpen && selectionActive && $selectionSourceSearch) {
+            query = appliedQuery = $selectionSourceSearch;
+            applied = true;
+            matchCount = $selectionScopeTotal ?? 0;
+        }
         const grid = document.querySelector('.grid-container');
         if (grid) {
             const onScroll = () => {
-                isCollapsed = grid.scrollTop > 50 && !barEl?.contains(document.activeElement) && (showRules || applied);
+                isCollapsed = grid.scrollTop > 50 && !barEl?.contains(document.activeElement) && applied && !pending && !saving && !isListening && !voiceStarting && !isApplying;
             };
             grid.addEventListener('scroll', onScroll, { passive: true });
             unlisteners.push(() => grid.removeEventListener('scroll', onScroll));
         }
 
-        const unlistenResult = await listen<{ text: string; is_final: boolean }>('dictation-result', (event) => {
+        const register = (fn: () => void) => disposed ? fn() : unlisteners.push(fn);
+        const unlistenResult = await listen<{ text: string; is_final: boolean; session?: number }>('dictation-result', (event) => {
+            if (event.payload.session !== voiceSession || (!isListening && !voiceStarting)) return;
             invalidateQuery();
             query = event.payload.text;
-            if (silenceTimer) clearTimeout(silenceTimer);
-            if (event.payload.is_final) {
-                silenceTimer = setTimeout(() => {
-                    stopVoice();
-                    if (query.trim()) handleParse();
-                }, 1500);
-            }
+            voiceFinal = event.payload.is_final;
         });
-        unlisteners.push(unlistenResult);
-
-        const unlistenStarted = await listen('dictation-started', () => {
+        register(unlistenResult);
+        register(await listen('dictation-started', () => {
+            if (!voiceStarting && !isListening) return;
             isListening = true;
-        });
-        unlisteners.push(unlistenStarted);
-
-        const unlistenError = await listen<{ message: string }>('dictation-error', (event) => {
-            console.error('Dictation error:', event.payload.message);
-            isListening = false;
-        });
-        unlisteners.push(unlistenError);
+            voiceStarting = false;
+        }));
+        register(await listen<{ message: string; session?: number }>('dictation-error', (event) => {
+            if (event.payload.session !== voiceSession || (!isListening && !voiceStarting)) return;
+            error = 'Voice input failed: ' + event.payload.message;
+            void stopVoice();
+        }));
 
         let recount = 0;
         const unlistenImagesChanged = await listen<'mcp-import' | null>('images:changed', ({payload}) => {
@@ -181,23 +298,67 @@
                 if (id === recount && request === applyRequestId && rejected === $showRejected
                     && scope === $activeSmartCollection && !$selectionRun) {
                     $activeSmartCollection = { ...scope, image_count: count };
-                    if (applied) matchCount = count;
+                    if (applied && ownsScope()) matchCount = count;
                 }
             }).catch(e => console.error('Failed to recount imported matches:', e));
         });
-        unlisteners.push(unlistenImagesChanged);
+        register(unlistenImagesChanged);
 
         const onSessionEventsRefresh = () => loadSearchPresets();
         window.addEventListener('session-events-refresh', onSessionEventsRefresh);
-        unlisteners.push(() => window.removeEventListener('session-events-refresh', onSessionEventsRefresh));
+        register(() => window.removeEventListener('session-events-refresh', onSessionEventsRefresh));
 
-        await loadSearchPresets();
+    });
+
+    $effect(() => {
+        const rejected = $showRejected;
+        if (!$searchOpen) return;
+        untrack(() => {
+            void loadSearchPresets();
+            if (!selectionActive && applied && ownsScope() && ownedScopeFilter) {
+                const filter = ownedScopeFilter;
+                const id = ownedScopeId;
+                void countSmartCollection(filter, rejected).then(count => {
+                    if ($showRejected === rejected && ownsScope() && ownedScopeId === id && ownedScopeFilter === filter) {
+                        matchCount = count;
+                        if ($activeSmartCollection) $activeSmartCollection = { ...$activeSmartCollection, image_count: count };
+                    }
+                }).catch(e => { error = 'Could not refresh results: ' + errorText(e); });
+            }
+        });
+    });
+
+    // A sidebar navigation supersedes our transient search; don't bring its
+    // old scope back on close, or show an unrelated result count.
+    $effect(() => {
+        const current = $activeSmartCollection;
+        const other = $activeFolder || $activeCollection || $activeDetectedClass || $activeReferencedFolder || $importBatchFilter;
+        if (ownedScopeId && (other || current?.id !== ownedScopeId || current.filter_json !== ownedScopeFilter)) {
+            untrack(() => {
+                previousScope = null;
+                ownedScopeId = ownedScopeFilter = null;
+                resetDraft();
+                $searchOpen = false;
+            });
+        }
+    });
+
+    $effect(() => {
+        if (selectionActive && $selectionSourceSearch && applied) matchCount = $selectionScopeTotal ?? 0;
     });
 
     onDestroy(() => {
-        invalidateQuery();
+        if (!selectionActive && $searchOpen && ownsScope() && previousScope && ownedScopeId && ownedScopeFilter && appliedFilter) {
+            suspendedSearch = {
+                before: previousScope, id: ownedScopeId, filter: ownedScopeFilter,
+                query: appliedQuery, count: matchCount, parsed: $state.snapshot(appliedFilter),
+                savedId: ownedScopeId === '__adhoc__' ? null : ownedScopeId,
+            };
+        }
+        disposed = true;
+        cancelPendingSearch();
+        if (isListening || voiceStarting) void stopVoice();
         unlisteners.forEach(fn => fn());
-        if (silenceTimer) clearTimeout(silenceTimer);
         if (savedTimeout) clearTimeout(savedTimeout);
         if (applyDebounceTimer) clearTimeout(applyDebounceTimer);
     });
@@ -235,71 +396,51 @@
         isApplying = false;
     }
 
-    // Edits invalidate parsed rules synchronously, before Return can dismiss
-    // an applied search or a delayed parse can reactivate its old scope.
+    // A draft never silently clears the last successful result.
     function invalidateQuery() {
         cancelPendingSearch();
         parsedFilter = null;
-        applied = showRules = saving = isDirtyFromManualEdit = false;
+        pending = applied;
+        showRules = saving = isDirtyFromManualEdit = false;
         activeAppliedPresetKind = null;
+        lastSavedId = null;
+        error = '';
     }
 
     async function handleParse() {
         invalidateQuery();
         if (!query.trim()) {
-            parsedFilter = null;
-            showRules = false;
-            applied = false;
-            saving = false;
-            activeAppliedPresetKind = null;
-            // Clearing the query also clears the scoped Selection source search.
-            if ($selectionRun && $selectionRun.status === 'active') {
-                await setSelectionSourceSearch(null);
-                matchCount = 0;
-            }
+            await handleClear();
             return;
         }
-        // Selection Mode search is a plain text query over the stable source;
-        // NL rule parsing does not apply inside the mode.
-        if ($selectionRun && $selectionRun.status === 'active') {
-            const reqId = ++applyRequestId;
-            isApplying = true;
-            try {
-                await applyFilter('', reqId);
-            } finally {
-                if (reqId === applyRequestId) isApplying = false;
-            }
-            return;
-        }
-        const request = applyRequestId;
+        const request = ++applyRequestId;
         isApplying = true;
-        let filterJson: string;
         try {
-            filterJson = await parseNlQuery(query);
+            if (selectionActive) {
+                await applyFilter('', request);
+                return;
+            }
+            const filterJson = await parseNlQuery(query);
             if (request !== applyRequestId) return;
+            parsedFilter = JSON.parse(filterJson);
+            await applyFilter(filterJson, request);
+        } catch (e) {
+            if (request === applyRequestId) error = 'Search failed: ' + errorText(e);
         } finally {
             if (request === applyRequestId) isApplying = false;
         }
-        parsedFilter = JSON.parse(filterJson);
-        showRules = true;
-        applied = false;
-        saving = false;
-        isDirtyFromManualEdit = false;
-        activeAppliedPresetKind = null;
-        await handleApply();
     }
 
     async function handleApply() {
         if (applyDebounceTimer) clearTimeout(applyDebounceTimer);
-        if (!parsedFilter) return;
+        if (!parsedFilter && !selectionActive) return;
         const reqId = ++applyRequestId;
         isApplying = true;
-        const filterJson = JSON.stringify(parsedFilter);
+        error = '';
         try {
-            await applyFilter(filterJson, reqId);
-            if (reqId === applyRequestId && $viewMode !== 'grid') {
-                navigateTo('grid');
-            }
+            await applyFilter(parsedFilter ? JSON.stringify(parsedFilter) : '', reqId, lastSavedId);
+        } catch (e) {
+            if (reqId === applyRequestId) error = 'Search failed: ' + errorText(e);
         } finally {
             if (reqId === applyRequestId) isApplying = false;
         }
@@ -309,49 +450,48 @@
         parsedFilter = next;
         isDirtyFromManualEdit = true;
         activeAppliedPresetKind = null;
+        lastSavedId = null;
         cancelPendingSearch();
-        applied = false;
+        pending = applied;
         applyDebounceTimer = setTimeout(handleApply, 300);
     }
 
     function handleKeydown(e: KeyboardEvent) {
         if (e.key !== 'Enter' && e.key !== 'Escape') return;
-        e.stopPropagation();
         if (e.isComposing) return;
+        e.stopPropagation();
         e.preventDefault();
         if (e.key === 'Enter') {
-            if (isApplying || e.repeat) return;
-            if (saving) {
-                handleSaveConfirm();
-            } else if (applied) {
-                handleDismiss();
-            } else if (showRules && parsedFilter) {
-                handleApply();
-            } else {
-                handleParse();
-            }
-        } else if (e.key === 'Escape') {
-            handleClose();
+            if (isApplying || e.repeat || isSaving) return;
+            if (isListening || voiceStarting) void finishVoice();
+            else if (parsedFilter && !selectionActive) void handleApply();
+            else void handleParse();
+        } else {
+            void handleClose();
         }
     }
 
-    function handleDismiss() {
+    function handleWrapperKeydown(e: KeyboardEvent) {
+        if (e.key !== 'Escape' || e.isComposing || e.defaultPrevented) return;
+        e.preventDefault();
+        e.stopPropagation();
+        if (saving && !isSaving) handleSaveCancel();
+        else void handleClose();
+    }
+
+    function resetDraft() {
         cancelPendingSearch();
-        stopVoice();
+        if (isListening || voiceStarting) void stopVoice();
         query = '';
-        parsedFilter = null;
-        showRules = false;
-        applied = false;
-        saving = false;
+        parsedFilter = appliedFilter = null;
+        appliedQuery = '';
+        showRules = applied = pending = saving = isDirtyFromManualEdit = false;
         savedMessage = '';
-        isDirtyFromManualEdit = false;
+        matchCount = 0;
         activeAppliedPresetKind = null;
+        lastSavedId = null;
         isCollapsed = false;
-        if ($selectionRun && $selectionRun.status === 'active') {
-            void setSelectionSourceSearch(null);
-        }
-        $searchOpen = false;
-        navigateBack();
+        error = '';
     }
 
     function openSearch() {
@@ -359,34 +499,21 @@
         tick().then(() => inputEl?.focus());
     }
 
-    function handleClose() {
-        cancelPendingSearch();
-        stopVoice();
-        query = '';
-        parsedFilter = null;
-        showRules = false;
-        applied = false;
-        saving = false;
-        savedMessage = '';
-        isDirtyFromManualEdit = false;
-        activeAppliedPresetKind = null;
-        isCollapsed = false;
-        if ($selectionRun && $selectionRun.status === 'active') {
-            void setSelectionSourceSearch(null);
-        }
+    async function handleClose() {
+        if (isSaving) return;
+        await handleClear();
         $searchOpen = false;
+        await tick();
+        hintEl?.focus();
     }
 
-    function handleClear() {
-        cancelPendingSearch();
-        query = '';
-        parsedFilter = null;
-        showRules = false;
-        applied = false;
-        saving = false;
-        savedMessage = '';
-        isDirtyFromManualEdit = false;
-        activeAppliedPresetKind = null;
+    async function handleClear() {
+        if (isSaving) return;
+        resetDraft();
+        try { await restoreScope(); }
+        catch (e) { error = 'Could not restore the previous view: ' + errorText(e); }
+        await tick();
+        inputEl?.focus();
     }
 
     function expandFromCollapse() {
@@ -405,767 +532,304 @@
 
     function handleSaveCancel() {
         saving = false;
+        tick().then(() => inputEl?.focus());
     }
 
     async function handleSaveConfirm() {
-        if (!parsedFilter || !collectionName.trim()) return;
+        if (!parsedFilter || !collectionName.trim() || isSaving || pending || selectionActive) return;
         const filterJson = JSON.stringify(parsedFilter);
         const nlQuery = isDirtyFromManualEdit ? query + ' (edited)' : query;
+        const name = collectionName.trim();
+        isSaving = true;
+        error = '';
         try {
-            await createSmartCollection(collectionName.trim(), filterJson, nlQuery);
-            const updated = await listSmartCollections($showRejected);
-            $smartCollections = updated;
-            await rebuildSearchPresetLists(updated);
-
-            const saved = updated.find(sc => sc.name === collectionName.trim());
-            if (saved) {
-                $activeSmartCollection = saved;
-                $activeFolder = null;
-                $activeCollection = null;
-                $activeDetectedClass = null;
-                await loadImagesForCurrentScope({ resetFocus: false });
-            }
-
-            savedMessage = `Saved as "${collectionName.trim()}" — ${imageCountLabel(matchCount)}`;
+            const id = await createSmartCollection(name, filterJson, nlQuery);
+            // Once created, never invite a duplicate creation on list/refresh failure.
+            savedMessage = `Saved as “${name}”`;
             saving = false;
-            showRules = false;
+            previousScope = null;
+            ownedScopeId = ownedScopeFilter = null;
+            try {
+                const updated = await listSmartCollections($showRejected);
+                $smartCollections = updated;
+                const saved = updated.find(sc => sc.id === id);
+                if (saved) {
+                    setScope({ smart: saved, folder: null, collection: null, detected: null, referenced: null, batch: null });
+                    await loadImagesForCurrentScope({ resetFocus: false, throwOnError: true });
+                }
+            } catch (e) {
+                savedMessage += ' · Refresh the library to see it';
+            }
+            showRules = applied = pending = false;
             query = '';
-            parsedFilter = null;
-            applied = false;
+            parsedFilter = appliedFilter = null;
+            appliedQuery = '';
             isDirtyFromManualEdit = false;
             activeAppliedPresetKind = null;
             $searchOpen = false;
-
             if (savedTimeout) clearTimeout(savedTimeout);
-            savedTimeout = setTimeout(() => { savedMessage = ''; }, 3000);
+            savedTimeout = setTimeout(() => { savedMessage = ''; tick().then(() => hintEl?.focus()); }, 3000);
         } catch (e) {
-            console.error('Failed to save collection:', e);
-        }
+            error = 'Could not save search: ' + errorText(e);
+        } finally { isSaving = false; }
     }
 
     async function handlePresetSelect(preset: SearchPreset) {
         invalidateQuery();
         query = preset.query;
         parsedFilter = JSON.parse(preset.filterJson);
-        showRules = true;
-        saving = false;
-        isDirtyFromManualEdit = false;
         activeAppliedPresetKind = preset.kind;
-
-        if (preset.kind === 'saved') {
-            const saved = $smartCollections.find(sc => sc.id === preset.id);
-            if (saved) {
-                $activeSmartCollection = saved;
-                $activeFolder = null;
-                $activeCollection = null;
-                $activeDetectedClass = null;
-                matchCount = preset.imageCount;
-                applied = true;
-                if ($viewMode !== 'grid') {
-                    navigateTo('grid');
-                }
-                await loadImagesForCurrentScope({ force: true });
-                return;
-            }
-        }
-
-        applied = false;
+        lastSavedId = preset.kind === 'saved' ? preset.id : null;
         await handleApply();
     }
 
     function handleNameKeydown(e: KeyboardEvent) {
-        if (e.key === 'Enter') handleSaveConfirm();
-        if (e.key === 'Escape') handleSaveCancel();
-    }
-
-    function toggleVoice() {
-        if (isListening) {
-            stopVoice();
-        } else {
-            startVoice();
+        if (e.isComposing) return;
+        if (e.key === 'Enter' || e.key === 'Escape') {
+            e.preventDefault();
+            e.stopPropagation();
+            if (e.key === 'Enter') void handleSaveConfirm();
+            else if (!isSaving) handleSaveCancel();
         }
     }
 
-    function toggleLocale() {
-        dictationLocale = dictationLocale === 'en-US' ? 'ru-RU' : 'en-US';
+    function toggleVoice() {
+        if (isListening || voiceStarting) void finishVoice();
+        else void startVoice();
     }
 
     async function startVoice() {
+        const id = ++voiceRequestId;
+        const session = crypto.getRandomValues(new Uint32Array(1))[0];
+        voiceSession = session;
+        voiceStarting = true;
+        voiceFinal = false;
+        error = '';
         try {
-            await startDictation(dictationLocale);
+            await startDictation(dictationLocale, false, session);
+            if (id !== voiceRequestId) {
+                // A close/stop request may have raced the native start.
+                await stopDictation(session, true).catch(() => {});
+            } else {
+                isListening = true;
+                voiceStarting = false;
+            }
         } catch (e) {
-            console.error('Failed to start dictation:', e);
-            isListening = false;
+            if (id === voiceRequestId) {
+                error = 'Could not start voice input: ' + errorText(e);
+                isListening = voiceStarting = false;
+                voiceSession = null;
+            }
         }
     }
 
     async function stopVoice() {
-        if (silenceTimer) clearTimeout(silenceTimer);
-        try {
-            await stopDictation();
-        } catch (_) {}
-        isListening = false;
+        ++voiceRequestId;
+        const session = voiceSession;
+        const wasStarting = voiceStarting;
+        voiceSession = null;
+        isListening = voiceStarting = false;
+        if (session === null) return;
+        try { await stopDictation(session, true); }
+        catch (e) { if ($searchOpen && !wasStarting) error = 'Could not stop voice input: ' + errorText(e); }
+    }
+
+    async function finishVoice() {
+        const final = voiceFinal;
+        await stopVoice();
+        // Keep partial transcripts editable; never run one automatically.
+        if (final && query.trim()) await handleParse();
+        await tick();
+        inputEl?.focus();
+    }
+
+    function filterSummary(node: FilterNode): string {
+        if (node.type === 'group') return '(' + node.children.map(filterSummary).join(' ' + node.op + ' ') + ')';
+        if (node.type === 'not') return 'Not ' + filterSummary(node.child);
+        const fields: Record<string, string> = { search_text: 'Text/content', source_label: 'Source', decision: 'Decision', rating: 'Rating', ai_prompt: 'Prompt' };
+        const ops: Record<string, string> = { eq: '=', neq: '≠', gte: '≥', lte: '≤', gt: '>', lt: '<', contains: 'contains', in: 'is one of', is_empty: 'is empty', is_not_empty: 'is not empty', last_n_days: 'in last', this_week: 'this week', this_month: 'this month' };
+        return [fields[node.field] ?? node.field.replaceAll('_', ' '), ops[node.op] ?? node.op,
+            node.value == null ? '' : Array.isArray(node.value) ? node.value.join(', ') : String(node.value)].filter(Boolean).join(' ');
     }
 </script>
 
+{#snippet searchGlyph()}
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/></svg>
+{/snippet}
+{#snippet closeGlyph()}
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+{/snippet}
+
 {#if savedMessage}
-    <div class="saved-toast">
-        <span class="saved-icon">&#10003;</span>
-        {savedMessage}
-    </div>
-{:else if isCollapsed && (showRules || applied)}
-    <div class="collapsed-pill" onclick={expandFromCollapse} role="button" tabindex="0" onkeydown={e => e.key === 'Enter' && expandFromCollapse()}>
-        <span class="pill-icon">🔍</span>
-        <span class="pill-query">{query || 'Filter active'}</span>
-        <span class="pill-count">{matchCount}</span>
-        <button class="pill-close" onclick={(e) => { e.stopPropagation(); handleClose(); }} aria-label="Remove filter" title="Remove filter">×</button>
+    <div class="saved-toast" role="status">{savedMessage}</div>
+{:else if isCollapsed && applied && !pending}
+    <div class="collapsed-pill">
+        <button class="pill-expand" onclick={expandFromCollapse} title="Expand search">
+            {@render searchGlyph()} <span class="pill-query">{appliedQuery || 'Filter active'}</span>
+            <span class="match-count">{imageCountLabel(matchCount)}</span>
+        </button>
+        <button class="pill-close" onclick={handleClose} aria-label="Remove filter" title="Remove filter">{@render closeGlyph()}</button>
     </div>
 {:else if $searchOpen}
-    <div class="command-bar-wrapper" bind:this={barEl}>
+    <!-- svelte-ignore a11y_no_noninteractive_element_interactions (Escape is delegated from the search controls) -->
+    <div class="command-bar-wrapper" bind:this={barEl} role="search" aria-label="Image search" onkeydown={handleWrapperKeydown}>
         <div class="command-bar">
-            <span class="command-icon">/</span>
-            <!-- WebKit can commit a capitalization edit on blur, invalidating the parsed filter before Save receives the click. -->
-            <input
-                autocapitalize="off"
-                autocorrect="off"
-                spellcheck={false}
-                bind:this={inputEl}
-                bind:value={query}
-                oninput={invalidateQuery}
-                onkeydown={handleKeydown}
-                placeholder="Search images..."
-                class="command-input"
-                role="searchbox"
-                aria-label="Search images"
-            />
-            {#if $voiceDictationEnabled}
-                <button
-                    class="locale-btn"
-                    onclick={toggleLocale}
-                    aria-label="Switch dictation language"
-                    title={dictationLocale === 'en-US' ? 'English' : 'Russian'}
-                >
-                    {dictationLocale === 'en-US' ? 'EN' : 'RU'}
-                </button>
-                <button
-                    class="mic-btn"
-                    class:listening={isListening}
-                    onclick={toggleVoice}
-                    aria-label="Toggle voice input"
-                    aria-pressed={isListening}
-                >
-                    {isListening ? '⏸' : '🎤'}
-                </button>
-            {/if}
-            <span class="esc-badge">esc</span>
-            {#if query}
-                <button class="clear-btn" onclick={handleClear} aria-label="Clear query" title="Clear query">⌫</button>
-            {/if}
-            <button class="close-btn" onclick={handleClose} aria-label="Close search" title="Close search">×</button>
+            <div class="search-field">
+                <span class="command-icon">{@render searchGlyph()}</span>
+                <input autocapitalize="off" autocorrect="off" spellcheck={false}
+                    bind:this={inputEl} bind:value={query} oninput={invalidateQuery}
+                    onkeydown={handleKeydown} placeholder={selectionActive ? 'Search selection…' : 'Search images…'}
+                    class="command-input" role="searchbox" aria-label="Search images" disabled={isSaving}
+                    />
+                {#if query}
+                    <button class="clear-btn" onclick={handleClear} aria-label="Clear query" title="Clear query" disabled={isSaving}>⌫</button>
+                {/if}
+                {#if $voiceDictationEnabled}
+                    <select class="locale-btn" aria-label="Dictation language" title={dictationLocale === 'en-US' ? 'Dictation language: English' : 'Dictation language: Russian'}
+                        bind:value={dictationLocale} disabled={isListening || voiceStarting || isSaving}>
+                        <option value="en-US" title="English">EN</option><option value="ru-RU" title="Russian">RU</option>
+                    </select>
+                    <button class="mic-btn" class:listening={isListening || voiceStarting}
+                        onclick={toggleVoice} aria-label={isListening || voiceStarting ? 'Stop voice input' : 'Start voice input'}
+                        aria-pressed={isListening || voiceStarting} title={isListening || voiceStarting ? 'Stop voice input' : 'Start voice input'}
+                        disabled={isSaving}>
+                        {#if isListening || voiceStarting}
+                            <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="1"/></svg>
+                        {:else}
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5 11v1a7 7 0 0 0 14 0v-1M12 19v3M9 22h6"/></svg>
+                        {/if}
+                    </button>
+                {/if}
+            </div>
+            <button class="close-btn" onclick={handleClose} aria-label="Close search" title="Close search (Esc)" disabled={isSaving}>{@render closeGlyph()}</button>
         </div>
 
-        {#if !query.trim() && !showRules && !saving && (savedSearchPresets.length > 0 || autoSearchPresets.length > 0 || isLoadingSearchPresets)}
+        {#if isListening || voiceStarting}
+            <div class="search-status voice-status" role="status">{voiceStarting ? 'Starting' : 'Listening'} · {dictationLocale === 'en-US' ? 'English' : 'Russian'} · Stop to review or search</div>
+        {/if}
+        {#if error}
+            <div class="search-status error" role="alert">{error}</div>
+        {/if}
+        {#if !query.trim() && !selectionActive && !saving && (savedSearchPresets.length || autoSearchPresets.length || isLoadingSearchPresets || presetError)}
             <div class="search-presets-panel">
-                {#if savedSearchPresets.length > 0}
+                {#if savedSearchPresets.length}
                     <div class="preset-section">
-                        <div class="preset-section-header">SAVED</div>
+                        <span class="preset-section-header">Saved searches</span>
                         <div class="preset-list">
                             {#each savedSearchPresets as preset}
-                                <button
-                                    class="search-preset-btn"
-                                    onclick={() => handlePresetSelect(preset)}
-                                    title={imageCountLabel(preset.imageCount)}
-                                >
-                                    <span class="preset-name">{preset.name}</span>
-                                    <span class="preset-count">{preset.imageCount}</span>
+                                <button class="search-preset-btn" onclick={() => handlePresetSelect(preset)} title={preset.name + ' · ' + imageCountLabel(preset.imageCount)}>
+                                    <span class="preset-name">{preset.name}</span><span class="preset-count">{preset.imageCount}</span>
                                 </button>
                             {/each}
                         </div>
                     </div>
                 {/if}
-
-                {#if autoSearchPresets.length > 0}
+                {#if autoSearchPresets.length}
                     <div class="preset-section">
-                        <div class="preset-section-header">SUGGESTED</div>
+                        <span class="preset-section-header">Suggested</span>
                         <div class="preset-list">
                             {#each autoSearchPresets as preset}
-                                <button
-                                    class="search-preset-btn auto"
-                                    onclick={() => handlePresetSelect(preset)}
-                                    title={imageCountLabel(preset.imageCount)}
-                                >
-                                    <span class="preset-name">{preset.name}</span>
-                                    <span class="preset-count">{preset.imageCount}</span>
+                                <button class="search-preset-btn auto" onclick={() => handlePresetSelect(preset)} title={preset.name + ' · ' + imageCountLabel(preset.imageCount)}>
+                                    <span class="preset-name">{preset.name}</span><span class="preset-count">{preset.imageCount}</span>
                                 </button>
                             {/each}
                         </div>
                     </div>
-                {:else if isLoadingSearchPresets}
-                    <div class="preset-loading">Loading presets...</div>
                 {/if}
+                {#if isLoadingSearchPresets}<span class="search-status" role="status">Loading presets…</span>{/if}
+                {#if presetError}<span class="search-status">Could not load suggestions. <button class="text-btn" onclick={loadSearchPresets}>Retry</button></span>{/if}
             </div>
         {/if}
 
-        {#if showRules && parsedFilter}
-            <div class="parsed-rules" class:dimmed={saving}>
+        {#if query.trim() || parsedFilter || applied}
+            <div class="parsed-rules">
                 <div class="rules-header">
-                    <span class="parsed-label">Parsed as:</span>
+                    <div class="result-status" role="status">
+                        {#if isApplying}<span>Searching…</span>
+                        {:else if applied}
+                            <span class="match-count">{imageCountLabel(matchCount)}</span>{#if pending}<span> · Previous results</span>{/if}
+                        {:else}<span>Press Enter to search</span>{/if}
+                        <span class="scope-label"> · {selectionActive ? 'Selection' : 'Library'}{!selectionActive && $showRejected ? ' · Includes rejects' : ''}</span>
+                    </div>
                     <div class="rules-actions">
-                        {#if applied}
-                            <span class="match-count">{imageCountLabel(matchCount)}</span>
+                        {#if parsedFilter && !selectionActive}
+                            <button class="text-btn" aria-expanded={showRules} onclick={() => showRules = !showRules} disabled={saving}>{showRules ? 'Hide filters' : 'Edit filters'}</button>
                         {/if}
-                        <button class="apply-btn" onclick={handleApply} disabled={isApplying}>
-                            {isApplying ? '...' : applied ? 'Refresh' : 'Apply'}
-                        </button>
-                        {#if applied && !saving && activeAppliedPresetKind !== 'saved'}
-                            <button class="save-btn" onclick={handleSaveStart}>Save Collection</button>
+                        <button class="text-btn apply-btn" onclick={() => parsedFilter || selectionActive ? handleApply() : handleParse()} disabled={isApplying || saving || isListening || voiceStarting || !query.trim()}>{applied && !pending ? 'Refresh' : 'Search'}</button>
+                        {#if applied && !pending && parsedFilter && !saving && !selectionActive && activeAppliedPresetKind !== 'saved'}
+                            <button class="text-btn save-btn" onclick={handleSaveStart}>Save Collection</button>
                         {/if}
                     </div>
                 </div>
-                <RuleBuilder filter={parsedFilter} onchange={handleFilterChange} />
+                {#if (parsedFilter || appliedFilter) && !selectionActive && !showRules}
+                    <div class="filter-summary" title={filterSummary((parsedFilter || appliedFilter)!)}>{filterSummary((parsedFilter || appliedFilter)!)}</div>
+                {/if}
+                {#if showRules && parsedFilter && !selectionActive}
+                    <RuleBuilder filter={parsedFilter} onchange={handleFilterChange} />
+                {/if}
             </div>
         {/if}
 
         {#if saving}
             <div class="name-bar">
-                <span class="name-label">Name</span>
-                <input
-                    type="text"
-                    bind:this={nameInputEl}
-                    bind:value={collectionName}
-                    onkeydown={handleNameKeydown}
-                    class="name-input"
-                />
-                <button class="save-confirm-btn" onclick={handleSaveConfirm}>Save</button>
-                <button class="save-cancel-btn" onclick={handleSaveCancel}>Cancel</button>
+                <label for="search-collection-name">Collection name</label>
+                <input id="search-collection-name" type="text" bind:this={nameInputEl} bind:value={collectionName}
+                    onkeydown={handleNameKeydown} class="name-input" disabled={isSaving}/>
+                <button class="text-btn save-confirm-btn" onclick={handleSaveConfirm} disabled={isSaving || !collectionName.trim()}>{isSaving ? 'Saving…' : 'Save'}</button>
+                <button class="text-btn" onclick={handleSaveCancel} disabled={isSaving}>Cancel</button>
             </div>
         {/if}
     </div>
 {:else}
-    <div class="search-hint" onclick={openSearch} role="button" tabindex="0" onkeydown={e => e.key === 'Enter' && openSearch()}>
-        <span class="hint-text">Search images</span><span class="hint-slash">/</span>
-    </div>
+    <button class="search-hint" bind:this={hintEl} onclick={openSearch} title="Search images (/, Cmd+F)">
+        {@render searchGlyph()} <span>Search images</span><span class="hint-slash">/</span>
+    </button>
 {/if}
 
 <style>
-    .search-hint {
-        display: flex;
-        align-items: center;
-        gap: 6px;
-        height: 36px;
-        padding: 0 16px;
-        cursor: pointer;
-        border-radius: 8px;
-        transition: background 120ms;
-        user-select: none;
-    }
-
-    .search-hint:hover {
-        background: color-mix(in srgb, var(--text) 4%, transparent);
-    }
-
-    .hint-slash {
-        color: var(--text-secondary);
-        font-size: 14px;
-        font-weight: 600;
-        opacity: 0.5;
-    }
-
-    .hint-text {
-        color: var(--text-secondary);
-        font-size: 13px;
-        opacity: 0.4;
-    }
-
-    .collapsed-pill {
-        display: inline-flex;
-        align-items: center;
-        gap: 8px;
-        height: 28px;
-        padding: 0 10px;
-        background: var(--surface);
-        border: 1px solid var(--border);
-        border-radius: 999px;
-        cursor: pointer;
-        max-width: 320px;
-        animation: pill-in 150ms ease-out;
-    }
-
-    .pill-icon {
-        font-size: 12px;
-        flex-shrink: 0;
-    }
-
-    .pill-query {
-        font-size: 12px;
-        color: var(--text);
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-        max-width: 180px;
-    }
-
-    .pill-count {
-        font-size: 11px;
-        color: var(--text-secondary);
-        background: color-mix(in srgb, var(--text) 6%, transparent);
-        padding: 1px 6px;
-        border-radius: 999px;
-        flex-shrink: 0;
-    }
-
-    .pill-close {
-        background: none;
-        border: none;
-        color: var(--text-secondary);
-        cursor: pointer;
-        font-size: 14px;
-        line-height: 1;
-        padding: 0;
-        flex-shrink: 0;
-        transition: color 120ms;
-    }
-
-    .pill-close:hover {
-        color: var(--red);
-    }
-
-    @keyframes pill-in {
-        from { opacity: 0; transform: scale(0.95); }
-        to { opacity: 1; transform: scale(1); }
-    }
-
-    .command-bar-wrapper {
-        display: flex;
-        flex-direction: column;
-        animation: wrapper-in 200ms ease-out;
-    }
-
-    @keyframes wrapper-in {
-        from { opacity: 0; transform: translateY(-4px); }
-        to { opacity: 1; transform: translateY(0); }
-    }
-
-    .command-bar {
-        display: flex;
-        align-items: center;
-        gap: 12px;
-        min-height: 48px;
-        padding: 0 16px;
-        background: var(--surface);
-        border: 1px solid var(--border);
-        border-radius: 8px;
-        transition: border-color 120ms ease, box-shadow 120ms ease;
-    }
-
-    .command-bar:focus-within {
-        border-color: var(--blue);
-        box-shadow: 0 0 0 1px var(--blue), 0 0 0 4px color-mix(in srgb, var(--blue) 12%, transparent);
-    }
-
-    .command-icon {
-        color: var(--text-secondary);
-        font-size: 16px;
-        font-weight: 600;
-        opacity: 0.8;
-        flex-shrink: 0;
-    }
-
-    .command-input {
-        flex: 1;
-        min-width: 0;
-        height: 46px;
-        border: 0;
-        outline: none;
-        background: transparent;
-        color: var(--text);
-        font-family: var(--font);
-        font-size: 14px;
-        letter-spacing: 0;
-    }
-
-    .command-input::placeholder {
-        color: var(--text-secondary);
-        opacity: 0.6;
-    }
-
-    .locale-btn {
-        min-height: 32px;
-        padding: 0 6px;
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        background: color-mix(in srgb, var(--blue) 8%, transparent);
-        border: 1px solid color-mix(in srgb, var(--blue) 20%, transparent);
-        border-radius: 4px;
-        color: var(--text-secondary);
-        cursor: pointer;
-        font-size: 10px;
-        font-weight: 600;
-        letter-spacing: 0.04em;
-        flex-shrink: 0;
-        transition: background 120ms, color 120ms;
-    }
-
-    .locale-btn:hover {
-        background: color-mix(in srgb, var(--blue) 15%, transparent);
-        color: var(--blue);
-    }
-
-    .mic-btn {
-        width: 32px;
-        height: 32px;
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        background: color-mix(in srgb, var(--blue) 10%, transparent);
-        border: 1px solid color-mix(in srgb, var(--blue) 25%, transparent);
-        border-radius: 50%;
-        color: var(--blue);
-        cursor: pointer;
-        font-size: 13px;
-        flex-shrink: 0;
-        transition: background 120ms, border-color 120ms;
-    }
-
-    .mic-btn:hover {
-        background: color-mix(in srgb, var(--blue) 20%, transparent);
-    }
-
-    .mic-btn.listening {
-        animation: mic-pulse 1s ease-in-out infinite;
-        border-color: var(--blue);
-    }
-
-    @keyframes mic-pulse {
-        0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--blue) 40%, transparent); }
-        50% { box-shadow: 0 0 0 8px transparent; }
-    }
-
-    .esc-badge {
-        font-size: 10px;
-        color: var(--text-secondary);
-        background: color-mix(in srgb, var(--text) 6%, transparent);
-        border: 1px solid var(--border);
-        border-radius: 4px;
-        padding: 2px 5px;
-        flex-shrink: 0;
-        opacity: 0.6;
-        cursor: default;
-    }
-
-    .clear-btn {
-        width: 32px;
-        height: 32px;
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        background: none;
-        border: 1px solid var(--border);
-        border-radius: 6px;
-        color: var(--text-secondary);
-        cursor: pointer;
-        font-size: 14px;
-        flex-shrink: 0;
-        transition: color 120ms, border-color 120ms, background 120ms;
-    }
-
-    .clear-btn:hover {
-        color: var(--red);
-        border-color: color-mix(in srgb, var(--red) 40%, transparent);
-        background: color-mix(in srgb, var(--red) 8%, transparent);
-    }
-
-    .close-btn {
-        width: 32px;
-        height: 32px;
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        background: none;
-        border: 1px solid var(--border);
-        border-radius: 6px;
-        color: var(--text-secondary);
-        cursor: pointer;
-        font-size: 14px;
-        flex-shrink: 0;
-        transition: color 120ms, border-color 120ms, background 120ms;
-    }
-
-    .close-btn:hover {
-        color: var(--red);
-        border-color: color-mix(in srgb, var(--red) 40%, transparent);
-        background: color-mix(in srgb, var(--red) 8%, transparent);
-    }
-
-    .search-presets-panel {
-        display: flex;
-        flex-direction: column;
-        gap: 12px;
-        padding: 14px 16px 16px;
-        background: var(--surface);
-        border: 1px solid var(--border);
-        border-top: none;
-        border-radius: 0 0 8px 8px;
-    }
-
-    .preset-section {
-        display: flex;
-        flex-direction: column;
-        gap: 8px;
-    }
-
-    .preset-section-header {
-        color: var(--text-secondary);
-        font-size: 10px;
-        font-weight: 600;
-        letter-spacing: 0.04em;
-    }
-
-    .preset-list {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 8px;
-    }
-
-    .search-preset-btn {
-        min-height: 30px;
-        max-width: 180px;
-        display: inline-flex;
-        align-items: center;
-        gap: 8px;
-        padding: 0 10px;
-        background: var(--bg);
-        border: 1px solid var(--border);
-        border-radius: 6px;
-        color: var(--text);
-        cursor: pointer;
-        font-family: var(--font);
-        font-size: 12px;
-        transition: border-color 120ms, color 120ms, transform 80ms;
-    }
-
-    .search-preset-btn:hover {
-        border-color: var(--blue);
-        color: var(--blue);
-    }
-
-    .search-preset-btn:active {
-        transform: translateY(1px);
-    }
-
-    .search-preset-btn.auto {
-        color: var(--text-secondary);
-    }
-
-    .search-preset-btn.auto:hover {
-        color: var(--blue);
-    }
-
-    .preset-name {
-        min-width: 0;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-    }
-
-    .preset-count {
-        color: var(--text-secondary);
-        flex-shrink: 0;
-        font-size: 11px;
-    }
-
-    .preset-loading {
-        color: var(--text-secondary);
-        font-size: 12px;
-    }
-
-    .parsed-rules {
-        padding: 16px;
-        background: var(--surface);
-        border: 1px solid var(--border);
-        border-top: none;
-        border-radius: 0 0 8px 8px;
-    }
-
-    .rules-header {
-        gap: 8px;
-        display: flex;
-        flex-wrap: wrap;
-        min-width: 0;
-        justify-content: space-between;
-        align-items: center;
-        margin-bottom: 12px;
-    }
-
-    .parsed-label, .match-count { white-space: nowrap; }
-
-    .parsed-label {
-        color: var(--text-secondary);
-        font-size: 12px;
-        font-weight: 500;
-        text-transform: uppercase;
-        letter-spacing: 0.04em;
-    }
-
-    .rules-actions {
-        display: flex;
-        flex-wrap: wrap;
-        min-width: 0;
-        align-items: center;
-        gap: 12px;
-    }
-
-    .match-count {
-        color: var(--text-secondary);
-        font-family: var(--font);
-        font-size: 12px;
-    }
-
-    .apply-btn {
-        height: 32px;
-        padding: 0 16px;
-        border-radius: 6px;
-        border: 1px solid var(--blue);
-        background: color-mix(in srgb, var(--blue) 14%, transparent);
-        color: var(--blue);
-        cursor: pointer;
-        font-size: 13px;
-        font-weight: 500;
-        transition: background 120ms, color 120ms, transform 80ms;
-    }
-
-    .apply-btn:disabled {
-        opacity: 0.5;
-        cursor: default;
-    }
-
-    .apply-btn:not(:disabled):hover {
-        background: color-mix(in srgb, var(--blue) 22%, transparent);
-        color: var(--blue);
-    }
-
-    .apply-btn:not(:disabled):active {
-        transform: translateY(1px);
-    }
-
-    .save-btn {
-        height: 32px;
-        padding: 0 16px;
-        border-radius: 6px;
-        border: 1px solid var(--green);
-        background: color-mix(in srgb, var(--green) 14%, transparent);
-        color: var(--green);
-        cursor: pointer;
-        font-size: 13px;
-        font-weight: 500;
-        transition: background 120ms, color 120ms, transform 80ms;
-    }
-
-    .save-btn:hover {
-        background: color-mix(in srgb, var(--green) 22%, transparent);
-    }
-
-    .save-btn:active {
-        transform: translateY(1px);
-    }
-
-    .name-bar {
-        display: flex;
-        flex-wrap: wrap;
-        min-width: 0;
-        align-items: center;
-        gap: 10px;
-        padding: 10px 14px;
-        background: color-mix(in srgb, var(--green) 4%, var(--surface));
-        border: 1px solid color-mix(in srgb, var(--green) 30%, transparent);
-        border-top: none;
-        border-radius: 0 0 8px 8px;
-    }
-
-    .name-label {
-        font-size: 11px;
-        color: var(--green);
-        text-transform: uppercase;
-        letter-spacing: 0.04em;
-        font-weight: 600;
-        white-space: nowrap;
-    }
-
-    .name-input {
-        min-width: 0;
-        flex: 1 1 12em;
-        background: none;
-        border: none;
-        color: var(--text);
-        font-family: var(--font);
-        font-size: 14px;
-        font-weight: 500;
-        outline: none;
-    }
-
-    .save-confirm-btn {
-        height: 32px;
-        padding: 0 14px;
-        border-radius: 6px;
-        border: 1px solid var(--green);
-        background: color-mix(in srgb, var(--green) 14%, transparent);
-        color: var(--green);
-        cursor: pointer;
-        font-size: 12px;
-        font-weight: 500;
-        transition: background 120ms, transform 80ms;
-    }
-
-    .save-confirm-btn:hover {
-        background: color-mix(in srgb, var(--green) 22%, transparent);
-    }
-
-    .save-cancel-btn {
-        height: 28px;
-        padding: 0 12px;
-        border-radius: 6px;
-        border: 1px solid var(--border);
-        background: none;
-        color: var(--text-secondary);
-        cursor: pointer;
-        font-size: 12px;
-        transition: border-color 120ms, color 120ms;
-    }
-
-    .save-cancel-btn:hover {
-        border-color: color-mix(in srgb, var(--text) 12%, transparent);
-        color: var(--text);
-    }
-
-    .dimmed {
-        opacity: 0.5;
-        pointer-events: none;
-    }
-
-    .saved-toast {
-        display: flex;
-        align-items: center;
-        gap: 10px;
-        padding: 12px 16px;
-        background: color-mix(in srgb, var(--green) 7%, var(--surface));
-        border: 1px solid color-mix(in srgb, var(--green) 30%, transparent);
-        border-radius: 8px;
-        color: var(--green);
-        font-size: 13px;
-        font-weight: 500;
-        animation: toast-in 200ms ease-out;
-    }
-
-    .saved-icon {
-        font-size: 16px;
-    }
-
-    @keyframes toast-in {
-        from { opacity: 0; transform: translateY(-4px); }
-        to { opacity: 1; transform: translateY(0); }
-    }
-
-    .search-hint{padding:0 12px;justify-content:space-between;border:1px solid var(--border);border-radius:6px;background:var(--surface)}
-    .search-hint .hint-text,.search-hint .hint-slash{opacity:1;color:var(--text-caption)}
+    .command-bar-wrapper { display:flex; flex-direction:column; min-width:0; color:var(--text); font-family:var(--font); font-size:12px; }
+    .command-bar { display:flex; align-items:center; gap:4px; min-width:0; }
+    .search-field { display:flex; align-items:center; flex:1; min-width:0; height:40px; padding:0 4px 0 10px; gap:4px; border:1px solid var(--border); border-radius:6px; background:var(--surface); }
+    .search-field:focus-within { border-color:var(--blue); box-shadow:0 0 0 1px var(--blue); }
+    .command-icon { display:flex; align-items:center; flex-shrink:0; color:var(--text-secondary); }
+    svg { width:17px; height:17px; flex-shrink:0; }
+    .command-input { min-width:0; flex:1; border:none; outline:none; background:none; color:var(--text); font:inherit; font-size:14px; height:100%; padding:0; }
+    .command-input::placeholder { color:var(--text-secondary); opacity:1; }
+    button, select { font:inherit; color:var(--text-secondary); background:none; border:none; cursor:pointer; border-radius:4px; }
+    button:hover:not(:disabled), select:hover:not(:disabled) { background:color-mix(in srgb,var(--text) 7%,transparent); color:var(--text); }
+    button:focus-visible, select:focus-visible, .name-input:focus-visible { outline:2px solid var(--blue); outline-offset:1px; }
+    button:disabled, select:disabled { opacity:.5; cursor:default; }
+    .clear-btn,.close-btn,.mic-btn,.pill-close { display:inline-flex; align-items:center; justify-content:center; width:32px; height:32px; padding:0; flex-shrink:0; }
+    .close-btn { height:40px; }
+    .clear-btn { font-size:16px; }
+    .locale-btn { min-width:37px; height:32px; padding:0 2px; font-size:11px; flex-shrink:0; color:var(--text-secondary); }
+    .locale-btn option { color:var(--text); background:var(--surface); }
+    .mic-btn.listening { color:var(--orange); background:color-mix(in srgb,var(--orange) 12%,transparent); }
+    .search-presets-panel,.parsed-rules { padding:8px 10px; background:var(--surface); border-radius:4px; min-width:0; }
+    .search-presets-panel { display:flex; flex-direction:column; gap:7px; }
+    .preset-section { display:flex; flex-direction:column; gap:3px; }
+    .preset-section-header,.search-status,.scope-label { color:var(--text-secondary); font-size:11px; }
+    .preset-list { display:flex; flex-wrap:wrap; gap:2px 6px; }
+    .search-preset-btn { min-height:28px; display:inline-flex; gap:6px; align-items:center; padding:0 4px; max-width:100%; color:var(--text); }
+    .preset-name { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    .preset-count { color:var(--text-secondary); font-variant-numeric:tabular-nums; flex-shrink:0; font-size:11px; }
+    .rules-header { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:4px 12px; }
+    .result-status { min-width:0; color:var(--text-secondary); }
+    .match-count { color:var(--text); font-weight:600; }
+    .rules-actions { display:flex; flex-wrap:wrap; gap:2px; align-items:center; }
+    .text-btn { min-height:28px; padding:0 6px; color:var(--text-secondary); }
+    .apply-btn,.save-confirm-btn { color:var(--blue); }
+    .save-btn { color:var(--text); }
+    .filter-summary { margin-top:3px; color:var(--text-secondary); font-size:11px; overflow-wrap:anywhere; }
+    .search-status { padding:5px 10px; }
+    .voice-status { color:var(--orange); }
+    .error { color:var(--red); overflow-wrap:anywhere; }
+    .name-bar { display:flex; flex-wrap:wrap; gap:6px; align-items:center; padding:8px 10px; background:var(--surface); color:var(--text-secondary); }
+    .name-input { flex:1 1 10em; min-width:0; height:30px; border:1px solid var(--border); border-radius:4px; padding:0 6px; background:var(--bg); color:var(--text); font:inherit; }
+    .saved-toast { padding:10px; color:var(--green); font-size:12px; }
+    .search-hint { display:flex; text-align:left; align-items:center; gap:8px; width:100%; height:36px; padding:0 12px; background:var(--surface); border:1px solid var(--border); border-radius:6px; }
+    .hint-slash { margin-left:auto; }
+    .collapsed-pill { display:flex; align-items:center; gap:4px; background:var(--surface); border:1px solid var(--border); border-radius:6px; max-width:420px; }
+    .pill-expand { display:flex; min-width:0; flex:1; align-items:center; gap:8px; padding:0 8px; height:32px; font-size:12px; }
+    .pill-query { color:var(--text); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 </style>
