@@ -14,7 +14,7 @@ impl CullMcp {
             _ => {}
         }
         let state = self.app_handle.state::<AppState>();
-        match curation_service::set_validated_rating(&state.db, &validated) {
+        match curation_service::set_validated_rating_with_manager(&state.db, &state.action_manager, &validated, Some("mcp")) {
         Ok(()) => serde_json::json!({"status": "ok", "image_id": validated.image_id(), "rating": validated.rating()}).to_string(),
         Err(e) => format!("Error: {}", e),
     }
@@ -33,8 +33,9 @@ impl CullMcp {
             _ => {}
         }
         let state = self.app_handle.state::<AppState>();
-        match state.db.set_decision(&params.image_id, decision) {
+        match curation_service::set_decision_with_manager(&state.db, &state.action_manager, &params.image_id, decision, Some("mcp")) {
         Ok(()) => serde_json::json!({"status": "ok", "image_id": params.image_id, "decision": decision}).to_string(),
+        Err(crate::services::ServiceError::Database(e)) => format!("Error: {}", e),
         Err(e) => format!("Error: {}", e),
     }
     }

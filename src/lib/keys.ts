@@ -333,6 +333,7 @@ export function handleKeydown(e: KeyboardEvent) {
     const commandItem = commandForKeyboardEvent(e);
     if (commandItem) {
         e.preventDefault();
+        if (mode === 'loupe' && e.repeat && commandItem.id === 'image.decision.accept') return;
         runCommandPaletteItem(commandItem)
             .catch(err => console.error('Failed to run command hotkey:', err));
         return;

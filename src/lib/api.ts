@@ -850,8 +850,8 @@ export async function regenerateThumbnailsByIds(imageIds: string[]): Promise<num
     return invoke<number>('regenerate_thumbnails_by_ids', { imageIds });
 }
 
-export async function regenerateSingleThumbnail(imageId: string): Promise<string> {
-    return invoke<string>('regenerate_single_thumbnail', { imageId });
+export async function regenerateSingleThumbnail(imageId: string, referencedPath?: string): Promise<string> {
+    return invoke<string>('regenerate_single_thumbnail', { imageId, referencedPath });
 }
 
 export interface JobSnapshot {
@@ -2435,7 +2435,7 @@ export type TodayFeed = { projects_unavailable?:boolean; items: TodayItem[]; fol
 export type TodayDraft = { key: string; paths: string[] };
 export const todayScan = (quick=false) => invoke<TodayFeed>('today_scan',{quick});
 export const todayFolder = (remove: string | null) => invoke<void>('today_folder', { remove });
-export type RelatedChat = {id:string;title:string;evidence:'folder'|'reference'|'reply'|'verified'};
+export type RelatedChat = {id:string;title:string;provider:'codex';evidence:'folder'|'reference'|'reply'|'verified'};
 export const todayRelated = (id:string) => invoke<RelatedChat[]>('today_related',{id});
 export const todayContext = (id:string, relatedId:string|null=null) => invoke<string|null>('today_context',{id,relatedId});
 export const todayChat = (id: string, relatedId:string|null=null,draft?:string) => invoke<void>('today_chat', {id,relatedId,draft});
@@ -2471,3 +2471,6 @@ export async function previewPicks(request:Criteria):Promise<Picks>{
 export async function savePicks({request,preview_token}:Picks):Promise<Picks>{
     return JSON.parse(await invoke<string>('save_event_selection',{save:{request,preview_token,confirm:true}}));
 }
+
+export const detectPortraitTurn = (preview:string) =>
+    invoke<number|null>('detect_portrait_turn', {preview});

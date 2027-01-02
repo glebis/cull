@@ -6,6 +6,23 @@ function source(path: string): string {
     return readFileSync(join(process.cwd(), path), 'utf8');
 }
 
+// Measure the explicit pixel floor on the intended base selector, not an
+// incidental declaration anywhere in the file. Both fixed and minimum sizes
+// are valid, including grouped rules. A later exact-selector rule can amend it.
+function declaredSizeFloor(component: string, selector: string, axis: 'width' | 'height'): number {
+    const css = component.split('<style>')[1]?.split('</style>')[0] ?? '';
+    let fixed = 0;
+    let minimum = 0;
+    for (const match of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+        if (!match[1].split(',').some(part => part.trim() === selector)) continue;
+        for (const decl of match[2].matchAll(new RegExp(`(?:^|;)\\s*(min-)?${axis}\\s*:\\s*(\\d+)px\\s*(?=;|$)`, 'g'))) {
+            if (decl[1]) minimum = Number(decl[2]);
+            else fixed = Number(decl[2]);
+        }
+    }
+    return Math.max(fixed, minimum);
+}
+
 const compare = source('src/lib/components/Compare.svelte');
 const commandPalette = source('src/lib/components/CommandPalette.svelte');
 const trashDialog = source('src/lib/components/TrashConfirmDialog.svelte');
@@ -91,7 +108,15 @@ describe('impeccable audit UI contracts', () => {
         expect(tauriConfig.app.windows[0].minWidth).toBeGreaterThanOrEqual(960);
         expect(tauriConfig.app.windows[0].minHeight).toBeGreaterThanOrEqual(640);
 
-        expect(commandBar).toContain('min-height: 32px;');
+        expect(declaredSizeFloor(commandBar, '.locale-btn', 'height')).toBeGreaterThanOrEqual(32);
+        for (const selector of ['.clear-btn', '.mic-btn', '.close-btn']) {
+            expect(declaredSizeFloor(commandBar, selector, 'width')).toBeGreaterThanOrEqual(32);
+            expect(declaredSizeFloor(commandBar, selector, 'height')).toBeGreaterThanOrEqual(32);
+        }
+        // Clipboard has a 28px desktop target floor even in the narrow sidebar.
+        for (const selector of ['.clipboard-chip', '.clipboard-primary', '.clipboard-secondary', '.clipboard-options summary']) {
+            expect(declaredSizeFloor(sidebar, selector, 'height')).toBeGreaterThanOrEqual(28);
+        }
         expect(ruleBuilder).toContain('width: 24px;');
         expect(ruleBuilder).toContain('height: 24px;');
         expect(tabBar).toContain('width: 16px;');
@@ -123,7 +148,17 @@ describe('impeccable audit UI contracts', () => {
         expect(sidebar).not.toContain('aria-expanded={aiExpanded}');
         expect(sidebar).not.toContain('aria-controls="sidebar-folder-tree"');
         expect(sidebar).not.toContain('aria-controls="sidebar-ai-models"');
-        expect(sidebar).toContain('aria-pressed={clipboardStatus?.running ?? false}');
+        // The footer opens a disclosure; it is not the capture toggle itself.
+        expect(sidebar).toContain('aria-expanded={clipboardPopoverOpen}');
+        expect(sidebar).toContain("aria-controls={clipboardPopoverOpen ? 'clipboard-panel' : undefined}");
+        expect(sidebar).toContain('id="clipboard-panel" role="dialog"');
+        // A start/stop action changes its accessible name. The footer announces
+        // actual state and count even when the panel is closed.
+        expect(sidebar).toContain('Clipboard: On, ${clipboardStatus.captured_count} captured');
+        expect(sidebar).toContain("'Clipboard: Off'");
+        expect(sidebar).toContain("'Stop capture' : 'Start capture'");
+        expect(sidebar).toContain('onkeydown={handleClipboardEscape}');
+        expect(sidebar).toContain('clipboardTrigger?.focus()');
         expect(sidebar).toContain('aria-busy={importing}');
     });
 });

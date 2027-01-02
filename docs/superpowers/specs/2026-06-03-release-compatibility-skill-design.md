@@ -4,7 +4,7 @@
 - **Status:** approved (brainstorming), pending spec review → writing-plans
 - **Author:** Gleb + Claude
 - **Reference consumer:** [Cull](../../../) (Tauri 2 + SvelteKit 5 + Rust)
-- **Companion artifacts:** `docs/release-policy-options.html` (the three formulations), Obsidian MOC `Research/Compatibility & Releases/Software Compatibility & Release Policy (MOC)`
+- **Companion artifacts:** `docs/archive/release-policy-options.html` (the three formulations), Obsidian MOC `Research/Compatibility & Releases/Software Compatibility & Release Policy (MOC)`
 
 ## 1. Problem & goals
 

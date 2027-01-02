@@ -219,7 +219,7 @@
     button { font: inherit; background: var(--surface); color: var(--text); padding: 8px 12px; border: 1px solid var(--border); border-radius: var(--radius); cursor: pointer; }
     button:hover, button:focus-visible, .current { border-color: var(--blue); }
     button:disabled:not(.picture) { opacity: .6; cursor: default; }
-    .current, .tools [aria-pressed=true] { background: color-mix(in srgb,var(--blue) 14%,var(--surface)); box-shadow: inset 3px 0 var(--blue); }
+    .current, .tools [aria-pressed=true] { background: color-mix(in srgb,var(--blue) 14%,var(--surface)); box-shadow: inset 3px 0 var(--blue); border-start-start-radius: 0; border-end-start-radius: 0; }
     .tools { flex-wrap: wrap; gap: 6px; }
     .cursor { border-color: var(--blue); border-style: dashed; }
     .list .accepted { color: var(--green); margin-left: 4px; }

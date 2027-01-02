@@ -70,3 +70,7 @@ bd q "title"         # quick-create an issue
 4. Run `npm run ci`
 5. Commit with a descriptive message
 6. Open a PR against `main`
+
+## Major product updates
+
+Before promoting a feature or milestone release, complete the [major-update qualification matrix](docs/major-update-qualification.md). It requires full browser and native automated checks plus separately reviewed signed-candidate manual evidence. Do not waive known baseline failures or use the production catalog as QA data.

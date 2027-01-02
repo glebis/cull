@@ -106,6 +106,7 @@ function mockThumbnailPath(i: number): string {
 function makeMockImage(i: number) {
   const develop = typeof window !== 'undefined' && new URLSearchParams(location.search).has('developFixture') && i < 2;
   const fullJpeg = develop && i === 1 && new URLSearchParams(location.search).has('fullJpeg');
+  const mismatchedFormat = typeof window !== 'undefined' && i === 1 && new URLSearchParams(location.search).has('loupeFormatMismatch');
   const selection: MockSelectionState | null = i > 0 && i % 3 === 0 ? {
     image_id: `img-${i}`,
     project_id: null,
@@ -119,7 +120,7 @@ function makeMockImage(i: number) {
       sha256_hash: `hash${i}`,
       width: fullJpeg ? 11648 : 1920,
       height: fullJpeg ? 8736 : 1080,
-      format: develop ? (i === 0 ? 'raf' : 'jpg') : 'png',
+      format: develop ? (i === 0 ? 'raf' : 'jpg') : mismatchedFormat ? 'jpg' : 'png',
       file_size: 2048000,
       created_at: '2026-01-01',
       imported_at: '2026-05-01',
@@ -805,6 +806,15 @@ function selectionPage(record: MockSelectionRunRecord, scope: 'source' | 'shortl
   };
 }
 
+// Browser-only file export fixture: no actual filesystem writes.
+type MockFileExportRow = { image_id:string;source:string;destination:string;bytes:number;status:'ready'|'saved'|'failed';error:string|null };
+let mockFileExportRows:MockFileExportRow[]=[];
+let mockFileExportLatest:any=null;
+let mockFileExportId='mock-plan';
+function mockFileExportReceipt(){
+    const ready=mockFileExportRows.filter(r=>r.status==='ready').length,saved=mockFileExportRows.filter(r=>r.status==='saved').length,failed=mockFileExportRows.filter(r=>r.status==='failed').length;
+    return {id:mockFileExportId,destination:'/mock/Delivery',rows:mockFileExportRows.map(r=>({...r})),ready,saved,failed,bytes:mockFileExportRows.reduce((n,r)=>n+r.bytes,0),complete:ready===0&&failed===0,receipt_error:null,free_bytes:123_000_000,blocked:null};
+}
 const MOCK_HANDLERS: Record<string, (...args: any[]) => any> = {
   'plugin:event|listen': () => nextListenerId++,
   'plugin:event|unlisten': () => undefined,
@@ -816,6 +826,31 @@ const MOCK_HANDLERS: Record<string, (...args: any[]) => any> = {
   'plugin:opener|open_path': () => undefined,
   'plugin:opener|reveal_item_in_dir': () => undefined,
 
+  choose_file_export_folder: () => ({token:'mock-grant',path:'/mock/Delivery'}),
+  preview_file_export: (_:any,args:any) => {
+    const req=args.request;
+    mockFileExportId='mock-'+Date.now();
+    mockFileExportRows=req.image_ids.map((id:string,i:number)=>{
+      const item=mockImages.find(m=>m.image.id===id);
+      if(!item)return {image_id:id,source:'',destination:'',bytes:0,status:'failed',error:'Source unavailable'};
+      const fixture=new URLSearchParams(location.search).has('fileExportFixture');
+      const leaf=item.path.split('/').pop()||id, dot=leaf.lastIndexOf('.'), name=dot>0?leaf.slice(0,dot):leaf, ext=dot>0?leaf.slice(dot+1):'png';
+      const vars:Record<string,string>={name,image:name,id,index:String(i+1).padStart(4,'0'),index1:String(i+1),source_folder:'mock',format:ext.toUpperCase(),recipe:'Originals',job:req.job||'',collection:req.collection||'',session:req.session||'',export_date:'20270102','export_date:yyyyMMdd':'20270102'};
+      if(fixture){vars.source_session='20260607 Synthetic session';vars['capture_date:yyyyMMdd']='20260607'}
+      let error:string|null=null;
+      const render=(text:string)=>text.replace(/\{([^{}]*)\}/g,(_,key:string)=>{const value=vars[key];if(!value)error='Missing or unknown variable {'+key+'}';return value||''});
+      const folder=render(req.folder_template), filename=render(req.filename_template)+'.'+ext;
+      if(folder.split('/').some((part:string)=>part==='..'||part.startsWith('.')))error='Unsafe folder';
+      return {image_id:id,source:item.path,destination:error?'':'/mock/Delivery/'+(folder?folder+'/':'')+filename,bytes:item.image.file_size||10,status:error?'failed':'ready',error};
+    });
+    return mockFileExportReceipt();
+  },
+  run_file_export_next:()=>{const row=mockFileExportRows.find(r=>r.status==='ready');if(row){
+    if((window as any).__CULL_E2E_FILE_EXPORT_FAIL__===row.image_id){row.status='failed';row.error='Fixture write failed'}else{row.status='saved';row.error=null}
+  }return mockFileExportLatest=mockFileExportReceipt()},
+  retry_file_export:()=>{for(const r of mockFileExportRows){if(r.status==='failed'&&r.destination){r.status='ready';r.error=null}}return mockFileExportReceipt()},
+  latest_file_export_receipt:()=>mockFileExportLatest,
+  reveal_file_export:()=>undefined,
   drain_pending_open_params: () => [],
   create_action_proposal: (_: any, args: any) => {
     const proposal: AgentActionProposal = {
@@ -867,15 +902,15 @@ const MOCK_HANDLERS: Record<string, (...args: any[]) => any> = {
     id,size_bytes:2048,cloud:new URLSearchParams(location.search).has('todayCloudView')?id!=='a'&&!/^(local|middle)-/.test(id)&&!(window as any).__CULL_VIEW_READY__?.includes(id):id==='clip'&&new URLSearchParams(location.search).has('cachedCloud'),path:'/mock/'+id+(['clip','red','blue'].includes(id)?'.mp4':'.png'),modified:new URLSearchParams(location.search).has('todayDateRange') ? (()=>{const d=new Date();d.setHours(id==='a'?23:0,id==='a'?59:0,0,0);d.setDate(d.getDate()+(['f','b','a','clip'].indexOf(id)-2));return d.getTime()})() : Date.now(),video:['clip','red','blue'].includes(id),generated:id==='a',codex_project:id!=='a',thread:id==='a'?id:null,title:'Test '+id
   }))}) },
   today_related: (_:any,args:{id:string}) => new URLSearchParams(location.search).has('todayPlaylist') && args.id==='red'
-    ? [{id:'red-chat',title:'Red clip',evidence:'reply'}]
+    ? [{id:'red-chat',title:'Red clip',provider:'codex',evidence:'reply'}]
     : new URLSearchParams(location.search).has('todayEvidence')
-    ? [{id:'verified',title:'Fixture delivery',evidence:'verified'}, {id:'linked',title:'Fixture reply',evidence:'reply'}]
+    ? [{id:'verified',title:'Fixture delivery',provider:'codex',evidence:'verified'}, {id:'linked',title:'Fixture reply',provider:'codex',evidence:'reply'}]
     : new URLSearchParams(location.search).has('todayChatList')
     ? [
-        {id:'long-project',title:'Review the last three days of work and choose the strongest footage for a short studio reel',evidence:'folder'},
-        {id:'project',title:'Project review',evidence:'folder'},
+        {id:'long-project',title:'Review the last three days of work and choose the strongest footage for a short studio reel',provider:'codex',evidence:'folder'},
+        {id:'project',title:'Project review',provider:'codex',evidence:'folder'},
       ]
-    : [{id:'project',title:'Project thread',evidence:'folder'}],
+    : [{id:'project',title:'Project thread',provider:'codex',evidence:'folder'}],
   today_copy_files: (_:any,args:{ids:string[]})=>{(window as any).__CULL_FINDER_FILES__=args.ids},
   today_context: () => 'Make a new cover with blue lettering',
   today_chat: (_:any,args:unknown)=>{(window as any).__CULL_CHAT_OPEN__=args},
@@ -1111,7 +1146,7 @@ const MOCK_HANDLERS: Record<string, (...args: any[]) => any> = {
       assets: args.imageIds.map((id: string) => ({
         id: `asset-${id}`,
         kind: 'source' as const,
-        uri: `cull://image/${id}`,
+        uri: `cull://images/${id}/original`,
         mime: 'image/png',
         width: 1920,
         height: 1080,
@@ -1123,9 +1158,9 @@ const MOCK_HANDLERS: Record<string, (...args: any[]) => any> = {
   },
 
   get_export_asset: (_: any, args: { uri: string }) => {
-    const idMatch = args.uri.match(/cull:\/\/image\/(.+)/);
+    const idMatch = args.uri.match(/cull:\/\/images\/([^/]+)\//);
     const id = idMatch?.[1] ?? 'unknown';
-    return { path: `/mock/export-${id}.png`, mime: 'image/png', width: 1920, height: 1080 };
+    return { path: `/mock/export-${id}.png`, mime: 'image/png', width: 800, height: 450 };
   },
 
   save_export_image: () => '/mock/exported-slide.png',

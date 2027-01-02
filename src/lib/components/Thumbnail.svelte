@@ -4,7 +4,7 @@
     import { isRawFormat, getMediaAssetForImage, regenerateSingleThumbnail } from '$lib/api';
     import { recordImageLoadFailure } from '$lib/diagnostics';
     import { buildThumbnailAriaLabel, safeAssetPreviewPath } from '$lib/view-utils';
-    import { selectionRun, shortlistIds, images, focusedIndex } from '$lib/stores';
+    import { activeReferencedFolder, selectionRun, shortlistIds, images, focusedIndex } from '$lib/stores';
     import ContextMenu from './ContextMenu.svelte';
 
     interface Props {
@@ -28,7 +28,14 @@
     // If the size-specific variant fails to load, fall back to the base thumbnail.
     let useBaseFallback = $state(false);
 
-    let activePreviewPath = $derived(useBaseFallback ? basePreviewPath : variantPreviewPath);
+    // Grid rows can be plain objects. Mutating a prop after repair does not
+    // invalidate a previously empty derived preview path.
+    let repaired = $state<{ id: string; path: string; thumbnail: string } | null>(null);
+    let activePreviewPath = $derived(
+        repaired?.id === item.image.id && repaired.path === item.path && !item.missing_at
+            ? repaired.thumbnail
+            : useBaseFallback ? basePreviewPath : variantPreviewPath
+    );
     let src = $derived(activePreviewPath ? convertFileSrc(activePreviewPath) : '');
 
     let rating = $derived(item.selection?.star_rating ?? 0);
@@ -105,9 +112,12 @@
 
     let attempted=$state(false);
     const raw=$derived(!isPdf&&isRawFormat(item.image.format));
-    $effect(()=>{
-        const id=item.image.id;
-        if(raw&&!item.missing_at&&!basePreviewPath&&!attempted&&!regenerating&&id){
+    // When a source goes offline Cull evicts its thumbnails. Recovery can
+    // reconnect a visible JPEG without another folder scan to rebuild it.
+    const referencedJpeg = $derived(!!$activeReferencedFolder && /\.jpe?g$/i.test(item.path));
+    $effect(() => {
+        if ((raw || referencedJpeg) && !item.missing_at && !basePreviewPath &&
+            !attempted && !regenerating && item.image.id) {
             void handleImgError();
         }
     });
@@ -133,11 +143,14 @@
         });
         regenerating = true;
         try {
-            const newPath = await regenerateSingleThumbnail(item.image.id);
-            if(id!==item.image.id)return;
+            const path = item.path;
+            const newPath = referencedJpeg
+                ? await regenerateSingleThumbnail(id, path)
+                : await regenerateSingleThumbnail(id);
+            if (id !== item.image.id || path !== item.path || item.missing_at) return;
             if(!safeAssetPreviewPath({path:'',thumbnail_path:newPath}))throw Error('Invalid thumbnail path');
             useBaseFallback=true;
-            item.thumbnail_path = newPath;
+            repaired = { id, path, thumbnail: newPath };
         } catch {
             recordImageLoadFailure({
                 view: 'thumbnail',
@@ -373,6 +386,10 @@
         width: 12px;
         height: 12px;
         stroke-width: 2.4;
+    }
+    .badge.accept, .badge.reject {
+        border-start-start-radius: 0;
+        border-end-start-radius: 0;
     }
     .badge.accept {
         border-left-color: var(--green);

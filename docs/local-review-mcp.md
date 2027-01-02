@@ -56,8 +56,29 @@ Use `show_image` followed by `develop_photo` with action open and the same image
 
 Use `capture_one_session` with a path to preview counts, warnings and excluded trash. Repeat with the returned token and confirmation to import. Inspect `capture_one_versions` by collection and image_id. Use the saved draft in `export_capture_one_draft` with format, name and confirmation. Use a fresh name for each output.
 
-## Present and recover
+## Present
 
 - Inspect a numbered page with `pdf_page`. Navigate an open PDF with `loupe_pdf_page` using its image_id. Query `preview_display` before changing freeze, blanking or review mode.
 - Query `video_captions` state on the open Today player. Use the current revision and confirmation for load, hide, show or remove. Load takes WebVTT text. Check the returned mode and cue count.
-- Use `recovery_folders` and `preview_folder_recovery` with from, folder, to and destination. Review the verified subset. In the same session pass the plan and confirmation to `apply_folder_recovery`. Keep the record_id for confirmed `undo_folder_recovery`. Recovery changes catalog links only. Stop on conflicts and recheck paths.
+
+## Reconnect a moved folder
+
+Call `recovery_folders` with `{}` over the local desktop socket. Choose an online remembered folder marked `can_receive`. Use source IDs and relative folders. An empty string selects the root.
+
+```json
+{"name":"preview_folder_recovery","arguments":{"from":"OLD_ID","folder":"shoot","to":"NEW_ID","destination":"archive/shoot"}}
+```
+
+Show the user the `verified`, `conflict` and `missing` file IDs. Only verified links can change. If the plan is null, stop. Review conflicts and confirm the exact subset with the user before applying. Use the same connection within five minutes. A new preview replaces the previous plan.
+
+```json
+{"name":"apply_folder_recovery","arguments":{"plan":"PLAN","confirm":true}}
+```
+
+Save the returned `record_id` and check `reconnected`. Recovery updates catalog links only. If the connection drops before you receive a reply, check Action History and the current mappings before trying again. A commit can finish after a disconnect. The desktop refresh is best effort.
+
+After explicit confirmation, undo the matching latest action. If another action intervened, stop and review History.
+
+```json
+{"name":"undo_folder_recovery","arguments":{"record_id":"RECORD_ID","confirm":true}}
+```

@@ -4,29 +4,30 @@ import { join } from 'node:path';
 
 const exportSource = readFileSync(join(process.cwd(), 'src/lib/components/Export.svelte'), 'utf8');
 
-describe('Export Master UI contract', () => {
-    it('renders the final export master structure instead of the legacy compact toolbar', () => {
+describe('Proof composition UI contract', () => {
+    it('renders proof controls and previews without unsupported output claims', () => {
         expect(exportSource).toContain('class="export-master"');
-        expect(exportSource).toContain('Layout density');
-        expect(exportSource).toContain('What are you making?');
-        expect(exportSource).toContain('class="answer-grid"');
+        expect(exportSource).toContain('Proofs &amp; slides');
         expect(exportSource).toContain('class="export-queue"');
+        expect(exportSource).toContain('800 px image previews');
+        expect(exportSource).toContain('Not full-resolution originals or Develop edits');
+        for (const unsupported of ['Archive copy', 'CSV + captions', 'Editable HTML scaffold',
+            'Include filenames and ratings', 'Page rhythm', 'Sequence spreads', 'Layout density']) {
+            expect(exportSource).not.toContain(unsupported);
+        }
+        expect(exportSource).not.toContain('$images.slice(0, 10)');
     });
 
-    it('contains collapsible blocks for outputs, target formats, PDF templates, per-image text, metadata, and advanced controls', () => {
-        expect(exportSource).toContain('data-section="outputs"');
-        expect(exportSource).toContain('data-section="targets"');
-        expect(exportSource).toContain('data-section="pdf-template"');
-        expect(exportSource).toContain('data-section="text"');
-        expect(exportSource).toContain('data-section="metadata"');
-        expect(exportSource).toContain('data-section="advanced"');
-    });
-
-    it('keeps the existing render and export pipeline wired through manifest slides', () => {
+    it('keeps the existing proof renderer and save pipeline wired through exact selected manifest slides', () => {
+        expect(exportSource).toContain('orderProofManifest');
         expect(exportSource).toContain('createExportManifest');
+        expect(exportSource).toContain("getExportAsset(asset.uri, 'preview')");
         expect(exportSource).toContain('toPng');
         expect(exportSource).toContain('save_export_image');
         expect(exportSource).toContain('assemble_export_pdf');
         expect(exportSource).toContain('bind:this={renderRefs[slide.id]}');
+        expect(exportSource).toContain('Create proof PDF');
+        expect(exportSource).toContain('Save PNG slides');
+        expect(exportSource).toContain('Reveal in Finder');
     });
 });

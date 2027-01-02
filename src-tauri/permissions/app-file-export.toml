@@ -1,0 +1,11 @@
+[[permission]]
+identifier = "app-file-export"
+description = "Native-picker-scoped file delivery in first-party editing windows."
+commands.allow = [
+  "choose_file_export_folder",
+  "preview_file_export",
+  "run_file_export_next",
+  "retry_file_export",
+  "latest_file_export_receipt",
+  "reveal_file_export",
+]

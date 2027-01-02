@@ -20,6 +20,7 @@ pub mod embeddings;
 pub mod exchange;
 pub mod export;
 pub mod eyes;
+pub mod file_export;
 pub mod files;
 pub mod first_pass;
 pub mod generation;

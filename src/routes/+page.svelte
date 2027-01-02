@@ -23,7 +23,7 @@
     import ExportFolderDialog from '$lib/components/ExportFolderDialog.svelte';
     import ContactSheetDialog from '$lib/components/ContactSheetDialog.svelte';
     import GroupRankingDialog from '$lib/components/GroupRankingDialog.svelte';
-    import Export from '$lib/components/Export.svelte';
+    import ExportWorkspace from '$lib/components/ExportWorkspace.svelte';
     import PluginViewHost from '$lib/components/PluginViewHost.svelte';
     import Toast from '$lib/components/Toast.svelte';
     import ImportBanner from '$lib/components/ImportBanner.svelte';
@@ -50,7 +50,7 @@
     import { previewUpdates } from '$lib/preview-sync';
     import { handlePreviewDisplayPreset } from '$lib/preview-display-actions';
     import PreviewDisplay from '$lib/components/PreviewDisplay.svelte';
-    import { hasContextMenu } from '$lib/context-menu-coordinator';
+    import { hasContextMenu, guardMenuActivation, suppressBrowserMenu } from '$lib/context-menu-coordinator';
     import { handleKeydown } from '$lib/keys';
     import { images, focusedIndex, focusedImage, viewMode, sidebarVisible, zenMode, minSizeFilter, showToast, settingsOpen, aboutOpen, agentSkillsOpen, applePhotosCatalogOpen, searchOpen, showMissing, showRejected, smartCollections, activeSmartCollection, activeFolder, activeCollection, activeDetectedClass, staticPublishingEnabled, clientToolsEnabled, voiceDictationEnabled, pluginsEnabled, selectedIds, activeCanvas, activeSession, collections, windowLabel, agentPanelPinned, agentPanelVisible, agentVisualLevel, activeAgentProposalId, activeAgentSelectionPresetId, undoHistoryOpen, cycleAgentVisualLevel, selectionRun } from '$lib/stores';
     import { trashImagesDetailed, deleteImagesPermanently, getAppSetting, setAppSetting, checkLibraryHealth, regenerateThumbnailsByIds, listCollections, listSmartCollections, updatePreviewState, captureAgentWindowSnapshot, completeAgentViewSnapshot, failAgentViewSnapshot, createActionProposal, listActionProposals, applyActionProposal, dismissActionProposal, listAgentSelectionPresets, upsertAgentSelectionPreset, runClaudeAgentChatTurn, cancelClaudeAgentChatTurn, undo, type AgentActionProposal, type AgentChatImageContext, type AgentSelectionPreset, type AgentVisualLevel, type ClaudeAgentStreamEvent, type ImageWithFile, type PreviewState } from '$lib/api';
@@ -82,7 +82,7 @@
     } from '$lib/preview-display-store';
     import { saveAppState, restoreAppStateBeforeImages, applyRestoredViewState, type PersistedState } from '$lib/persistence';
     import { restoreMostRecentActiveRun, initSelectionModeEvents } from '$lib/selection-mode';
-    import { invalidateImageCache, loadImagesForCurrentScope, refreshAfterSessionImport, refreshImageCount, type ImageLoadOptions } from '$lib/image-loading';
+    import { invalidateImageCache, loadImagesForCurrentScope, refreshAfterMcpImport, refreshAfterSessionImport, refreshImageCount, type ImageLoadOptions } from '$lib/image-loading';
     import { clampFocusIndexToList, nextFocusIndexAfterFocusedRemoval } from '$lib/image-removal';
     import { buildAgentSnapshotManifest, collectVisibleImageTargets, drawAnnotatedSnapshot, type AgentSnapshotScope } from '$lib/agent-view-snapshot';
     import { proposalViewContextKey, type AgentProposalViewContext } from '$lib/agent-proposal-context';
@@ -125,7 +125,8 @@
     let todayReview:ReturnType<typeof Today>|undefined = $state();
     function openToday(item?:TodayItem){ void todayReview?.show(item); }
     async function loadRecent(){ return await todayReview?.recentItems() ?? []; }
-    let noSidebar = $derived(immersive || !$sidebarVisible);
+    let viewportWidth = $state(1200);
+    let noSidebar = $derived(immersive || !$sidebarVisible || ($viewMode==='export' && viewportWidth<900));
     let reviewProposal = $derived(agentProposals.find(p => p.id === reviewProposalId) ?? null);
     let agentCandidateCount = $derived(proposalCandidateIds().length);
     let agentProposalViewContext = $derived(currentAgentProposalViewContext());
@@ -1043,8 +1044,16 @@
         });
         if (import.meta.env.CULL_NATIVE_INTERACTION_SMOKE) {
             initPromise.finally(() => {
-                import('$lib/native-interaction-smoke')
-                    .then(({ runNativeInteractionSmoke }) => runNativeInteractionSmoke())
+                getAppSetting('recovery_disconnect_smoke')
+                    .then(async enabled => {
+                        if (enabled === '1') {
+                            const { observeRecovery } = await import('$lib/native-recovery-smoke');
+                            await observeRecovery();
+                        } else {
+                            const { runNativeInteractionSmoke } = await import('$lib/native-interaction-smoke');
+                            await runNativeInteractionSmoke();
+                        }
+                    })
                     .catch(e => console.error('[native-interaction-smoke] failed to start:', e));
             }).catch(() => {});
         }
@@ -1088,7 +1097,12 @@
 
         const collectionUnlisten = listen<void>("collections-changed", () => { void refreshCollectionCountsAfterRemoval("MCP collection update"); });
         const stopRecovery = listenForRecovery();
-        const watcherUnlisten = listen<void>('images:changed', () => {
+        const watcherUnlisten = listen<'mcp-import' | null>('images:changed', ({payload}) => {
+            if (payload === 'mcp-import') {
+                window.dispatchEvent(new Event('cull:catalog-imported'));
+                void refreshAfterMcpImport().catch(e => console.error('Failed to refresh MCP import:', e));
+                return;
+            }
             loadImages({ resetFocus: false, force: true, invalidateCache: true }).catch(e => console.error('Failed to reload after fs change:', e));
         });
 
@@ -1193,7 +1207,7 @@
     });
 </script>
 
-<svelte:window onkeydown={handleWindowKeydown} />
+<svelte:window bind:innerWidth={viewportWidth} onkeydown={handleWindowKeydown} oncontextmenu={suppressBrowserMenu} onclickcapture={guardMenuActivation} />
 
 {#if previewDisplayWindow}
     <PreviewDisplay />
@@ -1236,7 +1250,7 @@
                 <PluginViewHost pluginId={$viewMode} />
             </div>
         {:else if $viewMode === 'export'}
-            <Export />
+            <ExportWorkspace />
         {:else if $viewMode === 'lineage'}
             <LineageView />
         {:else if $viewMode === 'canvas'}

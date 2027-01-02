@@ -20,6 +20,7 @@ def exercise(page):
         else:requests.append(route)
     page.route("**/__develop/*",intercept)
     page.goto(os.environ["CULL_E2E_URL"]+"/?developFixture=1",wait_until="networkidle")
+    assert page.evaluate("window.__CULL_E2E_MOCK__ === true"), "Expected isolated browser mock"
     page.keyboard.press("Meta+1")
     page.locator(".thumb").first.dblclick()
     button=lambda name: page.get_by_role('button',name=name,exact=True)
@@ -27,7 +28,9 @@ def exercise(page):
     page.wait_for_function('document.querySelector(".image-frame img")?.naturalWidth===2048')
     page.keyboard.press("b")
     button("Develop").click()
-    canvas=page.locator("dialog[data-develop] .stage canvas").first
+    # Main keeps a distinct origin-tainted Loupe canvas for the initial
+    # handoff. Inspect whichever canvas is visible, not the emptied one.
+    canvas=page.locator("dialog[data-develop] .stage canvas:not([hidden])").first
     def pixel():
         return canvas.evaluate("c=>Array.from(c.getContext('2d').getImageData(30,30,1,1).data)")
     def settle(body):
@@ -137,7 +140,7 @@ def exercise(page):
     for look in ['off','chrome-v1']:
         label("Fuji look").select_option(look)
         values=label('Exposure').evaluate("""async el=>{
-          const times=[], canvas=document.querySelector('dialog[data-develop] .stage canvas')
+          const times=[], canvas=document.querySelector('dialog[data-develop] .stage canvas:not([hidden])')
           const tick=()=>new Promise(resolve=>requestAnimationFrame(resolve))
           for(const n of [.1,.2,.3,.4,.5,.6]){
             await tick()

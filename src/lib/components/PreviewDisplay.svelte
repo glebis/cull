@@ -326,7 +326,7 @@
     }
 
     function handlePreviewPointerDown(event: PointerEvent) {
-        if (event.button !== 0 || previewZoom <= 1 || !zoomableSinglePreview()) return;
+        if (event.button !== 0 || event.ctrlKey || previewZoom <= 1 || !zoomableSinglePreview()) return;
         event.preventDefault();
         draggingPreview = true;
         dragPointerId = event.pointerId;

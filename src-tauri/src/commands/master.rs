@@ -572,6 +572,47 @@ mod mac {
     #[cfg(test)]
     mod tests {
         use super::*;
+        #[test]
+        fn exif_and_portrait_turn_compose_once() {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("chart.jpg");
+            let mut job = defaults();
+            job.route = "jpeg".into();
+            job.format = "jpg".into();
+            for tag in 1..=8 {
+                let jpeg = crate::db_core::image_decode::orientation_chart(tag);
+                std::fs::write(&file, &jpeg).unwrap();
+                let mut expected = crate::db_core::image_decode::open_oriented(&file).unwrap();
+                for turn in 0..4 {
+                    job.turns = turn;
+                    let raster = job.render(&file).unwrap();
+                    let mut buf = tempfile::tempfile().unwrap();
+                    encode(&mut buf, &raster, &job).unwrap();
+                    use std::io::{Read, Seek};
+                    buf.rewind().unwrap();
+                    let mut out = Vec::new();
+                    buf.read_to_end(&mut out).unwrap();
+                    let exported = image::load_from_memory(&out).unwrap().to_rgb8();
+                    let preview = expected.to_rgb8();
+                    assert_eq!(exported.dimensions(), preview.dimensions());
+                    for x in [8, exported.width() - 8] {
+                        for y in [8, exported.height() - 8] {
+                            assert!(
+                                exported
+                                    .get_pixel(x, y)
+                                    .0
+                                    .iter()
+                                    .zip(preview.get_pixel(x, y).0)
+                                    .all(|(a, b)| a.abs_diff(b) < 16),
+                                "tag {tag}, turn {turn}"
+                            );
+                        }
+                    }
+                    expected = expected.rotate90();
+                }
+                assert_eq!(jpeg, std::fs::read(&file).unwrap());
+            }
+        }
         fn defaults() -> Job {
             Job {
                 route: "apple".into(),

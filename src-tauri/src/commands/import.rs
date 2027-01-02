@@ -539,23 +539,14 @@ pub async fn regenerate_thumbnails(
                     .and_then(|e| e.to_str())
                     .unwrap_or("");
                 if crate::extensions::is_raw_extension(ext) {
-                    match crate::raw::decode_raw_preview(source_path) {
-                        Ok(preview) => {
-                            match crate::db_core::thumbnails::generate_thumbnail_from_image(
-                                &preview.image,
-                                app_data_dir,
-                                &img.image.id,
-                            ) {
-                                Ok(_) => regenerated += 1,
-                                Err(e) => crate::safe_eprintln!(
-                                    "RAW thumbnail failed for {}: {}",
-                                    img.path,
-                                    e
-                                ),
-                            }
-                        }
+                    match crate::db_core::thumbnails::generate_raw_thumbnail(
+                        source_path,
+                        app_data_dir,
+                        &img.image.id,
+                    ) {
+                        Ok(_) => regenerated += 1,
                         Err(e) => {
-                            crate::safe_eprintln!("RAW decode failed for {}: {}", img.path, e)
+                            crate::safe_eprintln!("RAW thumbnail failed for {}: {}", img.path, e)
                         }
                     }
                 } else if crate::extensions::is_document_extension(ext) {
@@ -620,26 +611,17 @@ pub async fn regenerate_thumbnails_by_ids(
                         .and_then(|e| e.to_str())
                         .unwrap_or("");
                     if crate::extensions::is_raw_extension(ext) {
-                        match crate::raw::decode_raw_preview(source_path) {
-                            Ok(preview) => {
-                                match crate::db_core::thumbnails::generate_thumbnail_from_image(
-                                    &preview.image,
-                                    app_data_dir,
-                                    &img.image.id,
-                                ) {
-                                    Ok(_) => regenerated += 1,
-                                    Err(e) => {
-                                        crate::safe_eprintln!(
-                                            "RAW thumbnail failed for {}: {}",
-                                            img.path,
-                                            e
-                                        )
-                                    }
-                                }
-                            }
-                            Err(e) => {
-                                crate::safe_eprintln!("RAW decode failed for {}: {}", img.path, e)
-                            }
+                        match crate::db_core::thumbnails::generate_raw_thumbnail(
+                            source_path,
+                            app_data_dir,
+                            &img.image.id,
+                        ) {
+                            Ok(_) => regenerated += 1,
+                            Err(e) => crate::safe_eprintln!(
+                                "RAW thumbnail failed for {}: {}",
+                                img.path,
+                                e
+                            ),
                         }
                     } else if crate::extensions::is_document_extension(ext) {
                         match crate::db_core::thumbnails::generate_document_thumbnail(
@@ -683,11 +665,127 @@ pub async fn regenerate_thumbnails_by_ids(
     Ok(regenerated)
 }
 
+// A tile may have multiple physical copies. Only decode the exact online
+// reference displayed in the grid, and only bytes matching its catalog hash.
+fn repair_referenced_jpeg(
+    db: &Database,
+    data: &Path,
+    id: &str,
+    path: &Path,
+) -> Result<String, String> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    const MAX_BYTES: u64 = 64 * 1024 * 1024;
+    let unavailable = "No local JPEG preview";
+    if !path.is_absolute() || Path::new(id).file_name().and_then(|n| n.to_str()) != Some(id) {
+        return Err(unavailable.into());
+    }
+    if !matches!(
+        path.extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase()
+            .as_str(),
+        "jpg" | "jpeg"
+    ) {
+        return Err(unavailable.into());
+    }
+    let reference = |conn: &rusqlite::Connection| -> Result<(String, PathBuf), &str> {
+        conn.query_row(
+            "SELECT i.sha256_hash, s.last_mount_path FROM images i
+             JOIN image_files f ON i.id=f.image_id
+             JOIN referenced_files r ON r.image_file_id=f.id
+             JOIN referenced_sources s ON s.id=r.source_id
+             WHERE i.id=?1 AND f.path=?2 AND f.missing_at IS NULL AND s.offline_at IS NULL",
+            rusqlite::params![id, path.to_str()],
+            |row| Ok((row.get(0)?, PathBuf::from(row.get::<_, String>(1)?))),
+        )
+        .map_err(|_| unavailable)
+    };
+    let original = reference(&db.conn.lock())?;
+    if !path.starts_with(&original.1) || path.canonicalize().map_err(|_| unavailable)? != path {
+        return Err(unavailable.into());
+    }
+    let meta = path.symlink_metadata().map_err(|_| unavailable)?;
+    if !meta.is_file() || meta.len() > MAX_BYTES || super::today::thumbnail_is_offline(&meta) {
+        return Err(unavailable.into());
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = options.open(path).map_err(|_| unavailable)?;
+    let opened = file.metadata().map_err(|_| unavailable)?;
+    if !opened.is_file() || opened.len() > MAX_BYTES || super::today::thumbnail_is_offline(&opened)
+    {
+        return Err(unavailable.into());
+    }
+    let mut bytes = vec![];
+    file.take(MAX_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| unavailable)?;
+    if bytes.len() as u64 > MAX_BYTES || hex::encode(Sha256::digest(&bytes)) != original.0 {
+        return Err(unavailable.into());
+    }
+    let reader =
+        || image::ImageReader::with_format(std::io::Cursor::new(&bytes), image::ImageFormat::Jpeg);
+    let (w, h) = reader().into_dimensions().map_err(|_| unavailable)?;
+    if w.max(h) > 16_384 || u64::from(w) * u64::from(h) > 80_000_000 {
+        return Err(unavailable.into());
+    }
+    use crate::db_core::thumbnails;
+    #[cfg(target_os = "macos")]
+    let preview = thumbnails::scaled_jpeg(&bytes);
+    #[cfg(not(target_os = "macos"))]
+    let preview = None;
+    let image = match preview {
+        Some(preview) => preview,
+        None => reader().decode().map_err(|_| unavailable)?,
+    };
+    let stage = tempfile::tempdir_in(data).map_err(|_| unavailable)?;
+    thumbnails::generate_thumbnail_from_image(&image, stage.path(), id)?;
+    // Undo or an offline transition may have won the race during decode.
+    // Only hold the lock for revalidation and the same-volume renames.
+    let conn = db.conn.lock();
+    if reference(&conn)? != original {
+        return Err(unavailable.into());
+    }
+    for size in thumbnails::THUMBNAIL_SIZES {
+        let from = thumbnails::sized_thumbnail_path(stage.path(), id, size);
+        let to = thumbnails::sized_thumbnail_path(data, id, size);
+        std::fs::rename(from, to).map_err(|_| unavailable)?;
+    }
+    Ok(thumbnails::thumbnail_path(data, id)
+        .to_string_lossy()
+        .into_owned())
+}
+
 #[tauri::command]
 pub async fn regenerate_single_thumbnail(
     state: State<'_, AppState>,
     image_id: String,
+    referenced_path: Option<String>,
 ) -> Result<String, String> {
+    if let Some(path) = referenced_path {
+        static SLOT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+        let db = state.db.clone();
+        let data = state.app_data_dir.clone();
+        // Keep the permit on the worker if a slow disk outlives the caller.
+        return tokio::time::timeout(std::time::Duration::from_secs(30), async move {
+            let permit = SLOT.acquire().await.map_err(|_| "Preview busy")?;
+            tauri::async_runtime::spawn_blocking(move || {
+                let _permit = permit;
+                repair_referenced_jpeg(&db, &data, &image_id, Path::new(&path))
+            })
+            .await
+            .map_err(|e| e.to_string())?
+        })
+        .await
+        .map_err(|_| "JPEG preview timed out")?;
+    }
     let db = &state.db;
     let app_data_dir = &state.app_data_dir;
     let id_refs: Vec<&str> = vec![image_id.as_str()];
@@ -717,30 +815,8 @@ pub async fn regenerate_single_thumbnail(
             {
                 return Err("No local preview".to_string());
             }
-            use crate::raw::RawDecoder;
-            let embedded = if source
-                .extension()
-                .is_some_and(|x| x.eq_ignore_ascii_case("raf"))
-            {
-                crate::raw::fuji::camera_jpeg(&source)
-                    .and_then(|bytes| {
-                        image::load_from_memory_with_format(&bytes, image::ImageFormat::Jpeg)
-                            .map_err(|e| e.to_string())
-                    })
-                    .ok()
-            } else {
-                None
-            };
-            let img = match embedded {
-                Some(image) => image,
-                None => {
-                    crate::raw::libraw::LibRawDecoder
-                        .extract_preview(&source)?
-                        .image
-                }
-            };
             let path =
-                crate::db_core::thumbnails::generate_thumbnail_from_image(&img, &data, &image_id)?;
+                crate::db_core::thumbnails::generate_raw_thumbnail(&source, &data, &image_id)?;
             Ok(path.to_string_lossy().into_owned())
         })
         .await
@@ -1155,6 +1231,48 @@ fn run_post_import_detection_blocking(app: AppHandle, image_ids: Vec<String>) {
 mod tests {
     use super::*;
     use crate::db_core::db::Database;
+
+    #[test]
+    fn repair_only_the_present_catalogued_jpeg_and_never_changed_bytes() {
+        use sha2::{Digest, Sha256};
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path().canonicalize().unwrap();
+        let db = Database::open(&data.join("test.db")).unwrap();
+        let photo = data.join("frame.JPG");
+        image::RgbImage::new(40, 20).save(&photo).unwrap();
+        let bytes = std::fs::read(&photo).unwrap();
+        {
+            let c = db.conn.lock();
+            c.execute("INSERT INTO referenced_sources(id,display_name,last_mount_path,source_kind,last_seen_at) VALUES ('s','s',?1,'folder','now')",[data.to_str()]).unwrap();
+            c.execute("INSERT INTO images(id,sha256_hash,width,height,format,file_size,created_at,imported_at) VALUES ('i',?1,40,20,'jpg',?2,'now','now')",rusqlite::params![hex::encode(Sha256::digest(&bytes)),bytes.len() as i64]).unwrap();
+            c.execute("INSERT INTO image_files(id,image_id,path,last_seen_at,library_member) VALUES ('f','i',?1,'now',0)",[photo.to_str()]).unwrap();
+            c.execute_batch("INSERT INTO referenced_files(source_id,image_file_id,relative_path) VALUES ('s','f','frame.JPG')").unwrap();
+        }
+        let repair = || repair_referenced_jpeg(&db, &data, "i", &photo);
+        let other = data.join("other.jpg");
+        std::fs::write(&other, &bytes).unwrap();
+        assert!(repair_referenced_jpeg(&db, &data, "i", &other).is_err());
+        db.conn
+            .lock()
+            .execute_batch("UPDATE referenced_sources SET offline_at='lost'")
+            .unwrap();
+        assert!(repair().is_err());
+        db.conn.lock().execute_batch("UPDATE referenced_sources SET offline_at=NULL; UPDATE image_files SET missing_at='lost'").unwrap();
+        assert!(repair().is_err());
+        db.conn
+            .lock()
+            .execute_batch("UPDATE image_files SET missing_at=NULL")
+            .unwrap();
+        image::RgbImage::new(20, 40).save(&photo).unwrap();
+        assert!(repair().is_err());
+        assert!(!data.join("thumbnails/i.jpg").exists());
+        std::fs::write(&photo, &bytes).unwrap();
+        assert_eq!(
+            image::image_dimensions(repair().unwrap()).unwrap(),
+            (40, 20)
+        );
+        assert_eq!(std::fs::read(photo).unwrap(), bytes);
+    }
 
     #[test]
     fn synthetic_10k_import_work_is_bounded_and_cancellable_between_files() {

@@ -7,6 +7,7 @@ commands.allow = [
   "check_library_health",
   "count_smart_collection",
   "develop_source",
+  "detect_portrait_turn",
   "evaluate_smart_collection",
   "get_activity_context",
   "get_batch_images",

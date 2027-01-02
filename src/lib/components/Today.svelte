@@ -40,7 +40,7 @@
     let playlistRun=0;
     let draft=$state<TodayDraft>(), name=$state('Picks'), newName=$state('');
     let sets=$state<Record<string,string[]>>({Picks:[]});
-    let pickPaths:Record<string,string>={};
+    let pickPaths=$state<Record<string,string>>({});
     let history=$state<{set:string;at:string;path:string}[]>([]);
     let notes=$state<Record<string,{at:number;text:string}[]>>({});
     // Marks use versioned IDs only. Never transfer deletion intent to a replacement file.
@@ -154,8 +154,11 @@
     let index=$derived(new Map(feed.items.map(i=>[i.id,i])));
     let current=$derived(index.get(active));
     let picks=$derived(sets[name]??[]);
-    let panelIds=$derived(deletionPanel?marked:picks);
-    let missingPicks=$derived(picks.filter(id=>!index.has(id)).length);
+    let panelRows=$derived((deletionPanel?marked:picks).map((id,n)=>({id,n})).filter(row=>deletionPanel||index.has(row.id)));
+    let unavailablePicks=$derived(picks.map((id,n)=>({id,n})).filter(row=>!index.has(row.id)));
+    let missingPicks=$derived(unavailablePicks.length);
+    let unavailableConfirmed=$derived(historyLoaded&&!scanning&&!scanFailed);
+    let cleanupUndoCount=$state(0);
     let pickedVideos=$derived(picks.flatMap(id=>{
         const item=index.get(id);
         return item?.video?[{id,name:base(item.path)??'Video'}]:[];
@@ -258,7 +261,7 @@
 
     let cloudPosters=$state<Record<string,boolean>>({});
     function needsDownload(id:string){return !!(index.get(id)?.cloud || cloudPosters[id])}
-    let cloudPicks=$derived(picks.filter(needsDownload));
+    let cloudPicks=$derived(picks.filter(id=>index.has(id)&&needsDownload(id)));
     let confirmSet=$state('');
     let shareSignature=$derived(JSON.stringify([name,picks,cloudPicks]));
     let unknownBytes=$derived(cloudPicks.some(id=>index.get(id)?.size_bytes===undefined));
@@ -404,6 +407,7 @@
             copyDraft=undefined;
             conflict=undefined;
             if(combined){
+                cleanupUndoCount=0;
                 ({name,sets,history,notes,locale,pickPaths,marked}=combined);
                 savedCopy=name;
                 undo=[];draft=undefined;shareIssue='';status='';
@@ -449,14 +453,35 @@
         if(!next || Object.hasOwn(Object.prototype,next))return;
         if(!Object.hasOwn(sets,next)) sets[next]=[];
         if(name!==next)copyDraft=undefined;
-        name=next; newName=''; undo=[]; draft=undefined; shareIssue=''; save();
+        name=next; newName=''; undo=[]; cleanupUndoCount=0; draft=undefined; shareIssue=''; save();
     }
     function change(next:string[]){
+        cleanupUndoCount=0;
         undo=[...undo.slice(-29),{kind:'picks',ids:[...picks]}];
         sets[name]=next; draft=undefined; shareIssue=''; status=next.length+' in '+name;save();
     }
+    function previousAvailablePick(n:number){
+        for(let i=n-1;i>=0;i--)if(index.has(picks[i]))return i;
+        return -1;
+    }
+    function moveAvailablePick(n:number){
+        const previous=previousAvailablePick(n);
+        if(previous<0||sharePending)return;
+        const next=[...picks];
+        [next[n],next[previous]]=[next[previous],next[n]];
+        change(next);
+    }
+    function clearUnavailablePicks(){
+        if(!unavailableConfirmed||busy||sharePending||!missingPicks)return;
+        const ids=new Set(unavailablePicks.map(row=>row.id));
+        change(picks.filter(id=>!ids.has(id)));
+        cleanupUndoCount=ids.size;
+        status='Removed unavailable picks from '+name+'. Undo with ⌘Z.';
+        focusDock('.undo-unavailable');
+    }
     function setMarks(next:string[]){
         if(next.length===marked.length && next.every((id,n)=>marked[n]===id))return;
+        cleanupUndoCount=0;
         undo=[...undo.slice(-29),{kind:'marks',ids:[...marked]}];
         marked=next;
         status=marked.length+' marked for deletion';
@@ -546,7 +571,7 @@
         const generation=++openGeneration;
         day=dayKey(item?new Date(item.modified):new Date());rangeEnd=''; search='';scope='all'; active='';source='';draft=undefined;clearSelection();cardFocus='';
         detail='compact';picksOpen=false;fromPicks=false;deletionPanel=false;fromDeletion=false;shareIssue='';limit=48;status='';historyLoaded=false;scanFailed=false;
-        confirmSet='';clearBinding();input='';feed={items:[],folders:[],skipped:0};
+        cleanupUndoCount=0;confirmSet='';clearBinding();input='';feed={items:[],folders:[],skipped:0};
         dialog.showModal();
         if(recentScan)await recentScan.catch(()=>{});
         if(scanJob)await scanJob;
@@ -992,6 +1017,10 @@
         }finally{sharePending=false}
 
     }
+    function returnToDay(kind:'today'|'yesterday'='today'){
+        day=reviewDay(kind);rangeEnd='';search='';scope='all';limit=48;status='';
+        void refresh();
+    }
     async function execute(ids:string[]){
         if(stale||dictationChanged){status='View changed. Re-enter the command.';return}
         const a=parseAction(input,typed??ids);
@@ -1000,8 +1029,7 @@
         switch(a.kind){
             case 'today':
             case 'yesterday':
-                day=reviewDay(a.kind);rangeEnd='';search='';scope='all';
-                void refresh(); // Filtering is immediate. Keep the dock available during the scan.
+                returnToDay(a.kind);
                 break;
             case 'keep':case 'drop':case 'first':change(changeSet(picks,a.kind,a.ids));break;
             case 'mark':case 'unmark':setMarks(changeSet(marked,a.kind==='mark'?'keep':'drop',a.ids));break;
@@ -1036,6 +1064,7 @@
         }
     }
     function undoPick(){
+        cleanupUndoCount=0;
         const previous=undo.pop();
         if(!previous){status='Nothing to undo';return}
         if(previous.kind==='marks'){
@@ -1258,7 +1287,7 @@
 {/snippet}
 <dialog bind:this={dialog} data-today aria-label="Today media review" onclose={close}>
     <header>
-        <h2>Today</h2>
+        <h2><button class="today-heading" type="button" aria-label="Show today" title="Return to today" onclick={()=>returnToDay()}>Today</button></h2>
         <div class="browse-tools">
         <ReviewDatePicker value={day} end={rangeEnd} onchange={(next,last)=>{day=next;rangeEnd=last;limit=48}}/>
         <div class="media-filters" role="group" aria-label="Media filters">
@@ -1508,7 +1537,7 @@
                     onclick={()=>run(()=>showContext(thread))}>Context &amp; regenerate</button>
                 {#if contextThread===thread}
                     <div class="session-context">
-                        {#if contextText}<strong>Prompt or request from this turn</strong><p>{contextText}</p>
+                        {#if contextText}<strong>Prompt or request from this turn</strong><p data-native-text-menu>{contextText}</p>
                         {:else}<p>No request matched this file in the local session.</p>{/if}
                         <label>Regeneration draft
                             <textarea rows="4" bind:value={regeneration}></textarea>
@@ -1517,8 +1546,13 @@
                     </div>
                 {/if}
             {/snippet}
+            {#snippet chatProvider(provider:string)}
+                {#if provider==='codex'}
+                    <span class="chat-provider" data-provider="codex" title="Codex" aria-label="Codex" role="img">Cx</span>
+                {/if}
+            {/snippet}
             {#if current.thread}
-                {#if current.title}<div class="related-title">{current.title}</div>{/if}
+                {#if current.title}<div class="chat-title-row">{@render chatProvider('codex')}<div class="related-title">{current.title}</div></div>{/if}
                 <button class="chat" onclick={()=>run(()=>todayChat(active))}>Open in Codex ↗</button>
                 {@render contextAction(null)}
             {/if}
@@ -1529,7 +1563,7 @@
             {:else if hasFileMatch && related.length===1}
                 {@const match = related[0]}
                 <div class="match">
-                    <span class="related-title" title={match.title??''}>{match.title || 'Untitled chat'}</span>
+                    <div class="chat-title-row">{@render chatProvider(match.provider)}<span class="related-title" title={match.title??''}>{match.title || 'Untitled chat'}</span></div>
                     <span class="related-evidence">{evidenceText[match.evidence]}</span>
                     <button class="chat" disabled={busy} onclick={()=>run(()=>todayChat(active,match.id))}>Open in Codex ↗</button>
                     {@render contextAction(match.id)}
@@ -1542,9 +1576,9 @@
                         {#each related as chat (chat.id)}
                             {@const title = chat.title || 'Untitled chat'}
                             <li>
-                                <button class="related-link" type="button" title={title} disabled={busy} onclick={()=>run(()=>todayChat(active,chat.id))}>
+                                <button class="related-link" type="button" title={title} aria-label={title} disabled={busy} onclick={()=>run(()=>todayChat(active,chat.id))}>
                                     <span class="related-copy">
-                                        <span class="related-title">{title}</span>
+                                        <span class="chat-title-row">{@render chatProvider(chat.provider)}<span class="related-title">{title}</span></span>
                                         {#if evidenceText[chat.evidence]}<span class="related-evidence">{evidenceText[chat.evidence]}</span>{/if}
                                     </span>
                                     <svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9 9 3M4 3h5v5"/></svg>
@@ -1558,7 +1592,7 @@
             <details>
                 <summary>File details</summary>
                 <div class="file-path-row">
-                    <p class="file-path" title={current.path}>{current.path}</p>
+                    <p class="file-path" data-native-text-menu title={current.path}>{current.path}</p>
                     <button type="button" class="icon copy-path" aria-label="Copy file path" title="Copy file path" onclick={()=>void copyPreviewPath(current!.path)}>
                         <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1"/><path d="M10.5 3.5v-1h-8v8h1"/></svg>
                     </button>
@@ -1587,7 +1621,7 @@
             <select disabled={sharePending} aria-label="Active collection" value={name} onchange={e=>selectSet(e.currentTarget.value)}>
                 {#each Object.keys(sets) as set}<option>{set}</option>{/each}
             </select>
-            <span>{picks.length} {picks.length===1?'file':'files'}</span>
+            <span class="picks-count">{#if missingPicks}{picks.length-missingPicks} found · {missingPicks} {unavailableConfirmed?'unavailable':scanFailed?'unchecked':'checking'}{:else}{picks.length} {picks.length===1?'file':'files'}{/if}</span>
             {/if}
             </div>
             {@render saveFeedback()}
@@ -1596,9 +1630,12 @@
                 {#if marked.length}<p class="marked-hint">Marking and copying leave files in place.</p>
                 {:else}<p class="marked-hint" role="status">No files marked. Press X on a file to add it here.</p>{/if}
             {:else}
+            {#if cleanupUndoCount}
+                <div class="cleanup-feedback" role="status"><span>Removed {cleanupUndoCount} from this collection.</span><button class="undo-unavailable" type="button" disabled={busy||sharePending} onclick={()=>{undoPick();focusDock('.clear-unavailable')}}>Undo</button></div>
+            {/if}
             {#if !picks.length}<p>Use Keep on a file to add it here.</p>{/if}
             {/if}
-            {#each panelIds as id,n (id)}
+            {#each panelRows as {id,n} (id)}
                 {@const item=index.get(id)}
                 {@const pickLabel=item?base(item.path):scanning&&!historyLoaded?'Looking for file…':'Unavailable'}
                 <div class="pick-row">
@@ -1617,17 +1654,34 @@
                         {#if item}<button class="icon" title="Reveal in Finder" aria-label={'Reveal '+pickLabel+' in Finder'} onclick={()=>run(()=>revealItemInDir(item.path))}>↗</button>{/if}
                         <button class="unmark-file" aria-label={'Unmark '+pickLabel} title="Remove mark only" onclick={()=>void unmarkFromPanel(id)}>×</button>
                     {:else}
-                    <button disabled={!n||sharePending} aria-label={'Move pick '+(n+1)+' up'} title="Move up" onclick={()=>{const next=[...picks];next.splice(n,1);next.splice(n-1,0,id);change(next)}}>↑</button>
+                    <button disabled={previousAvailablePick(n)<0||sharePending} aria-label={'Move pick '+(n+1)+' up'} title="Move up" onclick={()=>moveAvailablePick(n)}>↑</button>
                     <button disabled={sharePending} aria-label={'Remove pick '+(n+1)} title="Remove from Picks" onclick={()=>change(picks.filter(i=>i!==id))}>×</button>
-                    {#if !item && historyLoaded && selectedItems.length===1 && !picks.includes(selectedItems[0].id)}
-                        {@const replacement=selectedItems[0]}
-                        <button class="relink" disabled={busy||sharePending||scanning}
-                            onclick={()=>change(picks.map(old=>old===id?replacement.id:old))}>Relink pick {n+1} to {base(replacement.path)}</button>
-                    {/if}
+
                     {/if}
                 </div>
             {/each}
             {#if !deletionPanel}
+            {#if missingPicks}
+                <section class="unavailable-picks" aria-label="Unavailable picks">
+                    <div class="unavailable-heading"><h3>{unavailableConfirmed?'Unavailable':scanFailed?'Source check incomplete':'Checking sources'} <span>{missingPicks}</span></h3>
+                    {#if unavailableConfirmed}
+                        <button class="clear-unavailable" type="button" disabled={busy||sharePending} title="Remove unavailable entries from this collection only. Undo with ⌘Z." onclick={clearUnavailablePicks}>Remove unavailable</button>
+                    {/if}</div>
+                    <p>{unavailableConfirmed?'These files weren’t found in the scanned sources. Removing a pick does not delete a file.':scanFailed?'Some sources could not be checked. Refresh to try again.':'Checking for saved files. Picks are kept until you remove them.'}</p>
+                    {#each unavailablePicks as {id,n} (id)}
+                        {@const savedPath=pickPaths[id]}
+                        {@const label=savedPath?base(savedPath)||'Filename not recorded':'Filename not recorded'}
+                        <div class="unavailable-row">
+                            <span class="unavailable-file" title={savedPath||label}><span class="unavailable-position">{n+1}.</span> {label}</span>
+                            <button type="button" disabled={sharePending} aria-label={'Remove pick '+(n+1)} title="Remove from Picks" onclick={()=>change(picks.filter(i=>i!==id))}>×</button>
+                            {#if unavailableConfirmed && selectedItems.length===1 && !picks.includes(selectedItems[0].id)}
+                                {@const replacement=selectedItems[0]}
+                                <button class="relink" disabled={busy||sharePending} onclick={()=>change(picks.map(old=>old===id?replacement.id:old))}>Relink pick {n+1} to {base(replacement.path)}</button>
+                            {/if}
+                        </div>
+                    {/each}
+                </section>
+            {/if}
             {#if pickedVideos.length}<button class="play-picks" type="button" disabled={busy||playlistPending} onclick={()=>void playPickedVideos()}>▶ Play all videos · {pickedVideos.length}</button>{/if}
             <details>
                 <summary>New collection</summary>
@@ -1660,11 +1714,11 @@
                     <button disabled={busy||marked.some(id=>!index.has(id))} onclick={()=>run(()=>copyFiles([...marked]))}>Copy marked files for Finder</button>
                     {#if status.startsWith('In Finder,')}<p role="status">{status}</p>{/if}
                 </footer>{/if}
-            {:else if picks.length}
+            {:else if picks.length && (missingPicks<picks.length || draft || shareIssue || sharePending)}
             <footer class="share-actions">
                 {#if shareIssue}<p role="alert">{shareIssue}</p>
                 {:else if sharePending}<p role="status">{shareProgress}</p>
-                {:else if missingPicks && historyLoaded}<p>{missingPicks} {missingPicks===1?'pick is':'picks are'} unavailable.</p>
+                {:else if missingPicks}<p>Restore or remove unavailable picks before preparing a share.</p>
                 {:else if draft && localDraft}<p>Only {draft.paths.length} local · Cloud originals skipped</p><button disabled={busy} onclick={()=>{draft=undefined;focusDock('.share-actions .share')}}>Back to all picks</button>{:else if draft}<p>{#if pickedVideos.length}{pickedVideos.length} {pickedVideos.length===1?'video':'videos'} · Audio kept when available{/if}{#if picks.length>pickedVideos.length}{pickedVideos.length?' · ':''}{picks.length-pickedVideos.length} {picks.length-pickedVideos.length===1?'image':'images'}{/if}</p>{/if}
                 {#if !draft}
                     {#if cloudPicks.length}<p>{cloudPicks.length} in iCloud · {unknownBytes?"Size unavailable":fileSize(bytesNeeded)+" to download"}</p>{/if}
@@ -1672,11 +1726,11 @@
                     <p role="status">Repeat “Prepare share” to download and prepare.</p>
                     <button onclick={()=>{confirmSet='';status='Cancelled';focusDock(dialog.querySelector('.share-actions .share:not(:disabled)')?'.share-actions .share':'.picks-toggle')}}>Cancel preparation</button>
                     {/if}
-                    <button class="share" disabled={busy||!!cloudJob?.polling||!!bulkDownload} onclick={()=>run(()=>prepare())}>
+                    <button class="share" disabled={busy||!!cloudJob?.polling||!!bulkDownload||missingPicks>0} onclick={()=>run(()=>prepare())}>
                         {sharePending?'Preparing…':cloudPicks.length?'Download and prepare share':'Prepare share'}
                     </button>
                     {#if cloudPicks.length && localPicks.length && !sharePending}
-                        <button disabled={busy||!!cloudJob?.polling||!!bulkDownload} onclick={()=>run(()=>prepare(true))}>Prepare local copies only ({localPicks.length})</button>
+                        <button disabled={busy||!!cloudJob?.polling||!!bulkDownload||missingPicks>0} onclick={()=>run(()=>prepare(true))}>Prepare local copies only ({localPicks.length})</button>
                     {/if}
                 {:else}
                 <button class="share" disabled={busy} onclick={()=>run(async()=>{
@@ -1736,7 +1790,7 @@
         {#if editing}
             {#if !action && !recording && !finishing && !dictationChanged}<span class="intent">Check the command and visible file numbers.</span>{/if}
             <button onclick={()=>{cancelInput();focusDock('.command')}}>Cancel</button>
-        {:else if !feedMessage && !playlist}
+        {:else if !feedMessage && !playlist && grid.length > 0}
             <span class="hint">/ Command　 ·　 On a tile　 Space preview　 X mark　 &gt; cycle details</span>
         {/if}
     </div>
@@ -1803,6 +1857,8 @@
     header,form,.row {display:flex;align-items:center;gap:var(--spacing);flex-wrap:wrap}
     h2,h3 {font-weight:600;margin:8px 0}
     h2 {margin-right:4px}
+    .today-heading {padding:0;font:inherit;letter-spacing:inherit;text-align:left;border-radius:3px}
+    .today-heading:hover:not(:disabled) {background:transparent;color:var(--blue)}
     header {gap:8px 12px}
     .browse-tools,.window-tools {display:flex;align-items:center;gap:4px;flex-shrink:0}
     .window-tools {margin-left:auto}
@@ -1956,6 +2012,8 @@
     .related-list {list-style:none;padding:0;margin:0;display:grid;gap:2px}
     .related-link {display:grid;grid-template-columns:minmax(0,1fr) 12px;align-items:start;gap:8px;min-height:32px;text-align:left;padding:6px 4px;margin-inline:-4px;max-width:none;width:calc(100% + 8px);border-radius:3px;line-height:1.4}
     .related-evidence {display:block;color:var(--text-secondary);font-size:11px;margin-top:3px}
+    .chat-title-row {display:flex;align-items:flex-start;gap:6px;min-width:0}
+    .chat-provider {flex:0 0 18px;font-size:10px;font-weight:600;line-height:16px;text-align:center;border:1px solid var(--border);border-radius:3px;color:var(--text-secondary);box-sizing:border-box}
     .related-title {line-clamp:2;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;overflow-wrap:anywhere;min-width:0}
     .related-link svg {margin-top:3px;color:var(--text-secondary)}
     .related-link:hover:not(:disabled),.related-link:focus-visible {background:color-mix(in srgb,var(--text) 7%,var(--surface))}
@@ -1977,6 +2035,18 @@
     .picks-header {display:flex;align-items:center;justify-content:space-between;gap:8px}
     .picks-header select {min-width:0;font-weight:600;padding-inline:0}
     .picks-header span {white-space:nowrap;color:var(--text-caption)}
+    .picks-header .picks-count {white-space:normal;text-align:right;font-size:12px}
+    .unavailable-picks {margin:10px 0;padding:8px 0;border-top:1px solid var(--border)}
+    .unavailable-heading {display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:4px}
+    .unavailable-heading h3 {margin:0;font:inherit;font-weight:600;color:var(--text-secondary)}
+    .unavailable-heading h3 span {font-weight:400;margin-inline-start:3px}
+    .unavailable-heading button,.cleanup-feedback button {padding:4px 6px;color:var(--blue);font-size:12px;min-height:28px}
+    .unavailable-picks p {margin:4px 0 6px;font-size:12px}
+    .unavailable-row {display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:2px 6px;min-height:30px}
+    .unavailable-file {white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--text-secondary);font-size:13px}
+    .unavailable-position {color:var(--text-caption)}
+    .unavailable-row button:not(.relink) {min-height:28px}
+    .cleanup-feedback {display:flex;justify-content:space-between;align-items:center;gap:4px;flex-wrap:wrap;font-size:12px;color:var(--text-secondary)}
     .picks-list {overflow:auto;min-height:0;flex:1}
     .deletion-review .picks-list {flex:0 1 auto}
     .marked-heading {margin:0;font:inherit;font-weight:600}

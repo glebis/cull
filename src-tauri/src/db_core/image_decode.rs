@@ -9,6 +9,27 @@ pub struct DecodedImage {
     pub raw_metadata: Option<crate::raw::RawMetadata>,
 }
 
+// Only at the encoded image boundary. ImageIO, sensor renderers and
+// thumbnails generated from these pixels already supply oriented pixels.
+pub(crate) fn oriented(
+    mut decoder: impl image::ImageDecoder,
+) -> image::ImageResult<image::DynamicImage> {
+    let orientation = decoder.orientation()?;
+    let mut image = image::DynamicImage::from_decoder(decoder)?;
+    image.apply_orientation(orientation);
+    Ok(image)
+}
+pub(crate) fn embedded(data: &[u8]) -> image::ImageResult<image::DynamicImage> {
+    oriented(
+        image::ImageReader::new(std::io::Cursor::new(data))
+            .with_guessed_format()?
+            .into_decoder()?,
+    )
+}
+pub(crate) fn open_oriented(path: &Path) -> image::ImageResult<image::DynamicImage> {
+    oriented(image::ImageReader::open(path)?.into_decoder()?)
+}
+
 pub fn decode_image(path: &Path, module_raw: bool) -> Result<DecodedImage, String> {
     let ext = path
         .extension()
@@ -28,7 +49,7 @@ pub fn decode_image(path: &Path, module_raw: bool) -> Result<DecodedImage, Strin
         });
     }
 
-    match image::open(path) {
+    match open_oriented(path) {
         Ok(image) => Ok(DecodedImage {
             image,
             raw_metadata: None,
@@ -238,5 +259,61 @@ mod tests {
         assert!(result.unwrap_err().contains("timed out"));
         assert!(started.elapsed() < std::time::Duration::from_secs(1));
         assert!(child.try_wait().unwrap().is_some());
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn orientation_chart(tag: u8) -> Vec<u8> {
+    let mut bytes = vec![];
+    let rgb = image::RgbImage::from_fn(96, 64, |x, y| {
+        image::Rgb([
+            if x < 48 { 20u8 } else { 230 },
+            if y < 32 { 25 } else { 215 },
+            80,
+        ])
+    });
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 95)
+        .encode_image(&rgb)
+        .unwrap();
+    let mut app = vec![
+        255, 225, 0, 34, 69, 120, 105, 102, 0, 0, 73, 73, 42, 0, 8, 0, 0, 0, 1, 0, 18, 1, 3, 0, 1,
+        0, 0, 0,
+    ];
+    app.extend([tag, 0, 0, 0, 0, 0, 0, 0]);
+    bytes.splice(2..2, app);
+    bytes
+}
+#[test]
+fn exif_eight_jpeg_and_raf() {
+    let root = tempfile::tempdir().unwrap();
+    let file = root.path().join("chart.jpg");
+    let raw = root.path().join("chart.raf");
+    for tag in 1..=8 {
+        let jpeg = orientation_chart(tag);
+        std::fs::write(&file, &jpeg).unwrap();
+        let mut raf = vec![0; 256];
+        raf[..16].copy_from_slice(b"FUJIFILMCCD-RAW ");
+        raf[84..88].copy_from_slice(&256u32.to_be_bytes());
+        raf[88..92].copy_from_slice(&(jpeg.len() as u32).to_be_bytes());
+        raf.extend(&jpeg);
+        std::fs::write(&raw, &raf).unwrap();
+        let mut expected = image::load_from_memory(&jpeg).unwrap();
+        expected.apply_orientation(image::metadata::Orientation::from_exif(tag).unwrap());
+        for path in [&file, &raw] {
+            let decoded = decode_image(path, true).unwrap().image;
+            assert_eq!(decoded.to_rgb8(), expected.to_rgb8());
+            let thumb =
+                super::thumbnails::generate_thumbnail_from_image(&decoded, root.path(), "chart")
+                    .unwrap();
+            let saved = open_oriented(&thumb).unwrap().to_rgb8();
+            assert_eq!(saved.dimensions(), expected.to_rgb8().dimensions());
+            assert!(saved
+                .as_raw()
+                .iter()
+                .zip(expected.to_rgb8().as_raw())
+                .all(|(a, b)| a.abs_diff(*b) < 18));
+        }
+        assert_eq!(std::fs::read(&file).unwrap(), jpeg);
+        assert_eq!(std::fs::read(&raw).unwrap(), raf);
     }
 }

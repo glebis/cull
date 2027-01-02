@@ -73,18 +73,12 @@ describe('sidebar audit fixes contract', () => {
     });
 
     it('labels clipboard monitor status values (M2)', () => {
-        // Status card reads "Running" / "Stopped" with a captured-count
-        // counter; folder + collection name share one muted row.
-        expect(sidebar).toContain('clipboard-status-label');
-        expect(sidebar).toContain('clipboard-status-count');
-        expect(sidebar).toContain('clipboard-status-folder');
-        expect(sidebar).toContain('clipboard-status-collection');
-        // Access warning only surfaces when not 'supported'
-        expect(sidebar).toContain('clipboardStatus.access_status !== \'supported\'');
-        // Publish URL is actionable and surfaces just the host + copy glyph
+        expect(sidebar).toContain('clipboard-chip-status');
+        expect(sidebar).toContain('On · ${clipboardStatus.captured_count}');
+        expect(sidebar).toContain('clipboard-path');
+        expect(sidebar).toContain("clipboardStatus.access_status === 'supported'");
         expect(sidebar).toContain('copyPublishUrl');
-        expect(sidebar).toContain('function publishHost');
-        expect(sidebar).toContain('class="publish-url-host"');
+        expect(sidebar).toContain('Copy local link');
     });
 
     it('moves distinctly named batch analysis actions to the command palette (M6)', () => {
@@ -210,8 +204,8 @@ describe('sidebar audit fixes contract', () => {
         expect(sidebar).toContain('class="clipboard-chip"');
         expect(sidebar).toContain('class="clipboard-popover cull-surface-enter"');
         expect(sidebar).toContain('class:running={clipboardStatus?.running}');
-        expect(sidebar).toContain('Clipboard · ${clipboardStatus.captured_count} captured');
-        expect(sidebar).toContain('<summary>Capture settings</summary>');
+        expect(sidebar).toContain('On · ${clipboardStatus.captured_count}');
+        expect(sidebar).toContain('<summary>Settings</summary>');
         expect(sidebar).not.toContain('revealClipboardSection');
     });
 
@@ -222,23 +216,17 @@ describe('sidebar audit fixes contract', () => {
         expect(sidebar).not.toContain('No smart collections match yet');
     });
 
-    // Clipboard monitor redesign — group by intent (status card, primary
-    // toggle, secondary actions). Status uses captured_count for the
-    // primary counter; folder + collection live on one muted row;
-    // Move Folder + Publish are ghost buttons in a two-column grid;
-    // the publish URL surfaces just the host + a copy glyph.
-    it('clipboard monitor groups status, primary toggle, and secondaries', () => {
-        expect(sidebar).toContain('class="clipboard-status"');
+    it('clipboard monitor uses a single status row, primary action and on-demand settings', () => {
+        expect(sidebar).toContain('class="clipboard-control"');
         expect(sidebar).toContain('clipboard-primary');
-        expect(sidebar).toContain('class="section-actions"');
-        expect(sidebar).toContain('function publishHost');
-        expect(sidebar).toContain('class="publish-url-host"');
-        expect(sidebar).toContain('class="publish-url-copy"');
-        // Status block: dot, label, captured count, folder, collection
-        expect(sidebar).toContain('clipboard-status-dot');
-        expect(sidebar).toContain('clipboard-status-count');
-        expect(sidebar).toContain('clipboard-status-folder');
-        expect(sidebar).toContain('clipboard-status-collection');
+        expect(sidebar).toContain('View captures');
+        expect(sidebar).toContain('class="clipboard-path"');
+        expect(sidebar).toContain('Also save the current clipboard image');
+        expect(sidebar).toContain('Source app and URL may be saved');
+        expect(sidebar).toContain('Create local gallery');
+        expect(sidebar).toContain('Available on this Mac only.');
+        expect(sidebar).toContain('Copy local link');
+        expect(sidebar).not.toContain('clipboard-status-count');
     });
 
     // Alt-hover folder preview: the popover only opens when the Option key

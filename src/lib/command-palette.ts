@@ -50,7 +50,7 @@ import {
     type CommandPaletteMode,
     type ViewMode,
 } from './stores';
-import { invalidateImageCache, loadAllImages, loadImagesForCurrentScope } from './image-loading';
+import { loadAllImages, loadImagesForCurrentScope } from './image-loading';
 import {
     addHighlightedToShortlist,
     archiveSelection,
@@ -58,11 +58,11 @@ import {
     removeHighlightedFromShortlist,
     selectionStartAvailability,
 } from './selection-mode';
-import { addToCollection, analyzeImages, checkOllama, createCollection, detectNsfw, detectObjects, getAppSetting, getClientFeedback, getOllamaConfig, isNudenetAvailable, isYoloAvailable, listCanvases, listClientFeedback, listCollections, listImageIdsMissingDetection, listImageIdsMissingVision, redo, saveTextToPath, setClientFeedback, setDecision, undo, validateSessionFolder, type Canvas, type Session } from './api';
+import { addToCollection, analyzeImages, checkOllama, createCollection, detectNsfw, detectObjects, getAppSetting, getClientFeedback, getOllamaConfig, isNudenetAvailable, isYoloAvailable, listCanvases, listClientFeedback, listCollections, listImageIdsMissingDetection, listImageIdsMissingVision, redo, saveTextToPath, setClientFeedback, undo, validateSessionFolder, type Canvas, type Session } from './api';
 import { activateImportBatch } from './import-batch-navigation';
 import { saveRating } from './rating-actions';
 import { type ImageDecision } from './selection-updates';
-import { applyDecisionToCurrentView } from './rejected-visibility';
+import { savePhotoDecision } from './photo-decision';
 import { createWorkflow, readWorkflows, runWorkflow, type CommandWorkflow } from './workflows';
 import { buildDeliveryCsv, type DeliveryRow } from './delivery-csv';
 import { loadSimilarImages } from './similarity';
@@ -469,9 +469,7 @@ async function setFocusedRating(rating: number) {
 async function setFocusedDecision(decision: ImageDecision) {
     const image = currentImageTarget();
     if (!image) return;
-    await setDecision(image.image.id, decision, get(activeSession)?.id ?? null);
-    invalidateImageCache();
-    applyDecisionToCurrentView(image.image.id, decision);
+    await savePhotoDecision(image.image.id, decision);
 }
 
 function focusedImageTitle(): string {
@@ -912,7 +910,7 @@ function commandItems(): CommandPaletteItem[] {
         {
             id: 'collection.export-to-folder',
             title: 'Export to Folder…',
-            subtitle: 'Export the current scope with format conversion and naming template',
+            subtitle: 'Copy selected files to a chosen folder with a preflight plan',
             category: 'Collections',
             kind: 'command',
             keywords: ['export', 'save', 'folder', 'convert', 'deliver', 'output'],

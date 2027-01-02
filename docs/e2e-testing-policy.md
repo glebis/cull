@@ -3,6 +3,10 @@
 Cull has one browser E2E smoke suite, run by `npm run test:e2e` / `bash tests/e2e/run-e2e.sh`.
 The runner starts Vite with `CULL_E2E_MOCK=1` and executes `tests/e2e/smoke.py` against the browser-only Tauri mock.
 
+## Major-update qualification
+
+For every major product update, the [critical-path matrix and qualification gate](major-update-qualification.md) require the full browser suite **and** standalone fixture tests, normal release preflight, real packaged smoke, and manual signed-candidate evidence. A passing automation run alone is not release certification.
+
 ## Packaged production interaction gate
 
 Every pull request and push to `main` runs a separate macOS gate against a
@@ -27,6 +31,34 @@ under `.vite-cache`, not `node_modules/.vite`. This prevents a shared dependency
 directory from hydrating one worktree with paths pre-bundled in another
 worktree, and prevents a running dev server from sharing optimized modules with
 the native-smoke build.
+
+## Live recovery disconnect on macOS
+
+The packaged gate also runs `tests/native/recovery-disconnect.py` in a fresh
+private home. To repeat just this phase after the packaged smoke build, run
+
+```bash
+python3 tests/native/recovery-disconnect.py src-tauri/target/release/bundle/macos/Cull.app/Contents/MacOS/cull
+```
+
+Use a logged-in macOS GUI session and Python 3.9 or later. No screen recording,
+Accessibility access, third-party Python packages or existing catalog are needed.
+The driver checks the smoke bundle identifier, creates its own profile and stops
+only the process it launches. Keep the temporary path short for macOS Unix sockets.
+
+For both apply and undo, the test pauses the transaction before commit, closes
+the real local MCP client, waits for the server to read EOF and verifies that a
+separate SQLite reader still sees the previous mapping. It then releases the
+worker and checks the same mounted grid and History, decoded thumbnails, event
+count, journal, redo cursor, audit and hashes of the synthetic originals. The
+UI probe performs one initial load and never forces a refresh after a mutation.
+EOF proves transport closure. The separate Rust dispatcher cancellation test
+covers dropping the async waiter even when the transport drains its handlers.
+
+The barriers and socket observer compile only in macOS builds made with
+`CULL_NATIVE_INTERACTION_SMOKE=1`. The recovery phase additionally requires
+`CULL_RECOVERY_DISCONNECT` and an unused isolated profile. On failure check
+the named timeout and the app log tail printed by the driver.
 
 ## Browser smoke classification
 
