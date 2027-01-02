@@ -101,7 +101,13 @@ def exercise(page):
     for stars in ['5','4','3']:
         box.fill(stars+' stars')
         box.press('Enter')
-        expect(loc('.chip-value')).to_have_text(stars)
+        # The redesigned Search uses a textual rule summary, not chips.
+        # Assert the exact new rating and operator; an old applied query or
+        # generic nonempty result cannot satisfy the next iteration.
+        operator = '≥' if int(stars) >= 4 else '='
+        expect(loc('.filter-summary')).to_have_text(f'Rating {operator} {stars}')
+        expect(loc('.match-count')).to_be_visible()
+        expect(loc('.result-status')).not_to_contain_text('Previous results')
         expect(loc('.save-btn')).to_be_visible()
         expect(box).to_be_focused()
         expect(loc('.grid-container')).to_be_visible()

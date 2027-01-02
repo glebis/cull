@@ -439,20 +439,43 @@ def test_loupe_navigation(page: Page) -> None:
     press(page, "Enter")
     wait_mode(page, "loupe")
     ensure_nsfw_mode(page, "show")
-    expect(page.locator(".overlay-bar")).to_contain_text("image-0.png | 1920x1080 | png")
+    overlay = page.locator(".overlay-bar")
+    frame = page.locator(".loupe-container .image-frame")
 
+    def expect_photo(number: int) -> None:
+        expect(overlay.locator(".filename")).to_have_text(f"image-{number}.png")
+        expect(overlay.locator(".dim")).to_have_text("1920x1080")
+        # The extension already communicates PNG; avoid duplicating it.
+        expect(overlay.locator(".fmt")).to_have_count(0)
+        expect(frame).to_have_attribute("data-agent-image-id", f"img-{number}")
+        expect(frame.locator("img").first).to_have_attribute("alt", f"image-{number}.png")
+
+    expect_photo(0)
     press(page, "ArrowRight")
-    expect(page.locator(".overlay-bar")).to_contain_text("image-1.png | 1920x1080 | png")
+    expect_photo(1)
 
-    zoom = page.locator(".overlay-bar .zoom")
+    zoom = overlay.locator(".zoom")
     fit = int(zoom.inner_text().removesuffix("%"))
     press(page, "+")
     assert int(zoom.inner_text().removesuffix("%")) > fit
 
     press(page, "Home")
-    expect(page.locator(".loupe-container img").first).to_have_attribute("style", re.compile(r"scale\(1\)"))
+    expect(zoom).to_have_text(f"{fit}%")
+    expect(frame.locator("img").first).to_have_attribute("style", re.compile(r"scale\(1\)"))
+    expect_photo(1)
 
     page.locator(".loupe-container").dblclick()
+    wait_mode(page, "grid")
+
+    # Fixture declares JPEG content with a .png filename. A mismatched format
+    # must be explicit, not silently hidden by the minimal overlay.
+    wait_for_app(page, f"{URL}?loupeFormatMismatch=1")
+    page.locator(".thumb").nth(1).dblclick()
+    wait_mode(page, "loupe")
+    expect(overlay.locator(".filename")).to_have_text("image-1.png")
+    expect(overlay.locator(".fmt")).to_have_text("jpg")
+    expect(frame).to_have_attribute("data-agent-image-id", "img-1")
+    page.keyboard.press("Escape")
     wait_mode(page, "grid")
 
 
@@ -1377,28 +1400,77 @@ def test_context_menu_escape_stays_in_loupe(page: Page) -> None:
     expect(page.locator(".loupe-container")).to_be_visible()
 
 
-def test_crop_context_menu_escape_precedence(page: Page) -> None:
-    """S27c — Context-menu Escape precedes crop cancellation in Loupe."""
+def test_crop_secondary_gesture_safety(page: Page) -> None:
+    """S27c — Secondary/Control-click cannot edit an active crop or open an image action."""
     press(page, "Meta+2")
     wait_mode(page, "loupe")
+    frame = page.locator(".loupe-container .image-frame")
+    photo_id = frame.get_attribute("data-agent-image-id")
+    photo = frame.locator("img").first
+    expect(photo).to_be_visible()
 
     press(page, "c")
-    expect(page.locator(".crop-overlay")).to_be_visible()
+    crop = page.locator(".crop-overlay")
+    expect(crop).to_be_visible()
+    rect = photo.bounding_box()
+    assert rect and rect["width"] > 100 and rect["height"] > 100
+    x, y, w, h = (rect[k] for k in ("x", "y", "width", "height"))
+    start = (x+w*.25, y+h*.25)
+    end = (x+w*.70, y+h*.70)
 
-    page.locator(".crop-overlay").click(button="right")
     menu = page.locator(".context-menu")
+    selection = page.locator(".crop-selection")
+    # A secondary gesture on the empty crop starts neither a draft nor a menu.
+    page.evaluate("""() => {
+        window.__cropContextPrevented = [];
+        window.addEventListener('contextmenu', event => {
+            setTimeout(() => window.__cropContextPrevented.push(event.defaultPrevented), 0);
+        }, { capture: true });
+    }""")
+    page.mouse.click(*start, button="right")
+    expect(selection).to_have_count(0)
+    expect(menu).to_have_count(0)
+    page.wait_for_function("window.__cropContextPrevented.length > 0")
+    assert page.evaluate("window.__cropContextPrevented.at(-1) === true"), "Unhandled native contextmenu"
+    page.mouse.move(*start)
+    page.mouse.down()
+    page.mouse.move(*end, steps=8)
+    page.mouse.up()
+    expect(selection).to_be_visible()
+    before = selection.bounding_box()
+
+    # Neither secondary button nor macOS Control-click may redraw/move the draft.
+    page.mouse.move(x+w*.8, y+h*.4)
+    page.mouse.down(button="right")
+    page.mouse.move(x+w*.55, y+h*.6, steps=5)
+    page.mouse.up(button="right")
+    expect(menu).to_have_count(0)
+    assert selection.bounding_box() == before
+    page.keyboard.down("Control")
+    try:
+        page.mouse.move(x+w*.6, y+h*.6)
+        page.mouse.down()
+        page.mouse.move(x+w*.8, y+h*.8, steps=5)
+        page.mouse.up()
+    finally:
+        page.keyboard.up("Control")
+    expect(menu).to_have_count(0)
+    assert selection.bounding_box() == before
+    expect(crop).to_be_visible()
+    expect(frame).to_have_attribute("data-agent-image-id", photo_id)
+
+    # Escape cancels the draft only; an ordinary Loupe context menu works again.
+    page.keyboard.press("Escape")
+    expect(crop).to_have_count(0)
+    wait_mode(page, "loupe")
+    expect(frame).to_have_attribute("data-agent-image-id", photo_id)
+    photo.click(button="right")
     expect(menu).to_be_visible()
     menu.get_by_role("menuitem").first.focus()
-
     page.keyboard.press("Escape")
     expect(menu).to_be_hidden()
-    expect(page.locator(".crop-overlay")).to_be_visible()
     wait_mode(page, "loupe")
-
-    page.keyboard.press("Escape")
-    expect(page.locator(".crop-overlay")).to_have_count(0)
-    wait_mode(page, "loupe")
-    expect(page.locator(".loupe-container")).to_be_visible()
+    expect(frame).to_have_attribute("data-agent-image-id", photo_id)
 
 
 def test_context_submenu_flips_at_right_edge(page: Page) -> None:
@@ -1510,38 +1582,66 @@ def test_ratings_in_loupe(page: Page) -> None:
 
 
 def test_decisions_in_loupe(page: Page) -> None:
-    """S10 — Accept/reject/undecided work in loupe mode."""
+    """S10b — Decisions persist on exact photo IDs; Loupe Accept advances once."""
     press(page, "Meta+1")
     press(page, "Home")
+    cells = page.locator(".grid-cell")
+    first = cells.nth(0).get_attribute("data-agent-image-id")
+    second = cells.nth(1).get_attribute("data-agent-image-id")
+    third = cells.nth(2).get_attribute("data-agent-image-id")
+    assert first and second and third and len({first, second, third}) == 3
+    target = lambda photo_id: page.locator(f'.grid-cell[data-agent-image-id="{photo_id}"]')
+    second_before = target(second).get_attribute("data-agent-decision")
+    third_before = target(third).get_attribute("data-agent-decision")
+
     press(page, "Enter")
     wait_mode(page, "loupe")
+    frame = page.locator(".loupe-container .image-frame")
+    expect(frame).to_have_attribute("data-agent-image-id", first)
 
-    # Accept
+    # Accept changes the first photo and advances to exactly its successor.
     press(page, "a")
+    expect(frame).to_have_attribute("data-agent-image-id", second)
     press(page, "Meta+1")
     wait_mode(page, "grid")
-    press(page, "Home")
-    expect(page.locator(".thumb.focused .badge.accept")).to_be_visible()
+    expect(target(first)).to_have_attribute("data-agent-decision", "accept")
+    expect(target(first).locator(".badge.accept")).to_be_visible()
+    expect(target(second)).to_have_attribute("data-agent-decision", second_before)
 
-    # Go back to loupe and reject
+    # Explicitly target the accepted photo again and reject it.
+    target(first).locator(".thumb").click()
     rejected_filename = focused_filename(page)
     previous_count = page.locator(".thumb").count()
     press(page, "Enter")
     wait_mode(page, "loupe")
+    expect(frame).to_have_attribute("data-agent-image-id", first)
     press(page, "x")
+    expect(frame).to_have_attribute("data-agent-image-id", second)
     press(page, "Meta+1")
     wait_mode(page, "grid")
     expect_thumb_hidden(page, rejected_filename, previous_count)
+    expect(target(first)).to_have_count(0)
 
-    # Accept then clear the next visible image in loupe.
+    # Accept the next visible photo, then navigate back before clearing it.
+    target(second).locator(".thumb").click()
     press(page, "Enter")
     wait_mode(page, "loupe")
+    expect(frame).to_have_attribute("data-agent-image-id", second)
     press(page, "a")
+    expect(frame).to_have_attribute("data-agent-image-id", third)
+    expect(frame).to_have_attribute("data-agent-decision", third_before)
+    press(page, "ArrowLeft")
+    expect(frame).to_have_attribute("data-agent-image-id", second)
+    expect(frame).to_have_attribute("data-agent-decision", "accept")
     press(page, "u")
+    expect(frame).to_have_attribute("data-agent-image-id", second)
+    expect(frame).to_have_attribute("data-agent-decision", "undecided")
     press(page, "Meta+1")
     wait_mode(page, "grid")
-    press(page, "Home")
-    expect(page.locator(".thumb.focused .badge")).to_have_count(0)
+    expect(target(second)).to_have_attribute("data-agent-decision", "undecided")
+    expect(target(second).locator(".badge")).to_have_count(0)
+    expect(target(third)).to_have_attribute("data-agent-decision", third_before)
+    expect(target(first)).to_have_count(0)
 
 
 def test_grid_dblclick_opens_loupe(page: Page) -> None:
@@ -2471,7 +2571,10 @@ def test_today_chat_list(page: Page) -> None:
             title = first.locator(".related-title")
             assert title.evaluate("el => el.scrollWidth <= el.clientWidth")
             assert abs(title.bounding_box()["x"] - second.locator(".related-title").bounding_box()["x"]) < 1
-            assert abs(title.bounding_box()["x"] - panel.locator(".related-context").bounding_box()["x"]) < 1
+            icon = first.locator('[data-provider=codex]')
+            expect(icon).to_have_attribute("title", "Codex")
+            expect(second.locator('[data-provider=codex]')).to_be_visible()
+            assert abs(icon.bounding_box()["x"] - panel.locator(".related-context").bounding_box()["x"]) < 1
             assert second.bounding_box()["y"] >= first.bounding_box()["y"] + first.bounding_box()["height"]
             panel.locator(".related-chats").screenshot(path=str(SHOTS / f"related-chats-{width}.png"))
             summary.focus()
@@ -2713,8 +2816,12 @@ def test_today_filters(page: Page) -> None:
             expect(dialog.get_by_text("No media matches.")).to_be_visible()
             expect(dialog.locator(".dock .hint")).to_have_count(0)
             expect(dialog.get_by_label("Media command")).to_be_visible()
-            dialog.get_by_role("button", name="Show all dates").click()
+            dialog.get_by_role("button", name="Show today").click()
             expect(project).to_be_visible()
+            expect(dialog.locator(".dock .hint")).to_have_count(1)
+            date.click()
+            expect(calendar.locator("[aria-current=date]")).to_be_focused()
+            page.keyboard.press("Escape")
             date.click()
             expect(calendar).to_be_visible()
             page.keyboard.press("Escape")
@@ -3498,7 +3605,7 @@ def main() -> int:
         smoke.step("S27e sidebar context menus", lambda: test_sidebar_context_menus(page))
         smoke.step("S27a context submenu right edge", lambda: test_context_submenu_flips_at_right_edge(page))
         smoke.step("S27b context menu Escape stays in Loupe", lambda: test_context_menu_escape_stays_in_loupe(page))
-        smoke.step("S27c crop context menu Escape precedence", lambda: test_crop_context_menu_escape_precedence(page))
+        smoke.step("S27c crop secondary gesture and Escape safety", lambda: test_crop_secondary_gesture_safety(page))
         smoke.step("S16a search bar open/close", lambda: test_search_bar_open_close(page))
         smoke.step("S16b search NL query", lambda: test_search_nl_query(page))
         smoke.step("S32 detection toggle", lambda: test_detection_toggle(page))

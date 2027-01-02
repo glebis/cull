@@ -16,6 +16,7 @@ def exercise(page):
     page.route("**/__develop/*", lambda route: route.fulfill(body=packet))
     page.goto(os.getenv("CULL_E2E_URL", "http://127.0.0.1:1420") + "/?developFixture=1",
               wait_until="networkidle")
+    assert page.evaluate("window.__CULL_E2E_MOCK__ === true"), "Expected isolated browser mock"
     page.keyboard.press("Meta+1")
     page.locator(".thumb").first.dblclick()
     button = lambda name: page.get_by_role("button", name=name, exact=True)

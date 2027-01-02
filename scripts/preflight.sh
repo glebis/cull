@@ -57,6 +57,7 @@ run_hook_checks() {
 run_frontend() {
   run npm run check
   run npm test
+  run npm run test:major-update-contract
 }
 
 run_rust() {

@@ -21,6 +21,7 @@ pub struct Related {
     pub(super) id: String,
     pub(super) title: String,
     pub(super) evidence: Evidence,
+    pub(super) provider: &'static str,
 }
 pub(super) fn guardian(title: &str) -> bool {
     title
@@ -423,6 +424,7 @@ pub(super) fn related(home: &Path, path: &Path) -> rusqlite::Result<Vec<Related>
                             id,
                             title,
                             evidence: Evidence::Folder,
+                            provider: "codex",
                         },
                         row.get::<_, Option<String>>(2)?,
                     ));
