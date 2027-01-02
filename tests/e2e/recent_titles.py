@@ -1,6 +1,7 @@
 """Exercise the real Sidebar with the Vite mock catalog only."""
 import datetime
 import os
+import re
 from pathlib import Path
 
 from playwright.sync_api import expect, sync_playwright
@@ -30,14 +31,25 @@ def exercise(page):
             "(el,w)=>el.style.gridTemplateColumns=w+'px minmax(0, 1fr)'", width)
         page.locator(".sidebar").first.evaluate("(el,w)=>el.style.width=w+'px'", width)
         rows.nth(1).hover()
-        expect(rows.nth(1)).to_have_attribute("title", titles[1])
+        expect(rows.nth(1)).to_have_attribute("title", re.compile("^"+re.escape(titles[1])+r"\n.+"))
         assert rail.bounding_box()["x"] + rail.bounding_box()["width"] <= page.locator(".grid-container").bounding_box()["x"]
         if os.getenv("CULL_PROOF"):
             rail.screenshot(path=Path(os.environ["CULL_PROOF"]) / f"recent-{width}.png")
         for i, title in enumerate(titles):
             row = rows.nth(i)
-            expect(row).to_have_attribute("title", title)
             expect(row).to_have_attribute("aria-label", title + ", Collection")
+            if title=="Winter selects":
+                expect(row).to_have_attribute("title",title)
+            else:
+                date=row.locator("time")
+                expect(row).to_have_attribute("title", title+"\n"+date.text_content())
+                if title.endswith(" Ufer"):
+                    expect(date).to_be_visible()
+                    assert date.bounding_box()["y"] >= row.locator(".item-label").bounding_box()["y"]+row.locator(".item-label").bounding_box()["height"]
+                else:
+                    expect(date).not_to_be_visible()
+            # Date metadata must consume no horizontal title width, including hover.
+            assert row.evaluate("el=>el.firstElementChild.clientWidth >= el.clientWidth-24"), (width,title)
             name = row.locator(".item-label")
             if title == "Winter selects":
                 expect(name).to_have_text(title)
@@ -46,9 +58,14 @@ def exercise(page):
                 expect(name).to_have_text(title[9:])
                 expect(row.locator("time")).to_have_attribute("datetime", f"{title[:4]}-{title[4:6]}-{title[6:8]}")
                 if title.endswith("Archive"):
-                    assert "2024" in row.locator("time").inner_text()
+                    assert "2024" in row.locator("time").text_content()
             assert row.evaluate("""el=>el.scrollWidth<=el.clientWidth && el.offsetHeight<=48 &&
                 el.firstElementChild.offsetWidth>32 && !el.querySelector(".scope-kind")""")
+        # Hover changes no geometry: the native tooltip has the date and whole title.
+        prior=rows.nth(1).locator(".item-label").bounding_box()
+        page.mouse.move(900,600)
+        rest=rows.nth(1).locator(".item-label").bounding_box()
+        assert prior==rest
         if width >= 220:
             assert rows.first.evaluate("el=>el.offsetHeight<=32")
         print(width, rows.evaluate_all("els=>els.map(el=>el.offsetHeight)"))
@@ -63,15 +80,21 @@ def exercise(page):
     rows.first.focus()
     page.keyboard.press("Tab")
     expect(rows.nth(1)).to_be_focused()
+    expect(rows.nth(1).locator("time")).to_be_visible()
+    date=rows.nth(1).locator("time").bounding_box()
+    label=rows.nth(1).locator(".item-label").bounding_box()
+    assert date["y"]+date["height"]<=label["y"], (date,label)
+    if os.getenv("CULL_PROOF"):
+        rail.screenshot(path=Path(os.environ["CULL_PROOF"])/"recent-date-focus.png")
     page.keyboard.press("Enter")
-    expect(rows.first).to_have_attribute("title", titles[1])
-    expect(rail.locator('[aria-current=true]')).to_have_attribute("title", titles[1])
+    expect(rows.first).to_have_attribute("title", re.compile("^"+re.escape(titles[1])+r"\n.+"))
+    expect(rail.locator('[aria-current=true]')).to_have_attribute("title", re.compile("^"+re.escape(titles[1])+r"\n.+"))
     assert active() == "recent-1"
     expect(rows.first).to_be_focused()
     page.keyboard.press("Tab")
     page.keyboard.press("Space")
-    expect(rows.first).to_have_attribute("title", titles[0])
-    expect(rail.locator('[aria-current=true]')).to_have_attribute("title", titles[0])
+    expect(rows.first).to_have_attribute("title", re.compile("^"+re.escape(titles[0])+r"\n.+"))
+    expect(rail.locator('[aria-current=true]')).to_have_attribute("title", re.compile("^"+re.escape(titles[0])+r"\n.+"))
     assert active() == "recent-0"
     # A leading selection rail is a square-ended stroke, never a curved border.
     # Check actual computed radii in all sidebar widths, preserving focus/identity.

@@ -1545,15 +1545,17 @@
         <div class="section-header">Recent</div>
         {#each recentScopeRows as scopeRow (scopeRow.kind + ':' + scopeRow.id)}
             {@const display = recentTitle(scopeRow.name)}
+            {@const needsDate = !!display.label && recentScopeRows.filter(row => recentTitle(row.name).title === display.title).length > 1}
             {@const current = scopeRow.kind === 'collection' ? $activeCollection === scopeRow.id
                 : scopeRow.kind === 'folder' ? $activeFolder === scopeRow.id
                 : $activeSmartCollection?.id === scopeRow.id}
             <button
                 class="section-item recent-scope"
+                class:date-disambiguates={needsDate}
                 aria-current={current ? 'true' : undefined}
                 class:fresh={scopeRow.fresh}
                 onclick={() => openRecentScope(scopeRow)}
-                title={scopeRow.kind === 'folder' ? scopeRow.id : scopeRow.name}
+                title={(scopeRow.kind === 'folder' ? scopeRow.id : scopeRow.name) + (display.label ? '\n' + display.label : '')}
                 aria-label={scopeRow.fresh
                     ? `${scopeRow.name}, ${kindLabel(scopeRow.kind)}, just imported`
                     : `${scopeRow.name}, ${kindLabel(scopeRow.kind)}`}
@@ -2282,6 +2284,10 @@
         container-type: inline-size;
         padding-bottom: 0;
     }
+    .recent-scope {
+        position: relative;
+        overflow: visible;
+    }
     .recent-scope[aria-current="true"] {
         background: color-mix(in srgb, var(--blue) 16%, transparent);
         box-shadow: inset 2px 0 var(--blue);
@@ -2293,20 +2299,49 @@
         outline: 2px solid var(--blue);
         outline-offset: -2px;
     }
+    /* The date is supporting metadata, not a trailing column. Native title
+       shows it on mouse hover; the focus-only tooltip gives keyboard users
+       the same date without reserving space or covering this row's title. */
     .recent-scope time {
+        position: absolute;
+        inset-inline-end: 0;
+        inset-block-end: calc(100% + 2px);
+        z-index: 20;
+        max-width: 100%;
+        box-sizing: border-box;
+        padding: 3px 6px;
+        border: 1px solid var(--border);
+        border-radius: 3px;
+        background: var(--bg);
         font-size: 12px;
+        line-height: 1.25;
         font-weight: 400;
         font-variant-numeric: tabular-nums;
         color: var(--text-caption);
-        flex: none;
+        white-space: normal;
+        visibility: hidden;
+        pointer-events: none;
     }
-    @container (max-width: 150px) {
-        .recent-scope time {
-            max-width: 48%;
-            white-space: normal;
-            text-align: right;
-            line-height: 1.25;
-        }
+    .recent-scope:focus-visible time { visibility: visible; }
+    /* Identical stripped names need a date without interaction. Put the date
+       under the title, never back into a competing horizontal column. */
+    .recent-scope.date-disambiguates {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
+        grid-template-areas: "title badge" "date badge";
+        gap: 1px 6px;
+    }
+    .recent-scope.date-disambiguates .item-label { grid-area: title; }
+    .recent-scope.date-disambiguates .just-imported { grid-area: badge; }
+    .recent-scope.date-disambiguates time {
+        grid-area: date;
+        position: static;
+        visibility: visible;
+        border: 0;
+        padding: 0;
+        background: transparent;
+        font-size: 11px;
+        line-height: 1.15;
     }
     .recent-scope .item-label {
         flex: 1;

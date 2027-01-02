@@ -208,6 +208,7 @@ Cull is flat by default. Depth is conveyed through tonal layers, one-pixel borde
 - **Style:** The app uses top tabs, sidebars, command palettes, and keyboard shortcuts. Navigation copy is short, technical, and stable.
 - **Typography:** JetBrains Mono for app navigation and command surfaces. Geist is acceptable for the public site header and marketing hierarchy.
 - **Default / Hover / Active:** Active state should be a precise underline, border, tint, or text color shift. Avoid large filled pills unless the control is a real selected mode.
+- **Recent scope rows:** Give the title the full horizontal width. Reveal its date on hover or keyboard focus; if two displayed titles are identical, show their dates underneath as quiet disambiguation instead of adding a competing date column.
 - **Mobile Treatment:** Collapse nonessential chrome, keep signup controls full width, and hide decorative product screenshots when they compete with the message.
 
 ### Product Shot
