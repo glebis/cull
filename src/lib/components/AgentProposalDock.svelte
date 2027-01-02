@@ -590,8 +590,10 @@
         background:
             linear-gradient(180deg, color-mix(in srgb, var(--green) 10%, var(--surface)), var(--surface) 44%);
         border: 1px solid color-mix(in srgb, var(--green) 65%, var(--border));
-        border-left: 3px solid var(--green);
+        border-inline-start: 3px solid var(--green);
         border-radius: var(--radius);
+        border-start-start-radius: 0;
+        border-end-start-radius: 0;
         padding: calc(var(--spacing) * 1);
     }
 
@@ -599,7 +601,7 @@
         background:
             linear-gradient(180deg, color-mix(in srgb, var(--orange) 12%, var(--surface)), var(--surface) 44%);
         border-color: color-mix(in srgb, var(--orange) 70%, var(--border));
-        border-left-color: var(--orange);
+        border-inline-start-color: var(--orange);
     }
 
     .profile-box,

@@ -47,7 +47,9 @@ selection IDs, rather than inventing a parallel data store.
 Use actual current design tokens in `src/app.css`, [product direction](PRODUCT.md)
 and [design guidance](DESIGN.md); do not duplicate stale hex/font tables or
 tokenize an unreviewed interface. Prefer photo-first composition, shared
-alignment, accessible states, and common interaction patterns. For new UI work,
+alignment, accessible states, and common interaction patterns. Never round a
+leading-edge accent/state rail; use square-ended rails and straight leading corners.
+For new UI work,
 compare against the current Today direction and test the actual narrow and wide
 layouts. Distinguish individual photo controls from editing or destructive
 actions; use reversible operations and explicit confirmation where appropriate.

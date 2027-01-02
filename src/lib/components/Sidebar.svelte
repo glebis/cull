@@ -2285,6 +2285,8 @@
     .recent-scope[aria-current="true"] {
         background: color-mix(in srgb, var(--blue) 16%, transparent);
         box-shadow: inset 2px 0 var(--blue);
+        border-start-start-radius: 0;
+        border-end-start-radius: 0;
         font-weight: 600;
     }
     .recent-scope:focus-visible {

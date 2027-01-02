@@ -139,6 +139,8 @@ Cull uses a restrained Tokyo Night palette: tinted blacks, cool blue-gray rules,
 
 **The One-Pixel Rule.** Dividers and frame borders are 1px. Do not thicken borders to create emphasis unless the element is a real focus or selection state.
 
+**The Straight State Rail Rule.** A leading-edge accent for selection, status, or a decision is straight and square-ended. Never curve a colored left border or inset selection rail around the corners of a row or card. Keep both leading corner radii at zero, or draw an independent square-ended rail. A uniform, non-accent frame may retain the usual radius.
+
 **The No-Blob Rule.** Decorative gradient blobs, bokeh, and ambient color clouds are forbidden. Cull's atmosphere comes from dark surfaces, real images, and precise state colors.
 
 ## 3. Typography

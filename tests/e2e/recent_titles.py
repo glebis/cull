@@ -73,6 +73,21 @@ def exercise(page):
     expect(rows.first).to_have_attribute("title", titles[0])
     expect(rail.locator('[aria-current=true]')).to_have_attribute("title", titles[0])
     assert active() == "recent-0"
+    # A leading selection rail is a square-ended stroke, never a curved border.
+    # Check actual computed radii in all sidebar widths, preserving focus/identity.
+    selected = rail.locator('[aria-current=true]')
+    selected.evaluate('el=>el.blur()')
+    page.mouse.move(900,600)
+    for width in (220,168,320):
+        page.locator(".app-shell").evaluate(
+            "(el,w)=>el.style.gridTemplateColumns=w+'px minmax(0, 1fr)'", width)
+        page.locator(".sidebar").first.evaluate("(el,w)=>el.style.width=w+'px'", width)
+        geometry=selected.evaluate("""el=>{const s=getComputedStyle(el);return [s.borderTopLeftRadius,
+            s.borderBottomLeftRadius,s.boxShadow,s.backgroundColor]}""")
+        assert geometry[0:2]==["0px","0px"] and geometry[2]!="none" and geometry[3]!="rgba(0, 0, 0, 0)", geometry
+        assert selected.evaluate("el=>el.scrollWidth<=el.clientWidth")
+        if os.getenv("CULL_PROOF"):
+            rail.screenshot(path=Path(os.environ["CULL_PROOF"])/f"recent-selected-straight-{width}.png")
 
 
 if __name__ == "__main__":
