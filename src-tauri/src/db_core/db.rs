@@ -3289,6 +3289,98 @@ mod tests {
     }
 
     #[test]
+    fn test_search_uses_indexed_objects_and_preserves_filters() {
+        use crate::db_core::detection::Detection;
+        use crate::db_core::nl_parser::parse_query;
+        let db = test_db();
+        for id in [
+            "indexed",
+            "duplicate-class",
+            "unindexed",
+            "hotdog",
+            "rejected",
+            "literal",
+            "filename-dog",
+        ] {
+            insert_test_image(&db, id, &format!("hash-{id}"));
+        }
+        let detection = |class_name: &str| Detection {
+            class_name: class_name.into(),
+            confidence: 0.9,
+            x: 0.0,
+            y: 0.0,
+            width: 0.5,
+            height: 0.5,
+        };
+        db.store_detections("indexed", "yolo11m", &[detection("dog")])
+            .unwrap();
+        db.store_detections("duplicate-class", "yolo11m", &[detection("dog")])
+            .unwrap();
+        db.store_detections("duplicate-class", "yolov8m", &[detection("dog")])
+            .unwrap();
+        db.store_detections("hotdog", "yolo11m", &[detection("hot dog")])
+            .unwrap();
+        db.store_detections("rejected", "yolo11m", &[detection("dog")])
+            .unwrap();
+        db.set_decision("rejected", "reject").unwrap();
+        {
+            let conn = db.conn.lock();
+            conn.execute("INSERT INTO selections (image_id, project_id, star_rating, decision) VALUES ('indexed', '__global__', 5, NULL)", []).unwrap();
+            conn.execute(
+                "UPDATE image_files SET path='/library/100%_ratio.jpg' WHERE image_id='literal'",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "UPDATE image_files SET path='/library/snack.jpg' WHERE image_id='hotdog'",
+                [],
+            )
+            .unwrap();
+        }
+        let ids = |q: &str, include_rejected| {
+            let filter = serde_json::to_string(&parse_query(q)).unwrap();
+            let rows = db
+                .evaluate_smart_collection_page_with_visibility(
+                    &filter,
+                    None,
+                    None,
+                    include_rejected,
+                )
+                .unwrap();
+            assert_eq!(
+                db.count_smart_collection_with_visibility(&filter, include_rejected)
+                    .unwrap(),
+                rows.len() as i64
+            );
+            let mut ids = rows.into_iter().map(|row| row.image.id).collect::<Vec<_>>();
+            ids.sort();
+            ids
+        };
+        assert_eq!(
+            ids("dog", false),
+            ["duplicate-class", "filename-dog", "indexed"]
+        );
+        let filter = serde_json::to_string(&parse_query("dog")).unwrap();
+        let page = db
+            .evaluate_smart_collection_page_with_visibility(&filter, Some(2), Some(0), false)
+            .unwrap();
+        assert_eq!(
+            page.iter()
+                .map(|row| row.image.id.as_str())
+                .collect::<Vec<_>>(),
+            ["duplicate-class", "indexed"]
+        );
+        assert_eq!(
+            ids("dogs", true),
+            ["duplicate-class", "indexed", "rejected"]
+        );
+        assert_eq!(ids("4 stars+ dog", false), ["indexed"]);
+        assert_eq!(ids("hot dog", false), ["hotdog"]);
+        assert_eq!(ids("100%_ratio", false), ["literal"]);
+        assert!(ids("unindexed", false).contains(&"unindexed".to_string()));
+    }
+
+    #[test]
     fn test_image_tags_are_stored_searchable_and_filterable() {
         let db = test_db();
         insert_test_image(&db, "tagged", "hash-tagged");

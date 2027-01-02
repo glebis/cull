@@ -203,12 +203,20 @@ impl Database {
              LEFT JOIN image_color_metrics cm ON cm.image_id = i.id
              LEFT JOIN image_similarity_group_items sgi ON sgi.image_id = i.id
              WHERE ({}) AND {} AND {}
-             GROUP BY i.id
-             ORDER BY i.imported_at DESC",
+             GROUP BY i.id",
             where_clause,
             visibility.sql_predicate(),
             NORMAL_LIBRARY_FILE_PREDICATE
         );
+
+        if let Some((rank, rank_params)) = filter.content_rank() {
+            sql.push_str(&format!(
+                " ORDER BY ({rank}) DESC, i.imported_at DESC, i.id ASC"
+            ));
+            params.extend(rank_params);
+        } else {
+            sql.push_str(" ORDER BY i.imported_at DESC");
+        }
 
         if let Some(limit) = limit {
             sql.push_str(" LIMIT ? OFFSET ?");

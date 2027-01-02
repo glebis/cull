@@ -16,7 +16,7 @@
 use crate::db_core::db::{map_image_with_file_row, Database};
 use crate::db_core::models::*;
 use crate::db_core::referenced_sources::NORMAL_LIBRARY_FILE_PREDICATE;
-use crate::db_core::smart_collections::FilterNode;
+use crate::db_core::smart_collections::{indexed_search_predicate, FilterNode};
 use crate::db_core::visibility::RejectedVisibility;
 use rusqlite::types::Value as SqlValue;
 use rusqlite::{params, Connection, OptionalExtension, Result};
@@ -41,16 +41,6 @@ enum PageSource {
 
 fn invalid_request(message: impl Into<String>) -> rusqlite::Error {
     rusqlite::Error::InvalidParameterName(message.into())
-}
-
-/// Escapes a user search term for a literal `LIKE` match and wraps it in `%`.
-fn like_pattern(query: &str) -> String {
-    let escaped = query
-        .trim()
-        .replace('\\', "\\\\")
-        .replace('%', "\\%")
-        .replace('_', "\\_");
-    format!("%{escaped}%")
 }
 
 /// Returns the FROM/WHERE relation for a scope: `(sql, params)` where `sql`
@@ -199,20 +189,14 @@ fn scope_relation(scope: &SelectionSourceScope) -> Result<(String, Vec<SqlValue>
         }
         SelectionSourceScope::Search { base, query } => {
             let (from_where, mut params) = scope_relation(base)?;
-            let pattern = like_pattern(query);
-            params.extend(std::iter::repeat_n(SqlValue::Text(pattern.clone()), 3));
-            Ok((
-                format!(
-                    "{from_where}
-                     AND (EXISTS (
-                         SELECT 1 FROM image_files sf
+            let (predicate, search_params) = indexed_search_predicate(
+                query,
+                r"EXISTS (SELECT 1 FROM image_files sf
                          WHERE sf.image_id = i.id AND sf.missing_at IS NULL
-                           AND sf.path LIKE ? ESCAPE '\\'
-                     ) OR i.source_label LIKE ? ESCAPE '\\'
-                       OR i.ai_prompt LIKE ? ESCAPE '\\')"
-                ),
-                params,
-            ))
+                           AND sf.path LIKE ? ESCAPE '\')",
+            );
+            params.extend(search_params);
+            Ok((format!("{from_where} AND {predicate}"), params))
         }
     }
 }
@@ -702,14 +686,10 @@ impl Database {
             bind.push(SqlValue::Integer(min_size as i64));
         }
         if let Some(query) = query.as_deref().map(str::trim).filter(|q| !q.is_empty()) {
-            let pattern = like_pattern(query);
-            clauses.push(
-                "(f.path LIKE ? ESCAPE '\\'
-                  OR i.source_label LIKE ? ESCAPE '\\'
-                  OR i.ai_prompt LIKE ? ESCAPE '\\')"
-                    .to_string(),
-            );
-            bind.extend(std::iter::repeat_n(SqlValue::Text(pattern), 3));
+            let (predicate, search_params) =
+                indexed_search_predicate(query, r"COALESCE(f.path, '') LIKE ? ESCAPE '\'");
+            clauses.push(predicate);
+            bind.extend(search_params);
         }
         let visibility =
             RejectedVisibility::from_include_rejected(include_rejected).sql_predicate();
@@ -1193,6 +1173,49 @@ mod tests {
         assert_eq!(ids.len(), 2);
         assert!(ids.contains(&"match-1".to_string()));
         assert!(ids.contains(&"match-2".to_string()));
+    }
+
+    #[test]
+    fn indexed_search_respects_selection_snapshot_and_scope() {
+        use crate::db_core::detection::Detection;
+        let db = open_db();
+        let selection = create_run_with_images(&db, "Content", &["first", "second", "third"]);
+        seed_image(&db, "outside", "2026-09-04T00:00:00Z");
+        let dog = Detection {
+            class_name: "dog".into(),
+            confidence: 0.9,
+            x: 0.0,
+            y: 0.0,
+            width: 0.5,
+            height: 0.5,
+        };
+        db.store_detections("first", "yolo11m", &[dog.clone()])
+            .unwrap();
+        db.store_detections("outside", "yolo11m", &[dog]).unwrap();
+        db.store_vision_metadata(
+            "second",
+            "ocr",
+            &std::collections::HashMap::from([(
+                "ocr_text".to_string(),
+                "A dog appears in the text".to_string(),
+            )]),
+        )
+        .unwrap();
+        let (rows, total) = db
+            .list_selection_source_page(
+                &selection,
+                10,
+                0,
+                PageFilters {
+                    query: Some("dog".into()),
+                    ..PageFilters::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(total, 2);
+        let mut ids = rows.into_iter().map(|row| row.image.id).collect::<Vec<_>>();
+        ids.sort();
+        assert_eq!(ids, ["first", "second"]);
     }
 
     #[test]
