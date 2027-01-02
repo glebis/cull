@@ -1,8 +1,9 @@
 use crate::db_core::db::Database;
 use crate::db_core::models::UndoRecord;
 use crate::db_core::queries;
+use crate::services::ServiceError;
 use chrono::Utc;
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use std::sync::Mutex;
 use uuid::Uuid;
@@ -54,6 +55,159 @@ mod tests {
         })
         .unwrap();
         (dir, db)
+    }
+
+    #[test]
+    fn concurrent_connections_journal_a_continuous_chain() {
+        let (dir, db) = test_db();
+        let db2 = Database::open(&dir.path().join("undo.db")).unwrap();
+        let barrier = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            for (db, rating, decision) in [(&db, 2, "accept"), (&db2, 4, "reject")] {
+                let barrier = &barrier;
+                scope.spawn(move || {
+                    let manager = ActionManager::new();
+                    barrier.wait();
+                    for _ in 0..30 {
+                        manager
+                            .execute(
+                                db,
+                                Action::SetRating {
+                                    image_id: "img-1".into(),
+                                    rating,
+                                },
+                            )
+                            .unwrap();
+                        manager
+                            .execute(
+                                db,
+                                Action::SetDecision {
+                                    image_id: "img-1".into(),
+                                    decision: decision.into(),
+                                },
+                            )
+                            .unwrap();
+                    }
+                });
+            }
+        });
+        let manager = ActionManager::new();
+        let mut records = manager.history(&db, 200);
+        assert_eq!(records.len(), 120);
+        records.reverse();
+        let mut rating = serde_json::json!(0);
+        let mut decision = serde_json::json!("undecided");
+        for rec in records {
+            let before: serde_json::Value = serde_json::from_str(&rec.before_json).unwrap();
+            let after: serde_json::Value = serde_json::from_str(&rec.after_json).unwrap();
+            if rec.action_type == "set_rating" {
+                assert_eq!(before["rating"], rating);
+                rating = after["rating"].clone();
+            } else {
+                assert_eq!(before["decision"], decision);
+                decision = after["decision"].clone();
+            }
+        }
+        let current = db.get_selection_for_image("img-1").unwrap().unwrap();
+        assert_eq!(serde_json::json!(current.star_rating), rating);
+        assert_eq!(serde_json::json!(current.decision), decision);
+        // Replay with another manager and connection sees the same cursor.
+        for _ in 0..120 {
+            assert!(manager.undo(&db2).unwrap().is_some());
+        }
+        let current = db.get_selection_for_image("img-1").unwrap().unwrap();
+        assert_eq!(current.star_rating, Some(0));
+        assert_eq!(current.decision, "undecided");
+        for _ in 0..120 {
+            assert!(manager.redo(&db2).unwrap().is_some());
+        }
+        let current = db.get_selection_for_image("img-1").unwrap().unwrap();
+        assert_eq!(serde_json::json!(current.star_rating), rating);
+        assert_eq!(serde_json::json!(current.decision), decision);
+    }
+
+    #[test]
+    fn failed_assignment_preserves_redo_and_repeated_assignment_truncates() {
+        let (_dir, db) = test_db();
+        let manager = ActionManager::new();
+        for rating in [3, 5] {
+            manager
+                .execute(
+                    &db,
+                    Action::SetRating {
+                        image_id: "img-1".into(),
+                        rating,
+                    },
+                )
+                .unwrap();
+        }
+        manager.undo(&db).unwrap();
+        assert!(manager.status(&db).can_redo);
+        assert!(manager
+            .execute(
+                &db,
+                Action::SetDecision {
+                    image_id: "img-1".into(),
+                    decision: "invalid".into(),
+                }
+            )
+            .is_err());
+        assert!(manager.status(&db).can_redo);
+        assert_eq!(manager.history(&db, 200).len(), 2);
+        manager
+            .execute(
+                &db,
+                Action::SetRating {
+                    image_id: "img-1".into(),
+                    rating: 3,
+                },
+            )
+            .unwrap();
+        assert!(!manager.status(&db).can_redo);
+        assert_eq!(manager.history(&db, 200).len(), 2);
+    }
+
+    #[test]
+    fn curation_depth_limit_and_journal_failure_roll_back() {
+        let (_dir, db) = test_db();
+        let manager = ActionManager::new();
+        for i in 0..201 {
+            manager
+                .execute(
+                    &db,
+                    Action::SetRating {
+                        image_id: "img-1".into(),
+                        rating: (i % 6) as u8,
+                    },
+                )
+                .unwrap();
+        }
+        assert_eq!(manager.history(&db, 250).len(), 200);
+        let before = db.get_selection_for_image("img-1").unwrap().unwrap();
+        db.conn
+            .lock()
+            .execute_batch(
+                "CREATE TRIGGER reject_test_journal BEFORE INSERT ON undo_records
+             BEGIN SELECT RAISE(ABORT, 'test journal failure'); END;",
+            )
+            .unwrap();
+        assert!(manager
+            .execute(
+                &db,
+                Action::SetRating {
+                    image_id: "img-1".into(),
+                    rating: 5,
+                }
+            )
+            .is_err());
+        assert_eq!(
+            db.get_selection_for_image("img-1")
+                .unwrap()
+                .unwrap()
+                .star_rating,
+            before.star_rating
+        );
+        assert_eq!(manager.history(&db, 250).len(), 200);
     }
 
     #[test]
@@ -242,6 +396,50 @@ pub(super) fn truncate_redo(conn: &Connection) -> Result<(), String> {
     Ok(())
 }
 
+fn is_curation(record: &UndoRecord) -> bool {
+    matches!(record.action_type.as_str(), "set_rating" | "set_decision")
+}
+
+fn replay_curation_conn(conn: &Connection, record: &UndoRecord, redo: bool) -> Result<(), String> {
+    let json = if redo {
+        &record.after_json
+    } else {
+        &record.before_json
+    };
+    let val: serde_json::Value = serde_json::from_str(json)
+        .map_err(|error| format!("Invalid undo state JSON: {}", error))?;
+    let image_id = val["image_id"].as_str().ok_or("Missing image_id")?;
+    match record.action_type.as_str() {
+        "set_rating" => {
+            let rating = val["rating"].as_u64().ok_or("Missing rating")?;
+            if rating > 5 {
+                return Err("Invalid undo rating".into());
+            }
+            conn.execute(
+                "INSERT INTO selections (image_id, project_id, star_rating, decision)
+                 VALUES (?1, '__global__', ?2, 'undecided')
+                 ON CONFLICT(image_id, project_id)
+                 DO UPDATE SET star_rating = ?2, decision = COALESCE(decision, 'undecided')",
+                rusqlite::params![image_id, rating as u8],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        "set_decision" => {
+            let decision = val["decision"].as_str().ok_or("Missing decision")?;
+            conn.execute(
+                "INSERT INTO selections (image_id, project_id, decision)
+                 VALUES (?1, '__global__', ?2)
+                 ON CONFLICT(image_id, project_id)
+                 DO UPDATE SET decision = ?2",
+                rusqlite::params![image_id, decision],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        _ => return Err("Not a curation action".to_string()),
+    }
+    Ok(())
+}
+
 impl ActionManager {
     pub fn new() -> Self {
         Self {
@@ -257,13 +455,43 @@ impl ActionManager {
             }
             Action::SetRating { .. } | Action::SetDecision { .. } => {}
         }
-        // 1. Read before state — must happen BEFORE locking conn for the transaction
+        self.execute_curation(db, action)
+            .map_err(|error| error.to_string())
+    }
+
+    /// The SQLite writer lock is acquired before reading before-state or cursor,
+    /// including when another process has its own Database and ActionManager.
+    pub(crate) fn execute_curation(
+        &self,
+        db: &Database,
+        action: Action,
+    ) -> Result<ActionResult, ServiceError> {
+        self.execute_curation_with_source(db, action, None)
+    }
+
+    pub(crate) fn execute_curation_with_source(
+        &self,
+        db: &Database,
+        action: Action,
+        source: Option<&str>,
+    ) -> Result<ActionResult, ServiceError> {
+        let _operation = self.operation.lock().unwrap();
+        let mut conn = db.conn.lock();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let (action_type, label, before_json, after_json, affected_ids) = match &action {
             Action::SetRating { image_id, rating } => {
-                let sel = db
-                    .get_selection_for_image(image_id)
-                    .map_err(|e| e.to_string())?;
-                let before_rating = sel.as_ref().and_then(|s| s.star_rating).unwrap_or(0);
+                if !tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM images WHERE id = ?1)",
+                    [image_id],
+                    |row| row.get::<_, bool>(0),
+                )? {
+                    return Err(ServiceError::NotFound(format!("Image '{}'", image_id)));
+                }
+                let before_rating = tx.query_row(
+                    "SELECT star_rating FROM selections WHERE image_id = ?1 AND project_id = '__global__'",
+                    [image_id],
+                    |row| row.get::<_, Option<u8>>(0),
+                ).optional()?.flatten().unwrap_or(0);
                 (
                     "set_rating",
                     format!("Set rating to {}", rating),
@@ -273,12 +501,11 @@ impl ActionManager {
                 )
             }
             Action::SetDecision { image_id, decision } => {
-                let sel = db
-                    .get_selection_for_image(image_id)
-                    .map_err(|e| e.to_string())?;
-                let before_decision = sel
-                    .map(|s| s.decision)
-                    .unwrap_or_else(|| "undecided".to_string());
+                let before_decision = tx.query_row(
+                    "SELECT decision FROM selections WHERE image_id = ?1 AND project_id = '__global__'",
+                    [image_id],
+                    |row| row.get::<_, Option<String>>(0),
+                ).optional()?.flatten().unwrap_or_else(|| "undecided".to_string());
                 (
                     "set_decision",
                     format!("Set decision to {}", decision),
@@ -288,20 +515,17 @@ impl ActionManager {
                     image_id.clone(),
                 )
             }
-            // Dispatched by execute_shortlist before this match runs.
-            Action::ShortlistAdd { .. } | Action::ShortlistRemove { .. } => {
-                unreachable!("shortlist actions are handled by execute_shortlist")
+            _ => {
+                return Err(ServiceError::InvalidInput(
+                    "Not a curation action".to_string(),
+                ))
             }
         };
 
-        // 2. Lock cursor position, then perform mutation + undo record insert in one transaction
-        let _operation = self.operation.lock().unwrap();
-
-        let mut conn = db.conn.lock();
-        let tx = conn.savepoint().map_err(|e| e.to_string())?;
-
+        // Preserve the existing GUI policy: repeated assignments still record
+        // an action and discard the redo branch. The external tools now agree.
         // Clear redo branch if cursor is pointing to an undone record
-        truncate_redo(&tx)?;
+        truncate_redo(&tx).map_err(ServiceError::Engine)?;
 
         // Perform the actual mutation
         match &action {
@@ -312,8 +536,7 @@ impl ActionManager {
                      ON CONFLICT(image_id, project_id)
                      DO UPDATE SET star_rating = ?2, decision = COALESCE(decision, 'undecided')",
                     rusqlite::params![image_id, rating],
-                )
-                .map_err(|e| e.to_string())?;
+                )?;
             }
             Action::SetDecision { image_id, decision } => {
                 tx.execute(
@@ -322,8 +545,7 @@ impl ActionManager {
                      ON CONFLICT(image_id, project_id)
                      DO UPDATE SET decision = ?2",
                     rusqlite::params![image_id, decision],
-                )
-                .map_err(|e| e.to_string())?;
+                )?;
             }
             // Dispatched by execute_shortlist before this match runs.
             Action::ShortlistAdd { .. } | Action::ShortlistRemove { .. } => {
@@ -339,14 +561,44 @@ impl ActionManager {
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7)",
             rusqlite::params![record_id, action_type, label, before_json, after_json, affected_ids, now],
         )
-        .map_err(|e| e.to_string())?;
+        ?;
 
-        tx.commit().map_err(|e| e.to_string())?;
+        // External tool provenance is local-only and part of the same commit.
+        // GUI callers retain their existing session-context event behavior.
+        if let Some(source) = source {
+            let (event_type, mut payload) = match &action {
+                Action::SetRating { image_id, rating } => (
+                    "rating_set",
+                    serde_json::json!({"image_id": image_id, "rating": rating}),
+                ),
+                Action::SetDecision { image_id, decision } => (
+                    "decision_set",
+                    serde_json::json!({"image_id": image_id, "decision": decision}),
+                ),
+                _ => unreachable!("not a curation action"),
+            };
+            payload["undo_record_id"] = serde_json::json!(record_id);
+            crate::db_core::activity::log_session_event_conn(
+                &tx,
+                &crate::db_core::models::NewSessionEvent {
+                    session_id: None,
+                    event_type: event_type.to_string(),
+                    actor_type: "agent".to_string(),
+                    actor_id: Some(source.to_string()),
+                    subject_type: Some("image".to_string()),
+                    subject_id: Some(affected_ids.clone()),
+                    payload_json: payload.to_string(),
+                },
+            )?;
+        }
 
-        // Release conn lock before pruning (prune_oldest_undo_records takes its own lock)
-        drop(conn);
-
-        let _ = db.prune_oldest_undo_records(self.max_depth);
+        tx.execute(
+            "DELETE FROM undo_records WHERE seq NOT IN (
+                SELECT seq FROM undo_records ORDER BY seq DESC LIMIT ?1
+            )",
+            [self.max_depth as i64],
+        )?;
+        tx.commit()?;
 
         Ok(ActionResult {
             undo_record_id: record_id,
@@ -534,42 +786,36 @@ impl ActionManager {
     pub fn undo_record(&self, db: &Database) -> Result<Option<UndoRecord>, String> {
         let _operation = self.operation.lock().unwrap();
 
-        let cursor = position(&db.conn.lock())?;
-        // Find the record to undo
-        let target_seq = match cursor {
-            None => {
-                // At top of stack — undo the most recent record
-                db.get_max_undo_seq().map_err(|e| e.to_string())?
-            }
-            Some(cur) => {
-                // Find the record just below current cursor
-                let conn = db.conn.lock();
-                let seq: Option<i64> = conn
-                    .query_row(
-                        "SELECT MAX(seq) FROM undo_records WHERE seq < ?1",
-                        rusqlite::params![cur],
-                        |row| row.get(0),
-                    )
-                    .map_err(|e| e.to_string())?;
-                drop(conn);
-                seq
-            }
-        };
-
-        let target_seq = match target_seq {
-            Some(s) => s,
-            None => return Ok(None), // Nothing to undo
-        };
-
-        let record = db
-            .get_undo_record_by_seq(target_seq)
+        let mut conn = db.conn.lock();
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|e| e.to_string())?;
-        let record = match record {
-            Some(r) => r,
-            None => return Ok(None),
+        let cursor = position(&tx)?;
+        let target_seq: Option<i64> = tx
+            .query_row(
+                "SELECT MAX(seq) FROM undo_records WHERE ?1 IS NULL OR seq < ?1",
+                [cursor],
+                |row| row.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        let Some(target_seq) = target_seq else {
+            return Ok(None);
         };
-
-        self.replay(db, &record, cursor, Some(target_seq), false)?;
+        let Some(record) =
+            Database::get_undo_record_by_seq_conn(&tx, target_seq).map_err(|e| e.to_string())?
+        else {
+            return Ok(None);
+        };
+        if is_curation(&record) {
+            replay_curation_conn(&tx, &record, false)?;
+            move_to(&tx, Some(target_seq))?;
+            tx.commit().map_err(|e| e.to_string())?;
+        } else {
+            // Filesystem-backed and shortlist replay retain their existing policy.
+            drop(tx);
+            drop(conn);
+            self.replay(db, &record, cursor, Some(target_seq), false)?;
+        }
         Ok(Some(record))
     }
 
@@ -631,33 +877,35 @@ impl ActionManager {
     pub fn redo_record(&self, db: &Database) -> Result<Option<UndoRecord>, String> {
         let _operation = self.operation.lock().unwrap();
 
-        let cursor = position(&db.conn.lock())?;
-        let cur_seq = match cursor {
-            None => return Ok(None), // Already at top, nothing to redo
-            Some(s) => s,
-        };
-
-        // The record at cursor was undone — redo it
-        let record = db
-            .get_undo_record_by_seq(cur_seq)
+        let mut conn = db.conn.lock();
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|e| e.to_string())?;
-        let record = match record {
-            Some(r) => r,
-            None => return Ok(None),
+        let cursor = position(&tx)?;
+        let Some(cur_seq) = cursor else {
+            return Ok(None);
         };
-
-        // Move cursor up — find next record above current, or go to None (top)
-        let conn = db.conn.lock();
-        let next_seq: Option<i64> = conn
+        let Some(record) =
+            Database::get_undo_record_by_seq_conn(&tx, cur_seq).map_err(|e| e.to_string())?
+        else {
+            return Ok(None);
+        };
+        let next_seq: Option<i64> = tx
             .query_row(
                 "SELECT MIN(seq) FROM undo_records WHERE seq > ?1",
-                rusqlite::params![cur_seq],
+                [cur_seq],
                 |row| row.get(0),
             )
             .map_err(|e| e.to_string())?;
-        drop(conn);
-
-        self.replay(db, &record, cursor, next_seq, true)?;
+        if is_curation(&record) {
+            replay_curation_conn(&tx, &record, true)?;
+            move_to(&tx, next_seq)?;
+            tx.commit().map_err(|e| e.to_string())?;
+        } else {
+            drop(tx);
+            drop(conn);
+            self.replay(db, &record, cursor, next_seq, true)?;
+        }
         Ok(Some(record))
     }
 
@@ -824,17 +1072,6 @@ impl ActionManager {
         let val: serde_json::Value = serde_json::from_str(state_json)
             .map_err(|e| format!("Invalid undo state JSON: {}", e))?;
         match action_type {
-            "set_rating" => {
-                let image_id = val["image_id"].as_str().ok_or("Missing image_id")?;
-                let rating = val["rating"].as_u64().ok_or("Missing rating")? as u8;
-                db.set_rating(image_id, rating).map_err(|e| e.to_string())
-            }
-            "set_decision" => {
-                let image_id = val["image_id"].as_str().ok_or("Missing image_id")?;
-                let decision = val["decision"].as_str().ok_or("Missing decision")?;
-                db.set_decision(image_id, decision)
-                    .map_err(|e| e.to_string())
-            }
             "trash_image" => {
                 let path = val
                     .get("original_path")

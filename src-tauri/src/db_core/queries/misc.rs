@@ -948,6 +948,13 @@ impl Database {
 
     pub fn get_undo_record_by_seq(&self, seq: i64) -> Result<Option<UndoRecord>> {
         let conn = self.conn.lock();
+        Self::get_undo_record_by_seq_conn(&conn, seq)
+    }
+
+    pub(crate) fn get_undo_record_by_seq_conn(
+        conn: &rusqlite::Connection,
+        seq: i64,
+    ) -> Result<Option<UndoRecord>> {
         let mut stmt = conn.prepare(
             "SELECT seq, id, action_type, label, before_json, after_json, affected_image_ids, group_id, has_file_backup, created_at
              FROM undo_records WHERE seq = ?1"
