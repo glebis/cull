@@ -302,7 +302,7 @@ fn toggle_clipboard_monitor(app: &AppHandle) {
     let state = app.state::<crate::AppState>();
     let running = state.clipboard_monitor.lock().running;
     let result = if running {
-        Ok(crate::commands::clipboard_monitor::stop_clipboard_monitor_inner(state.inner()))
+        Ok(crate::commands::clipboard_monitor::stop_clipboard_monitor_inner(app, state.inner()))
     } else {
         crate::commands::clipboard_monitor::start_clipboard_monitor_inner(app, state.inner(), None)
     };
